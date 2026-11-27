@@ -80,8 +80,12 @@ fn fs_premultiplied(in: VsOut) -> @location(0) vec4<f32> {
 // What stands in the world: drawn once the world is, against its depth (reverse Z with no far
 // plane), each pixel hidden where the world stands nearer than the triangle's distance.
 struct WorldDepth {
-    // xy: the world's depth's size over the picture's; z: the near plane, metres.
+    // xy: the world's depth's size over the picture's; z: the near plane, metres; w: how many
+    // grounds hide the marks.
     params: vec4<f32>,
+    // Those grounds (a later round's: what is behind them shows only blurred), left, top, right,
+    // bottom in pixels.
+    masks: array<vec4<f32>, 16>,
 }
 
 @group(1) @binding(0) var world_depth: texture_depth_2d;
@@ -112,6 +116,12 @@ fn vs_world(v: VsIn) -> WorldOut {
 }
 
 fn hidden(in: WorldOut) -> bool {
+    for (var i = 0u; i < min(u32(wd.params.w), 16u); i = i + 1u) {
+        let r = wd.masks[i];
+        if (in.clip.x >= r.x && in.clip.y >= r.y && in.clip.x < r.z && in.clip.y < r.w) {
+            return true;
+        }
+    }
     if (in.distance <= 0.0) {
         return false;
     }

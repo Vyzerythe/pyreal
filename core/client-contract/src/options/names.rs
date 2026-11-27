@@ -10,6 +10,8 @@ pub const CAMERA_STIFFNESS: &str = "Camera.Stiffness";
 pub const PERFORMANCE_PANEL: &str = "Debug.PerformancePanel";
 /// `Display.DetailedFaces`.
 pub const DETAILED_FACES: &str = "Display.DetailedFaces";
+/// `Display.FadeObjects`.
+pub const FADE_OBJECTS: &str = "Display.FadeObjects";
 /// `Display.FullScreen`.
 pub const DISPLAY_FULL_SCREEN: &str = "Display.FullScreen";
 /// `Display.GroundColoring`.
@@ -82,6 +84,10 @@ pub const SOUND_STYLE: &str = "Sound.SoundStyle";
 pub const WEATHER_SOUND: &str = "Sound.WeatherSound";
 /// `Sound.WeatherSoundVolume`: this client's own, not retail's.
 pub const WEATHER_SOUND_VOLUME: &str = "Sound.WeatherSoundVolume";
+/// `Sound.ChatAlert`: this client's own, not retail's; `True` is on.
+pub const CHAT_ALERT: &str = "Sound.ChatAlert";
+/// `Sound.ChatAlertVolume`: this client's own, not retail's.
+pub const CHAT_ALERT_VOLUME: &str = "Sound.ChatAlertVolume";
 /// `UI.ChatFontFace`.
 pub const CHAT_FONT_FACE: &str = "UI.ChatFontFace";
 /// `UI.ChatFontSize`.

@@ -208,6 +208,9 @@ pub struct Ui {
     pub gamma: bool,
     /// Its see-through grounds the world behind is blurred under (UI Blur).
     pub backdrops: Vec<crate::frost::Backdrop>,
+    /// The UI drawn before each later round, made small ([`crate::frost::Below`]); the picture
+    /// is cleared under those rounds' grounds. `None` when every ground is blurred in the first.
+    pub below: Option<wgpu::TextureView>,
 }
 
 /// The resolve's uniform bytes.
@@ -268,6 +271,8 @@ pub struct Temporal {
     composite_uniform: wgpu::Buffer,
     sampler: wgpu::Sampler,
     no_ui: wgpu::TextureView,
+    /// An empty blur's rounds, for a frame with none.
+    no_frost: wgpu::TextureView,
     /// UI Blur's passes, and the grounds' uniform the composite reads.
     frost: crate::frost::Frost,
     grounds_uniform: wgpu::Buffer,
@@ -376,7 +381,16 @@ impl Temporal {
                 texture_entry(1, float),
                 sampler_entry(2),
                 uniform_entry(3),
-                texture_entry(4, float),
+                wgpu::BindGroupLayoutEntry {
+                    binding: 4,
+                    visibility: wgpu::ShaderStages::FRAGMENT,
+                    ty: wgpu::BindingType::Texture {
+                        sample_type: float,
+                        view_dimension: wgpu::TextureViewDimension::D2Array,
+                        multisampled: false,
+                    },
+                    count: None,
+                },
                 uniform_entry(5),
             ],
         });
@@ -466,6 +480,25 @@ impl Temporal {
                 view_formats: &[],
             })
             .create_view(&Default::default());
+        let no_frost = device
+            .create_texture(&wgpu::TextureDescriptor {
+                label: Some("no UI blur"),
+                size: wgpu::Extent3d {
+                    width: 1,
+                    height: 1,
+                    depth_or_array_layers: 1,
+                },
+                mip_level_count: 1,
+                sample_count: 1,
+                dimension: wgpu::TextureDimension::D2,
+                format: wgpu::TextureFormat::Rgba8Unorm,
+                usage: wgpu::TextureUsages::TEXTURE_BINDING,
+                view_formats: &[],
+            })
+            .create_view(&wgpu::TextureViewDescriptor {
+                dimension: Some(wgpu::TextureViewDimension::D2Array),
+                ..Default::default()
+            });
         Self {
             resolve_layout,
             composite_layout,
@@ -478,6 +511,7 @@ impl Temporal {
             frost: crate::frost::Frost::new(gpu),
             sampler,
             no_ui,
+            no_frost,
             out: None,
             scaler: None,
             no_scaler: None,
@@ -738,7 +772,15 @@ impl Temporal {
             crate::frost::Frost::skip(rec);
             None
         } else {
-            self.frost.record(gpu, rec, &picture, output_size, grounds)
+            self.frost.record(
+                gpu,
+                rec,
+                &picture,
+                output_size,
+                grounds,
+                ui.and_then(|u| u.below.as_ref()),
+                ui.is_some_and(|u| u.gamma),
+            )
         };
         let grounds = if frost.is_some() { grounds } else { &[] };
         gpu.queue
@@ -772,7 +814,7 @@ impl Temporal {
                     binding: 3,
                     resource: self.composite_uniform.as_entire_binding(),
                 },
-                tex_view(4, frost.as_ref().unwrap_or(&self.no_ui)),
+                tex_view(4, frost.as_ref().unwrap_or(&self.no_frost)),
                 wgpu::BindGroupEntry {
                     binding: 5,
                     resource: self.grounds_uniform.as_entire_binding(),

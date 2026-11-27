@@ -26,3 +26,9 @@ fn fs_ui_alone(@builtin(position) p: vec4<f32>) -> @location(0) vec4<f32> {
 fn fs_copy(@builtin(position) p: vec4<f32>) -> @location(0) vec4<f32> {
     return vec4<f32>(textureLoad(whole, vec2<i32>(p.xy), 0).rgb, 1.0);
 }
+
+// Clears what is under a later round's ground by the blend constant (its strength).
+@fragment
+fn fs_erase() -> @location(0) vec4<f32> {
+    return vec4<f32>(0.0);
+}

@@ -19,26 +19,29 @@ struct Composite {
 @group(0) @binding(1) var ui: texture_2d<f32>;
 @group(0) @binding(2) var lin: sampler;
 @group(0) @binding(3) var<uniform> cs: Composite;
-// UI Blur: the world blurred a quarter as big, and the see-through grounds it shows under.
-@group(0) @binding(4) var frost: texture_2d<f32>;
+// UI Blur: each round's blur a quarter as big (the world, then the world with the UI drawn before
+// a later round's grounds), and the see-through grounds they show under.
+@group(0) @binding(4) var frost: texture_2d_array<f32>;
 @group(0) @binding(5) var<uniform> grounds: Grounds;
 
 struct Grounds {
-    // x: how many.
+    // x: how many; y: how many rounds.
     count: vec4<u32>,
     // Left, top, right, bottom in output pixels.
     rects: array<vec4<f32>, 16>,
-    // Their strengths, four to a row.
+    // Their strengths and rounds, four to a row.
     strength: array<vec4<f32>, 4>,
+    round: array<vec4<u32>, 4>,
 }
 
-// How strongly the world under pixel `p` is blurred: the strongest ground over it.
-fn frosted(p: vec2<f32>) -> f32 {
-    var s = 0.0;
+// How strongly each round blurs under pixel `p`: its strongest ground over it.
+fn frosted(p: vec2<f32>) -> array<f32, 6> {
+    var s = array<f32, 6>(0.0, 0.0, 0.0, 0.0, 0.0, 0.0);
     for (var i = 0u; i < min(grounds.count.x, 16u); i = i + 1u) {
         let r = grounds.rects[i];
         if (p.x >= r.x && p.y >= r.y && p.x < r.z && p.y < r.w) {
-            s = max(s, grounds.strength[i / 4u][i % 4u]);
+            let k = min(grounds.round[i / 4u][i % 4u], 5u);
+            s[k] = max(s[k], grounds.strength[i / 4u][i % 4u]);
         }
     }
     return s;
@@ -79,11 +82,13 @@ fn fs_composite(@builtin(position) p: vec4<f32>) -> @location(0) vec4<f32> {
     }
     // Where the UI covers nothing, the world as it is (past SDR white on an EDR output).
     let u = textureLoad(ui, px, 0);
-    // Under a see-through ground, the world blurred.
+    // Under a see-through ground, what is behind it blurred, round by round.
     if (grounds.count.x > 0u && u.a > 0.0) {
         let s = frosted(p.xy);
-        if (s > 0.0) {
-            c = mix(c, textureSampleLevel(frost, lin, p.xy * cs.output.zw, 0.0).rgb, s);
+        for (var k = 0u; k < min(grounds.count.y, 6u); k = k + 1u) {
+            if (s[k] > 0.0) {
+                c = mix(c, textureSampleLevel(frost, lin, p.xy * cs.output.zw, k, 0.0).rgb, s[k]);
+            }
         }
     }
     if (cs.mode.y != 0u && u.a > 0.0) {

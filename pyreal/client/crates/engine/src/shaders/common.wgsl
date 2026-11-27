@@ -87,8 +87,8 @@ struct Frame {
     // snowy ground, 0 to 1; z: how hard it snows now; w: the instance pool's first dynamic slot
     // (u32 bits).
     snow: vec4<f32>,
-    // The trail map (snow.rs): xy its centre, z how far it reaches, w the terrain types of soft
-    // snow that takes prints (u32 bits; none when it is not drawn).
+    // The trail map (snow.rs): xy its centre, z how far it reaches (0: not drawn), w the terrain
+    // types of soft snow that takes prints and glints (u32 bits).
     trail: vec4<f32>,
     // The shadows' pools of darkness: xyz each one's feet, w its radius (0: no more).
     umbrae: array<vec4<f32>, 8>,
@@ -103,6 +103,10 @@ struct Frame {
     // way the rain is driven, east and north (zero with none); w: the most a face outdoors takes
     // from the sun, the sky and its lamps, scene units (`renderer::lamp_ceiling`).
     gale: vec4<f32>,
+    // The teleport aim's mark: xyz where it lands, w its ring's radius (0: none).
+    tele: vec4<f32>,
+    // x: its pillar's radius; y: the pillar's height.
+    tele_beam: vec4<f32>,
 }
 
 const F_PHYSICAL: u32 = 1u;
@@ -127,6 +131,12 @@ const F_PARTICLES_ONCE: u32 = 65536u;
 // without the jitter.
 fn motion_of(cur: vec4<f32>, prev: vec4<f32>) -> vec2<f32> {
     return (cur.xy / cur.w - frame.jitter.xy - prev.xy / prev.w) * vec2<f32>(0.5, -0.5);
+}
+
+// The way the eye looks through `ndc`, from the point at infinity: a point on the near plane less
+// the eye loses the line's precision as the eye leaves the scene's origin.
+fn view_line(ndc: vec2<f32>) -> vec3<f32> {
+    return normalize((frame.inv_view_proj * vec4<f32>(ndc, 0.0, 1.0)).xyz);
 }
 
 fn has(flag: u32) -> bool {
@@ -244,6 +254,8 @@ const M_FACE: u32 = 4194304u;
 const M_PROJECTED: u32 = 8388608u;
 // A clear material's clear map, in the metal map's slot (`flags::HAS_CLEAR`).
 const M_HAS_CLEAR: u32 = 16777216u;
+// Polished metal (`flags::POLISHED`): what it mirrors shines off it in its own colour.
+const M_POLISHED: u32 = 33554432u;
 const NO_TEXTURE: u32 = 0xFFFFFFFFu;
 
 // The G-buffer's shading bits, in the material target's alpha.
@@ -268,7 +280,7 @@ const G_VOLUME: u32 = 256u;
 const G_VOLUME_LIT: u32 = 512u;
 
 // Roughness per surface kind, in `SurfaceKind::ALL`'s order.
-const KIND_ROUGHNESS = array<f32, 10>(0.8, 0.75, 0.7, 0.35, 0.95, 0.95, 0.7, 0.06, 0.55, 0.8);
+const KIND_ROUGHNESS = array<f32, 11>(0.8, 0.75, 0.7, 0.35, 0.95, 0.95, 0.7, 0.06, 0.55, 0.8, 0.3);
 // `SurfaceKind::Molten`: its hot texels glow.
 const KIND_MOLTEN: u32 = 9u;
 

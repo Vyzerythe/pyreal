@@ -258,8 +258,14 @@ fn wreath_of(e: &pyreal_assets::world::ParticleEmitterInfo) -> Option<(f32, f32)
         .then_some((ring, rate))
 }
 
-/// Objects whose fire their emitters do not tell: a chandelier's ring of candles.
-pub const KINDS: &[(u32, FlameKind)] = &[(0x0200_0081, FlameKind::Candle)];
+/// Objects whose fire their emitters do not tell: a chandelier's ring of candles, and the candle
+/// stands, one big candle burning retail's torch flame (a candle's one tongue, a torch's height).
+pub const KINDS: &[(u32, FlameKind)] = &[
+    (0x0200_0081, FlameKind::Candle),
+    (0x0200_05D8, FlameKind::Candle),
+    (0x0200_05D9, FlameKind::Candle),
+    (0x0200_16B3, FlameKind::Candle),
+];
 
 /// (setup, the setup it burns as): a torch with no script of its own that burns as another's.
 /// End of Retail's torch pillar on a base lost its script with its base, and is the other pillar.
@@ -282,7 +288,8 @@ pub struct FlameSource {
     /// or green torch); nought for fire's own.
     pub tint: Vec3,
     /// How much taller than its kind's height it stands: a torch whose flame grows larger than
-    /// retail's usual torch flame burns taller; one for any other.
+    /// retail's usual torch flame burns taller, a candle stand's as tall as a torch's; one for any
+    /// other.
     pub grow: f32,
 }
 
@@ -429,6 +436,9 @@ pub fn examine(store: &RetailDatStore, id: DataId) -> Vec<FlameSource> {
         {
             // Its puffs fade as they grow, so less than in proportion.
             (e.final_scale / TORCH_GROWS).sqrt().clamp(0.5, 2.0)
+        } else if kind == FlameKind::Candle && kind_of(e, many) == Some(FlameKind::Torch) {
+            // A candle stand's torch flame.
+            FlameKind::Torch.height() / FlameKind::Candle.height()
         } else {
             1.0
         };

@@ -92,3 +92,34 @@ fn the_shader_stands_steep_ground_up_at_the_renderers_slope() {
     )));
     const { assert!(TRIPLANAR_WHOLE < TRIPLANAR_FROM && TRIPLANAR_FROM < 1.0) };
 }
+
+/// The shaders' roughness for each surface kind is the kind's own, in `SurfaceKind::ALL`'s order.
+#[test]
+fn the_shaders_know_each_kinds_roughness() {
+    use pyreal_engine::asset::material::SurfaceKind;
+    let rough = SurfaceKind::ALL
+        .iter()
+        .map(|k| format!("{:?}", k.roughness_metal().0))
+        .collect::<Vec<_>>()
+        .join(", ");
+    let n = SurfaceKind::ALL.len();
+    assert!(
+        source::gbuffer().contains(&format!("const KIND_ROUGHNESS = array<f32, {n}>({rough});"))
+    );
+}
+
+/// The teleport mark stays a few pixels wide however far off it is, and never smaller than a
+/// person near by.
+#[test]
+fn the_teleport_mark_keeps_its_size_on_screen() {
+    use pyreal_engine::renderer::tele_mark_sizes;
+    let fov = 60f32.to_radians();
+    let (ring, beam, tall) = tele_mark_sizes(2.0, fov, 1080);
+    assert_eq!((ring, beam, tall), (1.2, 0.12, 6.0));
+    let (near, _, _) = tele_mark_sizes(500.0, fov, 1080);
+    let (far, far_beam, far_tall) = tele_mark_sizes(4000.0, fov, 1080);
+    assert!((far / near - 8.0).abs() < 1e-3, "{near} {far}");
+    let per_px = 4000.0 * 2.0 * pyreal_primitives::num::math::tanf(fov * 0.5) / 1080.0;
+    assert!((far / per_px - 16.0).abs() < 1e-2 && (far_beam / per_px - 2.5).abs() < 1e-2);
+    assert!(far_tall > 500.0, "{far_tall}");
+}

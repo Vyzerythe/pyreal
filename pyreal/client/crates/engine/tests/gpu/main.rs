@@ -1,6 +1,7 @@
 //! The engine draws a place on the hardware GPU from the retail dats ($PYREAL_TEST_DAT_DIR). A
 //! missing input fails.
 
+mod above;
 mod bodies;
 mod cards;
 mod cover;
@@ -11,7 +12,9 @@ mod overlay_cost;
 mod portal;
 mod preview;
 mod rings;
+mod selection_seen;
 mod settings;
+mod stacked_blur;
 mod stream;
 mod surfaces;
 mod water;

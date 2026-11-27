@@ -135,7 +135,7 @@ impl Blind {
         let list = &mut *p.list;
         list.quads.truncate(self.quads);
         list.anchored.retain(|a| a.quads.end <= self.quads);
-        list.backdrops.truncate(self.backdrops);
+        list.truncate_backdrops(self.backdrops);
         ctx.drops.truncate(self.drops);
         let i = &mut ctx.input;
         let nav = &mut i.nav;

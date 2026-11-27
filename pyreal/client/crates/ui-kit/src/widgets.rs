@@ -201,6 +201,7 @@ fn own_plate(p: &mut Painter<'_>, r: Rect, alpha: f32, grounds: u32) -> bool {
 /// A plain ground over `r`, as a tooltip's: dark, a fine bronze rule round it; a panel without
 /// the own art.
 pub fn plain_ground(p: &mut Painter<'_>, r: Rect) {
+    p.surface();
     if own_plate(p, r, 1.0, 1) {
         return;
     }
@@ -419,6 +420,7 @@ pub fn window(
     size: (f32, f32),
     default_pos: (f32, f32),
 ) -> WindowOut {
+    p.surface();
     let k = p.scale;
     let pal = *p.art.palette();
     let (w, h) = (size.0 * k, size.1 * k);
@@ -1071,21 +1073,81 @@ pub fn selected_tile(p: &mut Painter<'_>, r: Rect) {
 /// The colour of the rim [`selected_tile`] draws.
 pub const SELECTED_RIM: Argb = 0xFFFF_D860;
 
-/// A tooltip near the pointer: a title and lines of text.
+/// What starts a tooltip line that is an entry of a list: its wrapped lines hang under its text.
+pub const TOOLTIP_BULLET: &str = "\u{2022} ";
+
+/// `lines` broken to `measure` in `body`, each drawn line with how far it stands in: a list
+/// entry's later lines stand under its text, past its bullet.
+#[must_use]
+pub fn tooltip_rows(
+    p: &Painter<'_>,
+    body: &TextStyle,
+    lines: &[String],
+    measure: f32,
+) -> Vec<(String, f32)> {
+    let hang = p.measure(body, TOOLTIP_BULLET);
+    lines
+        .iter()
+        .flat_map(|l| match l.strip_prefix(TOOLTIP_BULLET) {
+            Some(entry) => p
+                .wrap(body, entry, measure - hang)
+                .into_iter()
+                .enumerate()
+                .map(|(i, part)| {
+                    if i == 0 {
+                        (format!("{TOOLTIP_BULLET}{part}"), 0.0)
+                    } else {
+                        (part, hang)
+                    }
+                })
+                .collect::<Vec<_>>(),
+            None => p
+                .wrap(body, l, measure)
+                .into_iter()
+                .map(|part| (part, 0.0))
+                .collect(),
+        })
+        .collect()
+}
+
+/// A tooltip near the pointer: a title and lines of text. A line starting with
+/// [`TOOLTIP_BULLET`] is a list entry.
 pub fn tooltip(p: &mut Painter<'_>, ctx: &Ctx<'_>, title: &str, lines: &[String]) {
+    tooltip_coloured(p, ctx, title, lines, &[]);
+}
+
+/// A [`tooltip`] whose line `i` is drawn in `colours[i]`; a missing or clear colour keeps the
+/// tooltip's own.
+pub fn tooltip_coloured(
+    p: &mut Painter<'_>,
+    ctx: &Ctx<'_>,
+    title: &str,
+    lines: &[String],
+    colours: &[Argb],
+) {
     let k = p.scale;
     let pal = *p.art.palette();
     let head = TextStyle::new(Family::Body, 14.0, pal.label).edge(pal.edge);
     let body = TextStyle::new(Family::Body, 12.0, pal.tooltip_text).edge(pal.edge);
     // Long lines are broken to a readable measure, never wider than the screen allows.
     let measure = (420.0 * k).min(p.screen.0 - 44.0 * k).max(80.0 * k);
-    let lines: Vec<String> = lines
+    let lines: Vec<(String, f32, Argb)> = lines
         .iter()
-        .flat_map(|l| p.wrap(&body, l, measure))
+        .enumerate()
+        .flat_map(|(i, l)| {
+            let colour = colours
+                .get(i)
+                .copied()
+                .filter(|&c| c != 0)
+                .unwrap_or(pal.tooltip_text);
+            tooltip_rows(p, &body, std::slice::from_ref(l), measure)
+                .into_iter()
+                .map(move |(row, indent)| (row, indent, colour))
+        })
         .collect();
     let mut w = p.measure(&head, title).min(measure);
-    for l in &lines {
-        w = w.max(p.measure(&body, l));
+    for (l, indent, _) in &lines {
+        w = w.max(indent + p.measure(&body, l));
     }
     let lh = p.line_height(&body);
     let hh = p.line_height(&head);
@@ -1107,8 +1169,12 @@ pub fn tooltip(p: &mut Painter<'_>, ctx: &Ctx<'_>, title: &str, lines: &[String]
     tooltip_plate(p, Rect::new(x, y, w, h));
     p.text(&head, x + 14.0 * k, y + 9.0 * k, title);
     let mut ly = y + 9.0 * k + hh;
-    for l in &lines {
-        p.text(&body, x + 14.0 * k, ly, l);
+    for (l, indent, colour) in &lines {
+        let body = TextStyle {
+            colour: *colour,
+            ..body
+        };
+        p.text(&body, x + 14.0 * k + indent, ly, l);
         ly += lh;
     }
 }
@@ -1116,6 +1182,7 @@ pub fn tooltip(p: &mut Painter<'_>, ctx: &Ctx<'_>, title: &str, lines: &[String]
 /// The ground a tooltip is drawn on over `r`: the skin's own plate, or a dark ground with a fine
 /// bronze rule round it.
 pub fn tooltip_plate(p: &mut Painter<'_>, r: Rect) {
+    p.surface();
     let k = p.scale;
     if own_plate(p, r, 1.0, 1) {
         // The skin's own plate, as the game's tooltips are drawn.
@@ -1273,12 +1340,36 @@ pub fn slider(
     lo: f32,
     hi: f32,
 ) -> Option<f32> {
+    slider_shown(p, ctx, r, value, lo, hi, false)
+}
+
+/// A [`slider`] whose value is shown as a whole number, however short its range.
+pub fn slider_whole(
+    p: &mut Painter<'_>,
+    ctx: &mut Ctx<'_>,
+    r: Rect,
+    value: f32,
+    lo: f32,
+    hi: f32,
+) -> Option<f32> {
+    slider_shown(p, ctx, r, value, lo, hi, true)
+}
+
+fn slider_shown(
+    p: &mut Painter<'_>,
+    ctx: &mut Ctx<'_>,
+    r: Rect,
+    value: f32,
+    lo: f32,
+    hi: f32,
+    whole: bool,
+) -> Option<f32> {
     let k = p.scale;
     let span = (hi - lo).max(f32::EPSILON);
     let t = ((value - lo) / span).clamp(0.0, 1.0);
     let track = Rect::new(r.x, r.y, r.w - 60.0 * k, r.h);
     let style = TextStyle::new(Family::Body, 12.0, ctx.colours.text()).edge(ctx.colours.edge());
-    let shown = if span > 20.0 {
+    let shown = if whole || span > 20.0 {
         format!("{value:.0}")
     } else {
         format!("{value:.2}")
@@ -1794,6 +1885,16 @@ pub fn check_row(
     let text = Rect::new(r.x + 28.0 * k, r.y, w.min(r.w - 28.0 * k), r.h);
     p.text_in(style, text, Align::Left, label);
     changed.or_else(|| (ctx.over_quiet(&text) && ctx.input.clicked(&text)).then_some(!on))
+}
+
+/// A [`check_row`] the player cannot change now, such as a feature the world turns off: its box
+/// greyed with its tick kept, and `label` in `style` (a dim one). A click changes nothing.
+pub fn check_row_greyed(p: &mut Painter<'_>, r: Rect, on: bool, style: &TextStyle, label: &str) {
+    let k = p.scale;
+    checkbox_greyed(p, Rect::new(r.x, r.y, 20.0 * k, r.h), on);
+    let w = p.measure(style, label);
+    let text = Rect::new(r.x + 28.0 * k, r.y, w.min(r.w - 28.0 * k), r.h);
+    p.text_in(style, text, Align::Left, label);
 }
 
 /// What a press on the scrollbar asks for.

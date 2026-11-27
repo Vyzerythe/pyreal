@@ -69,6 +69,8 @@ pub mod flags {
     /// A clear material's clear map (a pack material's `clear_map`), in the metal map's slot: it is
     /// clear only where the map is white, a bottle's cork and a flask's bands not.
     pub const HAS_CLEAR: u32 = 1 << 24;
+    /// Polished metal ([`crate::spell_blade`]): what it mirrors shines off it in its own colour.
+    pub const POLISHED: u32 = 1 << 25;
 }
 
 /// How much darker a surface under a film of water is drawn, and the film's roughness.
@@ -92,10 +94,12 @@ pub enum SurfaceKind {
     Snow,
     /// Molten rock: dark stone whose hot texels (red to yellow) glow.
     Molten,
+    /// Ice ground: smooth, with a soft sheen of the sky and no snow's glints.
+    Ice,
 }
 
 impl SurfaceKind {
-    pub const ALL: [Self; 10] = [
+    pub const ALL: [Self; 11] = [
         Self::Plain,
         Self::Stone,
         Self::Wood,
@@ -106,6 +110,7 @@ impl SurfaceKind {
         Self::Water,
         Self::Snow,
         Self::Molten,
+        Self::Ice,
     ];
 
     /// `(roughness, metal)` for a surface of this kind with no map.
@@ -122,6 +127,7 @@ impl SurfaceKind {
             Self::Water => (0.06, 0.0),
             Self::Snow => (0.55, 0.0),
             Self::Molten => (0.8, 0.0),
+            Self::Ice => (0.3, 0.0),
         }
     }
 
@@ -141,8 +147,10 @@ impl SurfaceKind {
         let n = name.to_ascii_lowercase();
         if n.contains("water") || n.contains("sea") {
             Self::Water
-        } else if n.contains("snow") || n.contains("ice") {
+        } else if n.contains("snow") {
             Self::Snow
+        } else if n.contains("ice") {
+            Self::Ice
         } else if n.contains("volcano") || n.contains("lava") {
             Self::Molten
         } else if n.contains("rock") || n.contains("obsidian") {

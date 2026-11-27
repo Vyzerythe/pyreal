@@ -58,8 +58,8 @@ fn clouds(@builtin(global_invocation_id) id: vec3<u32>) {
     }
     let px = (vec2<f32>(id.xy) + 0.5) * ratio;
     let ndc = vec2<f32>(px.x / frame.params.z * 2.0 - 1.0, 1.0 - px.y / frame.params.w * 2.0);
-    let hp = frame.inv_view_proj * vec4<f32>(ndc, 1.0, 1.0);
-    let d = normalize(hp.xyz / hp.w - frame.camera.xyz);
+    // Without the jitter, as their history is followed without it.
+    let d = view_line(ndc + frame.jitter.xy);
     // Rays that never climb into the layer see none; the land covers them.
     if (d.z < -0.01) {
         textureStore(cloud_out, id.xy, vec4<f32>(0.0));

@@ -94,48 +94,150 @@ fn ground_share(w: vec3<f32>, c: vec3<f32>, slack: f32, sx: vec3<f32>, sy: vec3<
     return level;
 }
 
-// The target ring under the selected object: a band on the ground round its feet.
-fn ring(px: vec2<i32>, p: vec2<f32>) -> f32 {
+// The highlight's ring, as the gamepad's and the selection marker's art draw it: a fine warm line
+// in a soft glow that breathes, four stars on it turning once in 8 s, and a dashed inner ring
+// turning back once in 12 s. Each period divides a day, so the clock's wrap does not jump.
+const HL_CORE: vec3<f32> = vec3<f32>(1.0, 0.93, 0.72);
+const HL_GLOW: vec3<f32> = vec3<f32>(0.95, 0.66, 0.22);
+const HL_STAR_TURN: f32 = 8.0;
+const HL_DASH_TURN: f32 = 12.0;
+const HL_BREATH: f32 = 1.6;
+
+// A four-point star, `u` along the ring and `v` across it.
+fn hl_star(u: f32, v: f32, long: f32, thin: f32) -> f32 {
+    return max(exp(-abs(u) / thin - abs(v) / long), exp(-abs(v) / thin - abs(u) / long));
+}
+
+// How a pixel's step moves a point `a` (in ring radii) out from the middle, and along: from its
+// steps a pixel across and down, `ax` and `ay`.
+fn hl_steps(a: vec2<f32>, ax: vec2<f32>, ay: vec2<f32>) -> vec2<f32> {
+    let n = a / max(length(a), 1e-4);
+    return vec2<f32>(clamp(abs(dot(n, ax)) + abs(dot(n, ay)), 0.001, 0.2),
+                     clamp(length(ax) + length(ay), 0.001, 0.3));
+}
+
+// The highlight's ring at `a` (in ring radii about its middle) at time `t`, `f` its pixel steps
+// (`hl_steps`): x its line and stars, y its glow, z the faint shade under it.
+fn hl_ring(a: vec2<f32>, f: vec2<f32>, t: f32) -> vec3<f32> {
+    let tau = 6.2831853;
+    let breathe = 1.0 + 0.03 * sin(t * tau / HL_BREATH);
+    let rr = length(a) / breathe;
+    let lw = max(0.006, 0.7 * f.x);
+    let d1 = abs(rr - 1.0);
+    var core = 1.0 - smoothstep(lw, lw + f.x, d1);
+    var glow = exp(-d1 / (0.025 + 1.5 * f.x)) * 0.55;
+    let turn = fract(t / HL_STAR_TURN) * tau;
+    for (var k = 0; k < 4; k++) {
+        let ang = turn + f32(k) * tau / 4.0;
+        let dir = vec2<f32>(cos(ang), sin(ang));
+        let rel = a - dir * breathe;
+        let v = dot(rel, dir);
+        let u = dot(rel, vec2<f32>(-dir.y, dir.x));
+        core = max(core, hl_star(u, v, 0.07 + 1.5 * f.y, 0.006 + 0.4 * f.y));
+        glow = max(glow, exp(-length(rel) / (0.05 + f.y)) * 0.7);
+    }
+    let back = -fract(t / HL_DASH_TURN) * tau;
+    let d2 = abs(rr - 0.84);
+    let seg = fract((atan2(a.y, a.x) - back) / (tau / 8.0));
+    let dash = smoothstep(0.06, 0.12, seg) * (1.0 - smoothstep(0.82, 0.88, seg));
+    core = max(core, (1.0 - smoothstep(0.6 * lw, 0.6 * lw + f.x, d2)) * dash * 0.6);
+    glow = max(glow, exp(-d2 / (0.015 + f.x)) * dash * 0.25);
+    return vec3<f32>(core, glow, exp(-d1 / (0.05 + 2.0 * f.x)) * 0.18);
+}
+
+// `light` (x line, y glow, z shade, in a ring's share) laid over `m` as the screen shows it:
+// shaded, then the line in `core` and the glow in `glow` screened over.
+fn hl_over(m: vec3<f32>, light: vec3<f32>, core: vec3<f32>, glow: vec3<f32>) -> vec3<f32> {
+    var shown = pow(max(m, vec3<f32>(0.0)), vec3<f32>(1.0 / 2.2));
+    shown = shown * (1.0 - light.z);
+    let c = min(light.x, 1.0);
+    let l = core * c + glow * min(light.y, 1.0) * (1.0 - c);
+    shown = shown + l * (vec3<f32>(1.0) - min(shown, vec3<f32>(1.0)));
+    return pow(shown, vec3<f32>(2.2));
+}
+
+// The target ring under the selected object, round its feet: the highlight's ring, turning.
+fn ring(px: vec2<i32>, p: vec2<f32>) -> vec3<f32> {
     let d = textureLoad(t_depth, px, 0);
     if (d <= 0.0 || textureLoad(t_objects, px, 0).r == frame.select.x || moves(px)) {
-        return 0.0;
+        return vec3<f32>(0.0);
     }
     let w = world_at(p, d);
     let c = frame.ring;
-    let share = ground_share(w, c.xyz, 0.25 + c.w * 0.1,
-                             surface_step(px, p, w, vec2<i32>(1, 0)),
-                             surface_step(px, p, w, vec2<i32>(0, 1)));
+    let r = max(c.w, 0.05);
+    let sx = surface_step(px, p, w, vec2<i32>(1, 0));
+    let sy = surface_step(px, p, w, vec2<i32>(0, 1));
+    let share = ground_share(w, c.xyz, 0.25 + c.w * 0.1, sx, sy);
     if (share <= 0.0) {
-        return 0.0;
+        return vec3<f32>(0.0);
     }
-    let r = length(w.xy - c.xy) / max(c.w, 0.05);
-    let band = 1.0 - smoothstep(0.0, 0.07, abs(r - 1.0));
-    let glow = (1.0 - smoothstep(0.85, 1.0, r)) * smoothstep(0.55, 1.0, r) * 0.25;
-    return max(band, glow) * share;
+    let a = (w.xy - c.xy) / r;
+    return hl_ring(a, hl_steps(a, sx.xy / r, sy.xy / r), frame.sun_light.w) * share;
 }
-
-// The waypoint's ring: a gold band in a dark edge, so it reads on snow, grass and the night,
-// laid at half strength over the ground. Linear: the output shows it as sRGB (255, 184, 40).
-const WAYPOINT_FILL: vec3<f32> = vec3<f32>(1.0, 0.48, 0.021);
-const WAYPOINT_OPACITY: f32 = 0.5;
-const WAYPOINT_EDGE: vec3<f32> = vec3<f32>(0.05, 0.035, 0.02);
 
 // How far `q` stands outside the edge from `a` to `b` of a shape wound anticlockwise.
 fn outside_edge(q: vec2<f32>, a: vec2<f32>, b: vec2<f32>) -> f32 {
     return dot(q - a, normalize(vec2<f32>(b.y - a.y, a.x - b.x)));
 }
 
-// How much of the waypoint's ring pixel `px` takes: x its fill, y its dark edge. The ring lies on
-// the ground round its middle, the object it rings left bare, with an arrowhead on its rim
-// the way to the waypoint.
-fn waypoint_ring(px: vec2<i32>, p: vec2<f32>) -> vec2<f32> {
+// The waypoint's ring round its middle, the object it rings left bare: the highlight's ring with
+// an arrowhead on its rim the way to the waypoint, outlined in light, its tip easing out and back.
+// x its line, y its glow, z the shade under it.
+fn waypoint_ring(px: vec2<i32>, p: vec2<f32>) -> vec3<f32> {
     let c = frame.waypoint;
     if (c.w <= 0.0) {
-        return vec2<f32>(0.0);
+        return vec3<f32>(0.0);
     }
     let d = textureLoad(t_depth, px, 0);
     let around = bitcast<u32>(frame.waypoint_way.z);
     if (d <= 0.0 || (around != 0u && textureLoad(t_objects, px, 0).r == around) || moves(px)) {
+        return vec3<f32>(0.0);
+    }
+    let w = world_at(p, d);
+    let sx = surface_step(px, p, w, vec2<i32>(1, 0));
+    let sy = surface_step(px, p, w, vec2<i32>(0, 1));
+    let level = ground_share(w, c.xyz, 0.4, sx, sy);
+    if (level <= 0.0) {
+        return vec3<f32>(0.0);
+    }
+    // In the way's own frame: along it, and across it to the left.
+    let way = frame.waypoint_way.xy;
+    let side = vec2<f32>(-way.y, way.x);
+    let q = (w.xy - c.xy) / c.w;
+    let a = vec2<f32>(dot(q, way), dot(q, side));
+    let f = hl_steps(a, vec2<f32>(dot(sx.xy, way), dot(sx.xy, side)) / c.w,
+                     vec2<f32>(dot(sy.xy, way), dot(sy.xy, side)) / c.w);
+    let t = frame.sun_light.w;
+    var light = hl_ring(a, f, t);
+    let reach = 0.05 * sin(t * 6.2831853 / HL_BREATH);
+    let tip = vec2<f32>(1.48 + reach, 0.0);
+    let left = vec2<f32>(0.98, 0.26);
+    let right = vec2<f32>(0.98, -0.26);
+    let arrow = max(max(outside_edge(a, right, tip), outside_edge(a, tip, left)),
+                    outside_edge(a, left, right));
+    let lw = max(0.006, 0.7 * f.x);
+    let inside = 1.0 - smoothstep(-f.y * 0.5, f.y * 0.5, arrow);
+    light.x = max(light.x, 1.0 - smoothstep(lw, lw + f.y * 0.7, abs(arrow)));
+    light.y = max(light.y, max(inside * 0.4, exp(-max(arrow, 0.0) / (0.03 + f.y)) * 0.5));
+    light.z = max(light.z, inside * 0.25);
+    return light * level;
+}
+
+// The teleport aim's mark: a portal-blue ring in a dark edge on the ground, and a pillar of light
+// rising from its middle, laid over the picture as the screen shows it, so it reads by day and
+// night. Linear: the output shows the blue as sRGB (90, 170, 255).
+const TELE_FILL: vec3<f32> = vec3<f32>(0.102, 0.402, 1.0);
+const TELE_EDGE: vec3<f32> = vec3<f32>(0.01, 0.02, 0.05);
+const TELE_BEAM: vec3<f32> = vec3<f32>(0.55, 0.8, 1.0);
+
+// How much of the teleport mark's ring pixel `px` takes: x its fill, y its dark edge.
+fn tele_ring(px: vec2<i32>, p: vec2<f32>) -> vec2<f32> {
+    let c = frame.tele;
+    if (c.w <= 0.0) {
+        return vec2<f32>(0.0);
+    }
+    let d = textureLoad(t_depth, px, 0);
+    if (d <= 0.0 || moves(px)) {
         return vec2<f32>(0.0);
     }
     let w = world_at(p, d);
@@ -145,24 +247,49 @@ fn waypoint_ring(px: vec2<i32>, p: vec2<f32>) -> vec2<f32> {
     if (level <= 0.0) {
         return vec2<f32>(0.0);
     }
-    // A pixel's size on the ground, in ring radii, for the edges' softness.
     let across = max(length(sx), length(sy));
-    let px_size = clamp(across / c.w, 0.002, 0.08);
-    let q = (w.xy - c.xy) / c.w;
-    let band = abs(length(q) - 1.0) - 0.055;
-    // The arrowhead, in the way's own frame: along it, and across it to the left.
-    let way = frame.waypoint_way.xy;
-    let a = vec2<f32>(dot(q, way), dot(q, vec2<f32>(-way.y, way.x)));
-    let tip = vec2<f32>(1.5, 0.0);
-    let left = vec2<f32>(0.86, 0.32);
-    let right = vec2<f32>(0.86, -0.32);
-    let arrow = max(max(outside_edge(a, right, tip), outside_edge(a, tip, left)),
-                    outside_edge(a, left, right));
-    let shape = min(band, arrow);
-    let edge_w = max(2.0 * px_size, 0.035);
-    let fill = 1.0 - smoothstep(-px_size, px_size, shape);
-    let edge = 1.0 - smoothstep(edge_w - px_size, edge_w + px_size, shape);
-    return vec2<f32>(fill, edge) * level;
+    let px_size = clamp(across / c.w, 0.002, 0.2);
+    let r = length(w.xy - c.xy) / c.w;
+    let band = abs(r - 1.0) - 0.09;
+    let edge_w = max(2.0 * px_size, 0.05);
+    let fill = 1.0 - smoothstep(-px_size, px_size, band);
+    let edge = 1.0 - smoothstep(edge_w - px_size, edge_w + px_size, band);
+    // A faint wash inside, so a small ring far off still shows where it lands.
+    let wash = (1.0 - smoothstep(0.85, 1.0, r)) * 0.18;
+    return vec2<f32>(max(fill, wash), edge) * level;
+}
+
+// How much of the teleport mark's pillar pixel `p` takes: brightest at its foot and its core,
+// fading up its height, and hidden where something drawn stands in front of it.
+fn tele_pillar(px: vec2<i32>, p: vec2<f32>) -> f32 {
+    let c = frame.tele;
+    let b = frame.tele_beam;
+    if (c.w <= 0.0 || b.x <= 0.0) {
+        return 0.0;
+    }
+    let eye = frame.camera.xyz;
+    let v = normalize(world_at(p, 0.5) - eye);
+    let flat = dot(v.xy, v.xy);
+    if (flat < 1e-8) {
+        return 0.0;
+    }
+    // The ray's closest pass to the pillar's upright line, along the ray and across.
+    let t = dot(c.xy - eye.xy, v.xy) / flat;
+    if (t <= 0.0) {
+        return 0.0;
+    }
+    let near = eye + v * t;
+    let across = length(near.xy - c.xy);
+    let up = (near.z - c.z) / b.y;
+    if (across >= b.x || up < 0.0 || up > 1.0) {
+        return 0.0;
+    }
+    let d = textureLoad(t_depth, px, 0);
+    if (d > 0.0 && dot(world_at(p, d) - eye, v) < t - b.x) {
+        return 0.0;
+    }
+    let core = 1.0 - smoothstep(0.0, b.x, across);
+    return core * core * pow(1.0 - up, 1.6);
 }
 
 fn aces(x: vec3<f32>) -> vec3<f32> {
@@ -299,16 +426,23 @@ fn fs_tonemap(in: FsIn) -> @location(0) vec4<f32> {
         }
         m = mix(lift(m, px, frame.select.x, tint, 0.3), tint, outline(px, frame.select.x));
         if (frame.select.z != 0u) {
-            m = mix(m, tint, ring(px, in.pos.xy));
+            let shown = pow(tint, vec3<f32>(1.0 / 2.2));
+            m = hl_over(m, ring(px, in.pos.xy), mix(shown, vec3<f32>(1.0), 0.3), shown);
         }
     }
-    // The waypoint's ring round the player, over the picture.
+    // The waypoint's ring round the player, over the picture as the screen shows it.
     let wp = waypoint_ring(px, in.pos.xy);
-    // Blended as the screen shows it, so half strength looks like half.
-    if (wp.y > 0.0) {
+    if (wp.x > 0.0 || wp.y > 0.0) {
+        m = hl_over(m, wp, HL_CORE, HL_GLOW);
+    }
+    // The teleport aim's ring and pillar, over the picture as the screen shows it.
+    let tr = tele_ring(px, in.pos.xy);
+    let tp = tele_pillar(px, in.pos.xy);
+    if (tr.y > 0.0 || tp > 0.0) {
         var shown = pow(max(m, vec3<f32>(0.0)), vec3<f32>(1.0 / 2.2));
-        shown = mix(shown, pow(WAYPOINT_EDGE, vec3<f32>(1.0 / 2.2)), wp.y * 0.7 * WAYPOINT_OPACITY);
-        shown = mix(shown, pow(WAYPOINT_FILL, vec3<f32>(1.0 / 2.2)), wp.x * WAYPOINT_OPACITY);
+        shown = mix(shown, pow(TELE_EDGE, vec3<f32>(1.0 / 2.2)), tr.y * 0.6);
+        shown = mix(shown, pow(TELE_FILL, vec3<f32>(1.0 / 2.2)), tr.x * 0.85);
+        shown = shown + pow(TELE_BEAM, vec3<f32>(1.0 / 2.2)) * tp * 0.7;
         m = pow(shown, vec3<f32>(2.2));
     }
     // About a quarter of an output level of dither, so the sky's gradients do not band.

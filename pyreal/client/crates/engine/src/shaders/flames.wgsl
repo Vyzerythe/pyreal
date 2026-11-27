@@ -154,6 +154,8 @@ fn flame_tint(colour: u32) -> vec3<f32> {
 const TORCH_ROUGH: f32 = 2.0;
 const TORCH_CORE: f32 = 0.35;
 const TORCH_SPARKS: u32 = 8u;
+// How tall a candle's flame stands, metres, past which it burns as a torch's main tongue.
+const TALL_CANDLE: f32 = 0.2;
 
 // The sparks a torch throws at `p` (as `flame_light`'s): motes rising from its flame and swaying
 // as they cool, each life a new path, about half of them lit at once.
@@ -200,17 +202,20 @@ fn tongue(p: vec2<f32>, seed: u32, speed: f32, sway: f32, rough: f32) -> vec2<f3
     return vec2<f32>(dense, dense * (1.0 - 0.75 * yc) * (1.0 - 0.6 * clamp(d, 0.0, 1.0)));
 }
 
-// A flame's light at `p` (x across, its width one; y up, its height one): rgb, in multiples of
-// white on screen before its gain.
-fn flame_light(p: vec2<f32>, kind: u32, seed: u32, flick: vec4<f32>, colour: u32) -> vec3<f32> {
+// A flame's light at `p` (x across, its width one; y up, its height one; `size` metres tall): rgb,
+// in multiples of white on screen before its gain.
+fn flame_light(p: vec2<f32>, kind: u32, seed: u32, flick: vec4<f32>, colour: u32, size: f32) -> vec3<f32> {
     let t = frame.sun_light.w;
     let s = f32(seed & 1023u) * 0.37;
     // It stands taller as it flares, and sways from its foot, leaning with the wind.
     let y = p.y / mix(0.8, 1.15, clamp(flick.r - 0.6, 0.0, 1.0));
     let sway = (fire_noise(vec2<f32>(t * 1.1, s), seed + 3u) - 0.5) * 0.5 + flick.a;
     var f = vec2<f32>(0.0);
+    // A candle as tall as a torch's flame (a candle stand's) licks as raggedly and burns as red.
+    let tall = kind == 1u && size > TALL_CANDLE;
     if (kind == 1u) {
-        f = tongue(vec2<f32>(p.x, y), seed, 4.5, sway * 0.5, 1.0);
+        f = tongue(vec2<f32>(p.x, y), seed, select(4.5, 3.8, tall), sway * select(0.5, 1.0, tall),
+                   select(1.0, TORCH_ROUGH, tall));
     } else {
         // A torch: a tall ragged tongue with lower ones licking up beside it, one wandering.
         f = tongue(vec2<f32>(p.x, y), seed, 3.8, sway, TORCH_ROUGH);
@@ -223,7 +228,7 @@ fn flame_light(p: vec2<f32>, kind: u32, seed: u32, flick: vec4<f32>, colour: u32
         }
     }
     // A torch's fire is redder than a candle's.
-    var heat = fire_colour(f.y * select(1.15, 1.0, kind == 2u));
+    var heat = fire_colour(f.y * select(1.15, 1.0, kind == 2u || tall));
     var halo = vec3<f32>(1.0, 0.45, 0.12);
     if (colour != 0u) {
         let tint = flame_tint(colour);
@@ -256,7 +261,7 @@ fn flame_seen(in: FlameOut) -> vec4<f32> {
     if (in.kind == 4u || in.kind == 7u || in.kind == 8u) {
         return vec4<f32>(body_fire_light(in), 1.0);
     }
-    var c = flame_light(in.at, in.kind, in.seed, in.flick, in.colour) * FLAME_GAIN;
+    var c = flame_light(in.at, in.kind, in.seed, in.flick, in.colour, in.size) * FLAME_GAIN;
     // It fades where it meets what stands behind it, and into the fog.
     let px = vec2<i32>(in.clip.xy);
     let d = textureLoad(g_depth, px, 0);

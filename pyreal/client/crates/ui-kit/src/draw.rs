@@ -144,6 +144,13 @@ pub struct DrawList {
     pub anchored: Vec<Anchored>,
     /// The see-through grounds the world behind is blurred under, and how strongly (0..1).
     pub backdrops: Vec<(Rect, f32)>,
+    /// Each of [`Self::backdrops`]' place in the order (the quads drawn before it) and its surface.
+    pub backdrop_at: Vec<(usize, u32)>,
+    /// The surface the grounds are drawn on, and the ground it began with.
+    surface: u32,
+    surface_ground: Option<Rect>,
+    /// The next ground begins a surface of its own ([`Self::begin_surface`]).
+    fresh_surface: bool,
 }
 
 /// Which point of an object in the world some quads stand on.
@@ -198,6 +205,10 @@ impl DrawList {
         self.clips.clear();
         self.anchored.clear();
         self.backdrops.clear();
+        self.backdrop_at.clear();
+        self.surface = 0;
+        self.surface_ground = None;
+        self.fresh_surface = false;
         CLIP.with(|c| c.set(None));
     }
 
@@ -214,14 +225,39 @@ impl DrawList {
         let within = |o: &Rect| {
             o.x <= r.x && o.y <= r.y && r.right() <= o.right() && r.bottom() <= o.bottom()
         };
-        // One inside another as strong adds nothing.
+        if r.w < 1.0 || r.h < 1.0 || strength <= 0.0 {
+            return;
+        }
+        // A ground inside the one its surface began with is part of that surface (a window's
+        // list); any other begins one of its own.
+        if self.fresh_surface || !self.surface_ground.is_some_and(|o| within(&o)) {
+            self.surface += 1;
+            self.surface_ground = Some(r);
+            self.fresh_surface = false;
+        }
+        // One inside another of its surface as strong adds nothing.
+        let surface = self.surface;
         let covered = self
             .backdrops
             .iter()
-            .any(|(o, s)| *s >= strength && within(o));
-        if r.w >= 1.0 && r.h >= 1.0 && strength > 0.0 && !covered {
+            .zip(&self.backdrop_at)
+            .any(|((o, s), (_, on))| *on == surface && *s >= strength && within(o));
+        if !covered {
             self.backdrops.push((r, strength.min(1.0)));
+            self.backdrop_at.push((self.quads.len(), surface));
         }
+    }
+
+    /// The next ground begins a surface of its own, whatever it lies inside: a window's, a menu's
+    /// or a tooltip's. What is drawn before a ground on another surface is blurred under it.
+    pub fn begin_surface(&mut self) {
+        self.fresh_surface = true;
+    }
+
+    /// Forgets the grounds from the `n`th on.
+    pub fn truncate_backdrops(&mut self, n: usize) {
+        self.backdrops.truncate(n);
+        self.backdrop_at.truncate(n);
     }
 
     /// Note that the quads from `from` to the end of the list stand on `anchor` of `id`, which
@@ -593,9 +629,18 @@ impl Overlay {
         }
         self.frame += 1;
         let mut spent = 0;
+        let mut grounds = list
+            .backdrops
+            .iter()
+            .zip(&list.backdrop_at)
+            .map(|(&(r, strength), &(at, surface))| (r, strength, at, surface))
+            .peekable();
         for (i, q) in list.quads.iter().enumerate() {
             while let Some((space, r, _)) = spaces.next_if(|(_, _, at)| *at <= i) {
                 self.items.push(preview(space, r));
+            }
+            while let Some(g) = grounds.next_if(|g| g.2 <= i) {
+                self.items.push(ground(g));
             }
             let mut q = on_pixels(q);
             let (texture, tex_size) = match q.tex {
@@ -659,20 +704,8 @@ impl Overlay {
         for (space, r, _) in spaces {
             self.items.push(preview(space, r));
         }
-        for (r, strength) in &list.backdrops {
-            let r = snapped(*r);
-            #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
-            // LINT-OK: a rectangle on screen, clamped to it, a few thousand pixels at most.
-            let px = |v: f32| v.max(0.0) as u32;
-            self.items.push(OverlayItem::Backdrop {
-                rect: Viewport {
-                    x: px(r.x),
-                    y: px(r.y),
-                    width: px(r.w),
-                    height: px(r.h),
-                },
-                strength: *strength,
-            });
+        for g in grounds {
+            self.items.push(ground(g));
         }
         self.let_go_unused(sink);
     }
@@ -823,6 +856,24 @@ impl Overlay {
 }
 
 /// Preview space `space`, drawn into `r` on screen.
+/// A ground's item: where it is, how strongly, its place in the order and its surface.
+fn ground((r, strength, _, surface): (Rect, f32, usize, u32)) -> OverlayItem {
+    let r = snapped(r);
+    #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+    // LINT-OK: a rectangle on screen, clamped to it, a few thousand pixels at most.
+    let px = |v: f32| v.max(0.0) as u32;
+    OverlayItem::Backdrop {
+        rect: Viewport {
+            x: px(r.x),
+            y: px(r.y),
+            width: px(r.w),
+            height: px(r.h),
+        },
+        strength,
+        surface,
+    }
+}
+
 fn preview(space: PreviewSpace, r: Rect) -> OverlayItem {
     #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
     // LINT-OK: a rectangle on screen, clamped to it, a few thousand pixels at most.
@@ -1020,6 +1071,60 @@ mod tests {
         art.forget_image(id);
         one.compose(&mut a, &art, &DrawList::default(), None, &[]);
         assert_eq!(a.live.len(), 1, "only the white texel is left");
+    }
+
+    /// A ground inside the one its surface began with (a list's well) is part of that surface and
+    /// adds nothing; one that begins a surface of its own (a tooltip, a window) is kept even inside
+    /// another, so what is under it is blurred.
+    #[test]
+    fn a_ground_inside_its_own_surface_adds_nothing_and_a_new_surface_is_kept() {
+        let mut list = DrawList::default();
+        list.begin_surface();
+        list.backdrop(Rect::new(0.0, 0.0, 100.0, 100.0), 1.0);
+        list.backdrop(Rect::new(10.0, 10.0, 20.0, 20.0), 1.0);
+        assert_eq!(list.backdrops.len(), 1, "the well is the window's");
+        list.begin_surface();
+        list.backdrop(Rect::new(30.0, 30.0, 20.0, 10.0), 1.0);
+        assert_eq!(list.backdrops.len(), 2, "the tooltip is its own");
+        // A HUD piece's ground outside the last surface begins one of its own unasked.
+        list.backdrop(Rect::new(200.0, 0.0, 50.0, 20.0), 1.0);
+        let surfaces: Vec<u32> = list.backdrop_at.iter().map(|(_, s)| *s).collect();
+        assert_eq!(surfaces, vec![1, 2, 3]);
+        list.truncate_backdrops(1);
+        assert_eq!((list.backdrops.len(), list.backdrop_at.len()), (1, 1));
+    }
+
+    /// The grounds come among the triangles where they were drawn, each with its surface: what was
+    /// drawn before one is behind it.
+    #[test]
+    fn grounds_come_in_the_order_they_were_drawn_with_their_surface() {
+        let art = Art::empty();
+        let mut list = DrawList::default();
+        list.fill(Rect::new(0.0, 0.0, 8.0, 8.0), WHITE);
+        list.begin_surface();
+        list.backdrop(Rect::new(4.0, 4.0, 20.0, 20.0), 1.0);
+        list.fill(Rect::new(4.0, 4.0, 20.0, 20.0), WHITE);
+        list.begin_surface();
+        list.backdrop(Rect::new(10.0, 10.0, 20.0, 20.0), 0.5);
+        list.fill(Rect::new(10.0, 10.0, 20.0, 20.0), WHITE);
+        let mut sink = Sink::default();
+        let mut overlay = Overlay::new(0x1100_0000_0000_0000);
+        overlay.compose(&mut sink, &art, &list, None, &[]);
+        let order: Vec<Option<(u32, f32)>> = overlay
+            .items()
+            .iter()
+            .map(|i| match i {
+                OverlayItem::Backdrop {
+                    surface, strength, ..
+                } => Some((*surface, *strength)),
+                OverlayItem::Triangles { .. } | OverlayItem::Preview { .. } => None,
+            })
+            .collect();
+        assert_eq!(
+            order,
+            vec![None, Some((1, 1.0)), None, Some((2, 0.5)), None],
+            "a quad, a ground, its quad, the next ground, its quad"
+        );
     }
 
     /// The preview space the caller names is drawn first, over the whole screen, under every quad

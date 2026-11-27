@@ -77,11 +77,18 @@ pub struct Pose {
     pub fade: Option<f32>,
     /// Walks at the height it was put at, not on the ground.
     pub keep_height: bool,
+    /// When it comes into view, seconds into the clip, eased in as a server object is
+    /// ([`pyreal_engine::appear`]).
+    pub appear: Option<f64>,
+    /// When the server deletes it, seconds into the clip: it stops and goes as a ghost.
+    pub vanish: Option<f64>,
+    /// Its model held that share dissolved (0 to 1) for the whole clip, for timing the dissolve.
+    pub dissolve: Option<f32>,
 }
 
 /// A body spec's `;KEY=VALUE` tail (`stance`, `motion`, `facing`, `time`, `stride`, `dress`,
-/// `wear`, `script=SCRIPT@SECONDS`, the last three repeated, `lift`, `translucency`, `fade`), split
-/// from the rest.
+/// `wear`, `script=SCRIPT@SECONDS`, the last three repeated, `lift`, `translucency`, `fade`,
+/// `appear`, `vanish`, `dissolve`), split from the rest.
 fn pose(spec: &str) -> Result<(&str, Pose), String> {
     let mut it = spec.split(';');
     let head = it.next().unwrap_or_default();
@@ -99,6 +106,9 @@ fn pose(spec: &str) -> Result<(&str, Pose), String> {
             "lift" => p.lift = Some(n(v)?),
             "translucency" => p.translucency = Some(n(v)?),
             "fade" => p.fade = Some(n(v)?),
+            "appear" => p.appear = Some(f64::from(n(v)?)),
+            "vanish" => p.vanish = Some(f64::from(n(v)?)),
+            "dissolve" => p.dissolve = Some(n(v)?.clamp(0.0, 1.0)),
             "stride" => {
                 let (x, y) = v.split_once(',').ok_or("stride takes VX,VY")?;
                 p.stride = Some((n(x)?, n(y)?));
@@ -550,6 +560,56 @@ fn run_scripts(b: &mut Body) {
     let _ = b.driver.take_effects();
 }
 
+/// How body `b` shows `t` seconds into the clip, as its `pose` has it come and go: unseen until
+/// it appears and eased in after; from its vanishing on, its emitters stopped and its model
+/// dissolving out. Not `eased`, it shows whole when it appears and its model and particles go
+/// at its vanishing, as retail shows a server object.
+pub fn show(b: &mut Body, pose: &Pose, t: f64, eased: bool) {
+    use pyreal_engine::appear::{Kind, Show, VANISH_SECONDS};
+    #[allow(clippy::cast_possible_truncation)] // seconds of a clip
+    let since = |at: f64| (t - at).max(0.0) as f32;
+    if let Some(share) = pose.dissolve {
+        // The ghost's age at which that share of its model is left out.
+        let (mut lo, mut hi) = (0.0, VANISH_SECONDS);
+        for _ in 0..30 {
+            let mid = 0.5 * (lo + hi);
+            if (Show::Going { age: mid }).left_out() < share {
+                lo = mid;
+            } else {
+                hi = mid;
+            }
+        }
+        b.show = Show::Going { age: hi };
+        return;
+    }
+    if !eased {
+        if pose.vanish.is_some_and(|at| t >= at) {
+            b.driver.particles = pyreal_animation::particles::ParticleManager::new();
+            b.show = Show::Going {
+                age: VANISH_SECONDS,
+            };
+        } else if pose.appear.is_some_and(|at| t < at) {
+            b.show = Show::coming(Kind::Item);
+        } else {
+            b.show = Show::Whole;
+        }
+        return;
+    }
+    if let Some(at) = pose.vanish.filter(|&at| t >= at) {
+        if !matches!(b.show, Show::Going { .. }) {
+            pyreal_engine::appear::let_go(&mut b.driver);
+        }
+        b.show = Show::Going { age: since(at) };
+    } else if let Some(at) = pose.appear {
+        let creature = b.driver.motion_table.table().is_some();
+        let mut s = Show::coming(Kind::of(&b.driver, creature));
+        if t >= at {
+            s.step(since(at));
+        }
+        b.show = s;
+    }
+}
+
 /// Hands the bodies' live particles to the next frame, their pictures made ready first, and
 /// places their lamps where they stand after the first `statics` of the engine's, as the client
 /// places a creature's: its setup's, less those its emitters carry. Seen from `eye`.
@@ -571,6 +631,7 @@ pub fn gather(
                 pyreal_engine::particles::prepare_tint(engine, store, p);
             }
             let pools = loader.pools_of(store, b.setup);
+            engine.particles.show = b.show;
             engine.particles.gather(
                 &b.driver,
                 b.cell,
@@ -580,12 +641,17 @@ pub fn gather(
                 false,
                 pools,
             );
+            engine.particles.show = pyreal_engine::appear::Show::Whole;
         }
         if b.setup.0 != 0 {
             let at = pyreal_engine::asset::object::frame_affine(&b.frame);
             let lamps = loader.lamps_at(store, b.setup, &at, b.cell, b.object, true);
+            let shown = b.show.light();
             let lamps = engine.particles.setup_lamps(&b.driver, lamps);
-            engine.lamps.extend(lamps);
+            engine.lamps.extend(lamps.into_iter().map(|mut l| {
+                pyreal_engine::appear::dim(&mut l, shown);
+                l
+            }));
         }
     }
 }

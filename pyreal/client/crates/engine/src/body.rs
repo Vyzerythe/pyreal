@@ -51,6 +51,8 @@ pub struct Body {
     skin_parts: Vec<bool>,
     /// Seconds of the last advance.
     step: f64,
+    /// How it is coming into view or going ([`crate::appear`]).
+    pub show: crate::appear::Show,
 }
 
 impl std::fmt::Debug for Body {
@@ -150,6 +152,7 @@ impl Body {
             skinned: None,
             skin_parts: Vec::new(),
             step: 0.0,
+            show: crate::appear::Show::Whole,
         })
     }
 
@@ -245,10 +248,9 @@ impl Body {
                 .and_then(|g| Some((g, loader.mesh_worn(engine, store, g, own, dress)?)));
             let instance = mesh.and_then(|(g, mesh)| {
                 loader.link_degrades_dressed(engine, store, mesh, g, false, dress);
-                engine
-                    .scene
-                    .add_dynamic(Instance::at(mesh, at, self.object, *word))
-                    .ok()
+                let mut instance = Instance::at(mesh, at, self.object, *word);
+                instance.sway = crate::appear::sway_word(0, self.show.left_out());
+                engine.scene.add_dynamic(instance).ok()
             });
             n += usize::from(instance.is_some());
             self.instances.push(instance);
@@ -272,6 +274,7 @@ impl Body {
             } else if let (Some(i), Some(p)) = (instance, part) {
                 scene.set_transform(*i, at);
                 scene.set_cell(*i, part_cell(p, self.cell));
+                scene.set_sway(*i, crate::appear::sway_word(0, self.show.left_out()));
             }
             shown |= !hidden && self.hidden.get(k).copied().unwrap_or(false);
             if let Some(h) = self.hidden.get_mut(k) {
@@ -328,6 +331,10 @@ impl Body {
             self.object,
             self.cell,
         );
+        if let Some(i) = body.instance {
+            let sway = crate::appear::sway_word(crate::scene::SKINNED, self.show.left_out());
+            engine.scene.set_sway(i, sway);
+        }
     }
 
     /// The instances of the body's parts, `None` where a part draws nothing.

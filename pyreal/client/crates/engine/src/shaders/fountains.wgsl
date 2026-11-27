@@ -334,7 +334,7 @@ fn fs_pool(in: VsOut, @builtin(front_facing) front: bool) -> @location(0) vec4<f
     let dist = length(to);
     let dir = to / max(dist, 1e-4);
     let v = -dir;
-    let indoor = in.cell != 0u;
+    let indoor = (in.cell & 0xFFFFFFu) != 0u;
     let pre = pre_exposure();
     var n = normalize(in.normal);
     if (!front) {

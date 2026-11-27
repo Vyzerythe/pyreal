@@ -20,6 +20,7 @@ mod shaders;
 mod shadows;
 mod shore;
 mod skin;
+mod sky_line;
 mod temporal;
 mod water;
 mod water_heights;

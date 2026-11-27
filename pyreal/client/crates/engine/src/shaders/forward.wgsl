@@ -137,7 +137,7 @@ fn translucent_seen(in: VsOut, front: bool) -> Seen {
         n = -n;
     }
     let dir = normalize(in.world - frame.camera.xyz);
-    let indoor = in.cell != 0u;
+    let indoor = (in.cell & 0xFFFFFFu) != 0u;
     var out: Seen;
     out.additive = (m.flags & M_ADDITIVE) != 0u;
     // Its object's own fade, seen through rather than screened (a shadow's smoke is its body).
@@ -166,7 +166,7 @@ fn translucent_seen(in: VsOut, front: bool) -> Seen {
 // Whether a pixel is screened out: by its level's crossfade only, its object's own fade being
 // seen through.
 fn smoke_screened(in: VsOut) -> bool {
-    return screened(in.clip.xy, in.fade & ~0xFFu);
+    return screened(in.clip.xy, in.fade & ~0xFFu) || dissolved(in.local, in.cell >> 24u, in.clip.xy);
 }
 
 // A sorted translucent draw's colour, and how much it changes the pixel for the upscaler's
@@ -437,7 +437,7 @@ fn fs_ice(in: VsOut, @builtin(front_facing) front: bool) -> @location(0) vec4<f3
     if ((m.flags & M_TINTED_ICE) != 0u && (fade & 0xFFu) <= 128u) {
         fade &= ~0xFFu;
     }
-    if (screened(in.clip.xy, fade)) {
+    if (screened(in.clip.xy, fade) || dissolved(in.local, in.cell >> 24u, in.clip.xy)) {
         discard;
     }
     let dx = dpdx(in.uv);
@@ -494,7 +494,7 @@ fn fs_ice(in: VsOut, @builtin(front_facing) front: bool) -> @location(0) vec4<f3
     let dir = to / max(dist, 1e-4);
     let v = -dir;
     let cos_v = saturate(dot(n, v));
-    let indoor = in.cell != 0u;
+    let indoor = (in.cell & 0xFFFFFFu) != 0u;
     let pre = pre_exposure();
 
     // The ice crossed: no further than the world behind, less at a glancing edge.

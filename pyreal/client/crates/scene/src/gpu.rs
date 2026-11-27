@@ -70,6 +70,12 @@ fn srgb_byte(v: f32) -> u8 {
 /// How many frames old a pick's answer may be and still be given.
 const PICK_FRESH: u64 = 3;
 
+/// How long the radar's renderer for the world from above is kept once nothing asks for it.
+const ABOVE_KEPT: std::time::Duration = std::time::Duration::from_secs(60);
+
+/// How soon the world from above is drawn again while the world about it is still loading.
+const ABOVE_RELOAD: std::time::Duration = std::time::Duration::from_secs(1);
+
 /// The key of the first-pixel picture in the overlay.
 const FIRST_PIXEL_KEY: u64 = u64::MAX - 1;
 /// One white texel, which the world's marks are drawn with.
@@ -114,11 +120,36 @@ impl From<DeviceError> for PresentError {
 /// far the drawn surface there is (`None` for the sky).
 type PickAnswer = ((f32, f32), ObjectId, u64, Option<f32>);
 
+/// The teleport aim at `hit`, metres from the world's south-west corner and the camera's distance
+/// from it: its landblock and the spot in it. `None` off the world's 255 blocks a side.
+#[must_use]
+pub fn tele_aim_at(hit: (glam::Vec3, f32)) -> Option<pyreal_client_contract::overlay::TeleAim> {
+    let (g, distance) = hit;
+    let block = (g.truncate() / 192.0).floor();
+    if !(0.0..255.0).contains(&block.x) || !(0.0..255.0).contains(&block.y) {
+        return None;
+    }
+    let local = g.truncate() - block * 192.0;
+    #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)] // 0 to 254
+    let (bx, by) = (block.x as u32, block.y as u32);
+    Some(pyreal_client_contract::overlay::TeleAim {
+        cell: bx << 24 | by << 16,
+        x: local.x,
+        y: local.y,
+        z: g.z,
+        distance,
+    })
+}
+
 /// What the scene views read beside the world state: the selection the runtime names, the pick
 /// read off the last frame, the frame rate and the game viewport.
 #[derive(Debug, Default)]
 pub struct Look {
     selected: Cell<Option<ObjectId>>,
+    /// The selection's number in the engine, as the last scene handed it over.
+    selected_number: Cell<Option<u32>>,
+    /// A frame has drawn a part of the selection since the runtime last asked.
+    selected_drawn: Cell<bool>,
     /// The last pick's answer: the viewport point it was asked at and the object there.
     picked: Cell<Option<PickAnswer>>,
     /// The frames drawn, which an answer is dated by: one older than [`PICK_FRESH`] frames is not
@@ -246,7 +277,7 @@ macro_rules! view_reads {
                 self
             }
             fn take_selected_part_drawn(&self) -> bool {
-                self.inner.take_selected_part_drawn()
+                self.look.selected_drawn.replace(false)
             }
             fn set_selected_object_id(&self, id: Option<ObjectId>) {
                 self.look.selected.set(id);
@@ -399,6 +430,17 @@ impl FrameTimes {
         };
         Some((rows.len(), pick(period, 0.5), g50, g95))
     }
+
+    /// Every frame's period and GPU span, ms, a row a frame under a header, for `--frame-times`.
+    #[must_use]
+    pub fn table(&self) -> String {
+        use std::fmt::Write as _;
+        let mut out = String::from("frame\tperiod_ms\tgpu_ms\n");
+        for (i, (period, gpu)) in self.history.iter().enumerate() {
+            let _ = writeln!(out, "{}\t{period:.3}\t{gpu:.3}", i + 1);
+        }
+        out
+    }
 }
 
 /// The presentation: see the module header.
@@ -471,8 +513,28 @@ pub struct SceneRenderer {
     thunder_due: Vec<(f64, u32, f32)>,
     /// The last frame's lightning, so a strike is heard once.
     last_flash: f32,
-    /// The pick asked for after the last frame, at that viewport point.
+    /// The pick asked for after the last frame, at that viewport point, and what turns its
+    /// render-space point into metres from the world's south-west corner (added).
     pick_at: Option<(f32, f32)>,
+    pick_base: glam::Vec2,
+    /// The window pixel an administrator's teleport aims at, and the place drawn there, metres
+    /// from the world's south-west corner, with its distance.
+    tele_aim: Option<(f32, f32)>,
+    tele_hit: Option<(glam::Vec3, f32)>,
+    /// The radar's ask for the world from above, the ask last drawn, this frame's drawing and the
+    /// newest picture.
+    above_ask: Option<pyreal_client_contract::overlay::AboveAsk>,
+    above_drawn: Option<pyreal_client_contract::overlay::AboveAsk>,
+    /// How much of the world was loaded when the last picture was drawn, and when.
+    above_world: Option<((u64, u32), std::time::Instant)>,
+    above_job: Option<(
+        pyreal_client_contract::overlay::AboveAsk,
+        pyreal_engine::above::AboveView,
+        pyreal_engine::SkyLight,
+        (u64, u32),
+    )>,
+    above_picture: Option<std::sync::Arc<pyreal_client_contract::overlay::AbovePicture>>,
+    above_idle: Option<std::time::Instant>,
     sync: (bool, bool),
     hidden: bool,
     pub times: FrameTimes,
@@ -609,7 +671,11 @@ impl<T> Made<'_, T> {
 }
 
 fn engine_on(gpu: &Gpu, format: wgpu::TextureFormat) -> Result<Engine, DeviceError> {
-    let mut engine = Engine::new(gpu.clone(), PoolSizes::default(), format)?;
+    let kind = gpu.adapter.get_info().device_type;
+    if kind == wgpu::DeviceType::IntegratedGpu {
+        tracing::info!("integrated GPU: smaller geometry pools and a 512 MiB picture budget");
+    }
+    let mut engine = Engine::new(gpu.clone(), PoolSizes::for_device(kind), format)?;
     // Only server objects are picked on their translucent surfaces; a static's leaves the pick
     // to what is behind it, as retail's ray never tests one.
     engine.renderer.pick_from = crate::bridge::SERVER_NUMBERS;
@@ -736,6 +802,9 @@ impl SceneRenderer {
             }
             None => (Gpu::headless()?, None),
         };
+        if let Some(why) = &gpu.passed_over {
+            tracing::warn!("no device on the first graphics backend tried ({why})");
+        }
         if pyreal_engine::gpu::ray_queries_turned_off() {
             tracing::warn!("ray queries are off (PYREAL_NO_RAY_QUERIES): lamps cast no shadows");
         }
@@ -880,6 +949,11 @@ impl SceneRenderer {
                 ""
             }
         );
+        if let Some((read, compiled)) = pyreal_engine::pipeline_cache::dxil_counts() {
+            if gpu.adapter.get_info().backend == wgpu::Backend::Dx12 {
+                tracing::info!("shaders: {read} read from the DXIL cache, {compiled} compiled");
+            }
+        }
         // What the device compiled, kept for the next run, written off the frame's thread.
         if gpu.cache.is_some() {
             let g = gpu.clone();
@@ -948,6 +1022,15 @@ impl SceneRenderer {
             thunder_due: Vec::new(),
             last_flash: 0.0,
             pick_at: None,
+            pick_base: glam::Vec2::ZERO,
+            tele_aim: None,
+            tele_hit: None,
+            above_ask: None,
+            above_drawn: None,
+            above_world: None,
+            above_job: None,
+            above_picture: None,
+            above_idle: None,
             sync: (false, true),
             hidden: false,
             times: FrameTimes::default(),
@@ -1012,6 +1095,16 @@ impl SceneRenderer {
             !done.load(std::sync::atomic::Ordering::Acquire)
                 && began.elapsed() >= PREPARING_NOTE_AFTER
         })
+    }
+
+    /// The graphics driver's name and version, as the device reports them; empty where it
+    /// doesn't.
+    #[must_use]
+    pub fn driver(&self) -> String {
+        let info = self.gpu.adapter.get_info();
+        format!("{} {}", info.driver, info.driver_info)
+            .trim()
+            .to_owned()
     }
 
     /// The graphics API the device draws through (`Vulkan`, `Dx12`, `Metal`).
@@ -1121,6 +1214,10 @@ impl SceneRenderer {
         }
         // Portal Style: portals in the world whirl as the vortex, or as the original swirl.
         self.engine.particles.portals = pyreal_client_contract::options::portal_style::enhanced();
+        // Fade Objects In and Out: what comes into view eases in, and missiles fade as they go.
+        if let Some(b) = self.bridge.as_mut() {
+            b.appear = pyreal_client_contract::options::fade_objects::on();
+        }
         // Detailed Faces: every head is taken again, plain or shaped, and the previews' with it.
         let faces = pyreal_client_contract::options::face_detail::on();
         if self.loader.set_face_detail(self.store.as_deref(), faces) {
@@ -1384,6 +1481,12 @@ impl SceneRenderer {
         // The last pick's answer, once it is back.
         if let Some(answer) = self.engine.renderer.take_pick(&self.gpu) {
             if let Some(at) = self.pick_at.take() {
+                if self.tele_aim.is_some() {
+                    self.tele_hit = answer
+                        .point
+                        .zip(answer.distance)
+                        .map(|(p, d)| (p + self.pick_base.extend(0.0), d));
+                }
                 let id = answer
                     .object
                     .and_then(|n| self.bridge.as_ref()?.object_of(n))
@@ -1472,6 +1575,14 @@ impl SceneRenderer {
             &self.engine.renderer.weather,
             self.engine.renderer.clock,
             camera.cell.is_some(),
+            self.engine
+                .land
+                .as_ref()
+                .map_or_else(Default::default, |l| {
+                    let (sin, cos) = pyreal_primitives::num::math::sin_cosf(camera.yaw);
+                    let right = glam::Vec2::new(cos, sin);
+                    pyreal_engine::falls::heard(&l.brinks, camera.position, right)
+                }),
             &mut self.thunder_due,
             &mut self.last_flash,
             &self.look,
@@ -1500,6 +1611,7 @@ impl SceneRenderer {
         // The selection, the hover and the ring.
         let selected = self.look.selected.get();
         let number = selected.and_then(|id| bridge.number_of(id));
+        self.look.selected_number.set(number);
         // The ring is the interface's ground marker (the last one, the outer ring): under its
         // object, as wide as the marker asks of the object's selection radius, in its tint.
         let marker = self.ground_markers.last().copied();
@@ -1545,6 +1657,19 @@ impl SceneRenderer {
             .get()
             .filter(|(_, _, when, _)| self.look.frame.get().saturating_sub(*when) <= PICK_FRESH)
             .and_then(|(_, id, _, _)| bridge.number_of(id));
+        // While a teleport aims, the pointer's pick is its, and nothing is hovered.
+        let hovered = hovered.filter(|_| self.tele_aim.is_none());
+        self.engine.renderer.tele =
+            self.tele_hit
+                .filter(|_| self.tele_aim.is_some())
+                .map(|(g, _)| {
+                    let (vx, vy) = bridge.viewer();
+                    #[allow(clippy::cast_precision_loss)]
+                    let corner = glam::Vec3::new((vx * 192) as f32, (vy * 192) as f32, 0.0);
+                    pyreal_engine::renderer::TeleMark {
+                        at: g - corner + offset,
+                    }
+                });
         self.engine.renderer.selection = pyreal_engine::renderer::Selection {
             selected: number.or_else(|| marker.and_then(|m| bridge.number_of(m.object))),
             hovered: hovered.filter(|h| Some(*h) != number),
@@ -1616,6 +1741,29 @@ impl SceneRenderer {
         if behind_portal {
             return;
         }
+        // A new ask, or the same once more of the world has loaded since it was drawn.
+        let world = self.bridge.as_ref().map_or((0, 0), |b| {
+            let s = b.stream_stats();
+            (
+                self.engine.land_serial + s.blocks_placed + s.blocks_removed,
+                self.engine.scene.cull_range().static_count,
+            )
+        });
+        let loaded = self
+            .above_world
+            .is_some_and(|(was, at)| was != world && at.elapsed() >= ABOVE_RELOAD);
+        self.above_job = self
+            .above_ask
+            .filter(|a| self.above_drawn != Some(*a) || loaded)
+            .zip(self.bridge.as_ref())
+            .map(|(a, b)| {
+                let view = pyreal_engine::above::AboveView {
+                    centre: b.point_of(&a.at, ws),
+                    across: a.across,
+                    size: a.size,
+                };
+                (a, view, crate::bridge::noon(&b.region, ws), world)
+            });
         self.frame = Some((camera, light));
         self.push_marks(ws);
     }
@@ -1761,10 +1909,14 @@ impl SceneRenderer {
                     }
                 }
                 OverlayItem::Preview { space, rect } => self.draw_preview(*space, *rect),
-                OverlayItem::Backdrop { rect, strength } => {
+                OverlayItem::Backdrop {
+                    rect,
+                    strength,
+                    surface,
+                } => {
                     if pyreal_client_contract::options::ui_effects::blur_on() {
                         let r = (rect.x, rect.y, rect.width, rect.height);
-                        self.overlay.push_backdrop(r, *strength);
+                        self.overlay.push_backdrop(r, *strength, *surface);
                     }
                 }
             }
@@ -1867,7 +2019,10 @@ impl SceneRenderer {
             return Err(DeviceError(format!("the graphics device was lost: {why}")));
         }
         let size = self.size;
-        let ui = (!self.overlay.is_empty()).then(|| self.overlay.finish(&self.gpu, size));
+        // With the world, a ground over another surface's UI is blurred over it too.
+        let layered = self.frame.is_some();
+        let ui = (!self.overlay.is_empty())
+            .then(|| self.overlay.finish_layered(&self.gpu, size, layered));
         let back = self.back_buffer();
         let view = back.create_view(&Default::default());
         let portal = self.portal_frame();
@@ -1889,6 +2044,15 @@ impl SceneRenderer {
                 let t = std::time::Instant::now();
                 self.engine
                     .render_with(&camera, &light, &view, size, Some(&self.overlay))?;
+                // The selection was in view: the range watch keeps it however far it is.
+                let r = &self.engine.renderer;
+                if r.selected_drawn
+                    && r.selection.selected.is_some()
+                    && r.selection.selected == self.look.selected_number.get()
+                {
+                    self.look.selected_drawn.set(true);
+                }
+                self.step_above();
                 self.work.render_ms += pyreal_engine::frame_work::ms_since(t);
                 // With no window nothing paces the frames: each waits for the device, so a
                 // headless run's frames, and their times, are the device's own one by one.
@@ -1982,7 +2146,16 @@ impl SceneRenderer {
                 thread.hide();
             }
         }
-        // The pick the runtime asked about, read off this frame once the last one is back.
+        // The pick the runtime asked about, read off this frame once the last one is back; while
+        // a teleport aims, the pointer's.
+        let vp = self.look.viewport.get();
+        let (ox, oy) = vp.map_or((0.0, 0.0), |v| {
+            #[allow(clippy::cast_precision_loss)]
+            (v.x as f32, v.y as f32)
+        });
+        if let Some((x, y)) = self.tele_aim.filter(|_| self.look.wanted.get().is_none()) {
+            self.look.wanted.set(Some((x - ox, y - oy)));
+        }
         if let Some(at) = self
             .look
             .wanted
@@ -1990,10 +2163,11 @@ impl SceneRenderer {
             .filter(|_| !self.engine.renderer.pick_in_flight())
         {
             self.look.wanted.set(None);
-            let vp = self.look.viewport.get();
-            let (ox, oy) = vp.map_or((0.0, 0.0), |v| {
+            self.pick_base = self.bridge.as_ref().map_or(glam::Vec2::ZERO, |b| {
+                let (vx, vy) = b.viewer();
                 #[allow(clippy::cast_precision_loss)]
-                (v.x as f32, v.y as f32)
+                let corner = glam::Vec2::new((vx * 192) as f32, (vy * 192) as f32);
+                corner - b.offset().truncate()
             });
             let px = pyreal_primitives::num::to_i32(at.0 + ox).max(0);
             let py = pyreal_primitives::num::to_i32(at.1 + oy).max(0);
@@ -2294,6 +2468,7 @@ impl SceneRenderer {
             pyreal_client_contract::options::landscape_smoothing::DEFAULT_STRENGTH,
             |s| s.smoothing,
         );
+        bridge.appear = pyreal_client_contract::options::fade_objects::on();
         // With no window (a capture), each frame waits for its land; a measured flight does not.
         bridge.settle = self.surface.is_none() && self.fly.is_none();
         self.bridge = Some(bridge);
@@ -2495,6 +2670,84 @@ impl SceneRenderer {
         ring: Option<pyreal_client_contract::overlay::WaypointRing>,
     ) {
         self.waypoint_ring = ring;
+    }
+
+    /// Aim an administrator's teleport at window pixel `at` for the frames until the next call;
+    /// `None` takes the aim and its mark away.
+    pub fn set_tele_aim(&mut self, at: Option<(f32, f32)>) {
+        if at.is_none() {
+            self.tele_hit = None;
+        }
+        self.tele_aim = at;
+    }
+
+    /// Draw the world from straight above as `ask` says, a frame or so later; `None` lets its
+    /// picture go, and the radar's renderer a minute later.
+    pub fn ask_above(&mut self, ask: Option<pyreal_client_contract::overlay::AboveAsk>) {
+        if ask.is_none() && self.above_ask.is_some() {
+            self.above_drawn = None;
+            self.above_world = None;
+            self.above_job = None;
+            self.above_picture = None;
+            self.above_idle = Some(std::time::Instant::now());
+        }
+        if ask.is_some() {
+            self.above_idle = None;
+        }
+        self.above_ask = ask;
+    }
+
+    /// The newest picture drawn for [`Self::ask_above`].
+    #[must_use]
+    pub fn above(&self) -> Option<std::sync::Arc<pyreal_client_contract::overlay::AbovePicture>> {
+        self.above_ask?;
+        self.above_picture.clone()
+    }
+
+    /// Takes the picture back once it is read, and starts this frame's drawing, if any.
+    fn step_above(&mut self) {
+        if let Some((_, rgba)) = self.engine.take_above() {
+            if let Some(ask) = self.above_drawn {
+                let mut bgra = rgba;
+                for px in bgra.as_chunks_mut::<4>().0 {
+                    px.swap(0, 2);
+                }
+                self.above_picture = Some(std::sync::Arc::new(
+                    pyreal_client_contract::overlay::AbovePicture {
+                        ask,
+                        drawn: self.above_picture.as_ref().map_or(1, |p| p.drawn + 1),
+                        bgra,
+                    },
+                ));
+            }
+        }
+        if self
+            .above_idle
+            .is_some_and(|t| t.elapsed() > ABOVE_KEPT && self.engine.above_made())
+        {
+            self.engine.drop_above();
+        }
+        let Some((ask, view, light, world)) = self.above_job.take() else {
+            return;
+        };
+        match self.engine.draw_above(view, &light) {
+            Ok(true) => {
+                self.above_drawn = Some(ask);
+                self.above_world = Some((world, std::time::Instant::now()));
+            }
+            Ok(false) => {}
+            Err(e) => {
+                tracing::warn!("the radar's view from above would not draw: {e}");
+                self.above_ask = None;
+            }
+        }
+    }
+
+    /// Where the teleport aims now: the surface drawn under the pointer a frame or two ago.
+    #[must_use]
+    pub fn tele_aimed(&self) -> Option<pyreal_client_contract::overlay::TeleAim> {
+        self.tele_aim?;
+        tele_aim_at(self.tele_hit?)
     }
 
     /// Decodes retail surface `id` and shows it over the whole frame while no world is drawn.
@@ -2797,12 +3050,13 @@ pub(crate) fn rgba_levels(data: &pyreal_primitives::TextureData) -> Option<Vec<V
 }
 
 /// The weather's sound from the weather the engine drew last: its rain (none of its snow), the
-/// storm and its gusts, and whether the eye is indoors. A strike of lightning is heard as thunder
+/// storm and its gusts, whether the eye is indoors, and the waterfalls as heard from it (`falls`). A strike of lightning is heard as thunder
 /// one to five seconds later, a peal and a loudness of its own.
 fn hear_weather(
     w: &pyreal_engine::weather::Weather,
     clock: f64,
     indoors: bool,
+    falls: pyreal_engine::falls::Heard,
     due: &mut Vec<(f64, u32, f32)>,
     last_flash: &mut f32,
     look: &Look,
@@ -2814,6 +3068,12 @@ fn hear_weather(
         gust: (w.gust() * 0.5 + 0.5) * storm,
         indoors: if indoors { 1.0 } else { 0.0 },
         gain: 0.0,
+        falls: pyreal_audio::FallSound {
+            level: falls.level,
+            pan: falls.pan,
+            near: falls.near,
+            gain: 0.0,
+        },
     });
     if w.flash > 0.3 && *last_flash <= 0.3 {
         let h = clock.to_bits().wrapping_mul(0x9E37_79B9_7F4A_7C15) >> 32;
@@ -2877,7 +3137,7 @@ fn note_stream(
 
 #[cfg(test)]
 mod tests {
-    use super::{alpha_mode, output_format};
+    use super::{alpha_mode, output_format, tele_aim_at, FrameTimes};
     use wgpu::{
         SurfaceCapabilities, SurfaceColorSpaces as Cs, SurfaceFormatCapabilities,
         TextureFormat as F,
@@ -2896,6 +3156,39 @@ mod tests {
                 .collect(),
             ..SurfaceCapabilities::default()
         }
+    }
+
+    #[test]
+    fn the_frame_times_table_has_a_row_for_each_frame() {
+        let times = FrameTimes {
+            history: vec![(16.25, 0.0), (8.5, 7.125)],
+            ..FrameTimes::default()
+        };
+        assert_eq!(
+            times.table(),
+            "frame\tperiod_ms\tgpu_ms\n1\t16.250\t0.000\n2\t8.500\t7.125\n"
+        );
+    }
+
+    #[test]
+    fn a_teleport_aim_names_its_landblock_and_the_spot_in_it() {
+        let a = tele_aim_at((
+            glam::Vec3::new(
+                0xA9 as f32 * 192.0 + 20.5,
+                0xB4 as f32 * 192.0 + 191.0,
+                64.0,
+            ),
+            900.0,
+        ))
+        .expect("in the world");
+        assert_eq!(a.cell, 0xA9B4_0000);
+        assert!((a.x - 20.5).abs() < 1e-3 && (a.y - 191.0).abs() < 1e-3);
+        assert_eq!((a.z, a.distance), (64.0, 900.0));
+        assert_eq!(tele_aim_at((glam::Vec3::new(-1.0, 50.0, 0.0), 10.0)), None);
+        assert_eq!(
+            tele_aim_at((glam::Vec3::new(50.0, 255.0 * 192.0, 0.0), 10.0)),
+            None
+        );
     }
 
     #[test]

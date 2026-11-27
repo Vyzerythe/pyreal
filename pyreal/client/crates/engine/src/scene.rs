@@ -62,6 +62,24 @@ impl Default for PoolSizes {
     }
 }
 
+impl PoolSizes {
+    /// The sizes for an adapter of `kind`: on an integrated GPU, whose memory is the system's,
+    /// smaller vertex, index and visible pools, still about three times a busy town's use.
+    #[must_use]
+    pub fn for_device(kind: wgpu::DeviceType) -> Self {
+        let full = Self::default();
+        match kind {
+            wgpu::DeviceType::IntegratedGpu => Self {
+                vertices: 5 << 20,
+                indices: 20 << 20,
+                visible: 1 << 20,
+                ..full
+            },
+            _ => full,
+        }
+    }
+}
+
 /// The sun's cascades and the weather's shelter map (the last), each with its own visible list
 /// and draw arguments.
 pub const SHADOW_LISTS: u64 = 5;
@@ -993,6 +1011,19 @@ impl Scene {
         self.stale_id(id);
     }
 
+    /// Sets instance `id`'s sway word (an appearing object's share left out,
+    /// [`crate::appear::sway_word`]).
+    pub fn set_sway(&mut self, id: u32, sway: u32) {
+        let Some(Some(inst)) = self.slot_mut(id) else {
+            return;
+        };
+        if inst.sway == sway {
+            return;
+        }
+        inst.sway = sway;
+        self.stale_id(id);
+    }
+
     /// Keeps instance `id` in the faded set while its cell word `cell` fades it.
     fn note_fade(&mut self, id: u32, cell: u32) {
         if cell & !CELL_BITS == 0 {
@@ -1182,6 +1213,28 @@ impl Scene {
             }
         }
         out
+    }
+
+    /// Whether any dynamic instance of `object` is in view this frame and draws something there,
+    /// as [`Self::drawn_level`] tests it.
+    #[must_use]
+    pub fn object_drawn(
+        &self,
+        object: u32,
+        eye: Vec3,
+        planes: &[glam::Vec4],
+        rects: &[crate::cells::Rect],
+        view_proj: &glam::Mat4,
+        lod_scale: f32,
+    ) -> bool {
+        let base = self.dynamic_base();
+        self.dynamic.iter().enumerate().any(|(k, inst)| {
+            inst.as_ref().is_some_and(|i| i.object == object)
+                && u32::try_from(k).is_ok_and(|k| {
+                    self.drawn_level(base + k, eye, planes, rects, view_proj, lod_scale)
+                        .is_some()
+                })
+        })
     }
 
     /// The level instance `i` draws this frame and its distance, `None` where it is out of view

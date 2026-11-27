@@ -9,6 +9,9 @@ struct ShadowOut {
     @location(2) @interpolate(flat) turn: f32,
     // Its level's crossfade code and the instance's hash ([`screened`]).
     @location(3) @interpolate(flat) fade: u32,
+    // The share left out while it appears or vanishes ([`dissolved`]), and where on its model.
+    @location(4) @interpolate(flat) appear: u32,
+    @location(5) local: vec3<f32>,
 }
 
 // The sun's bearing round an upright model's axis: a picture turned to it casts the model's
@@ -35,7 +38,7 @@ fn vs_shadow(v: VsIn, @builtin(instance_index) entry: u32) -> ShadowOut {
         local = face_push(e.y & 0xFFFFu, local, oct_decode(v.normal), v.uv, v.extra);
     }
     var world = xform(m[0], m[1], m[2], local);
-    if (inst.sway != 0u && (inst.sway & SKINNED) == 0u && mode < 2u) {
+    if (inst.sway != 0u && (inst.sway & (SKINNED | APPEAR)) == 0u && mode < 2u) {
         let s = unpack2x16float(inst.sway);
         let foot = vec3<f32>(m[0].w, m[1].w, m[2].w);
         let tall = s.y * length(vec3<f32>(m[0].z, m[1].z, m[2].z));
@@ -48,6 +51,8 @@ fn vs_shadow(v: VsIn, @builtin(instance_index) entry: u32) -> ShadowOut {
     out.material = e.y & 0xFFFFu;
     out.turn = turn;
     out.fade = fade_word(0u, (e.y >> 16u) & 0xFFu, e.x);
+    out.appear = appear_share(inst.sway);
+    out.local = v.position;
     return out;
 }
 
@@ -71,7 +76,7 @@ fn vs_shelter(v: VsIn, @builtin(instance_index) entry: u32) -> @builtin(position
 // Cut-out surfaces (leaves, fences) cut their shadows too.
 @fragment
 fn fs_shadow(in: ShadowOut) {
-    if (screened(in.clip.xy, in.fade)) {
+    if (screened(in.clip.xy, in.fade) || dissolved(in.local, in.appear, in.clip.xy)) {
         discard;
     }
     let m = materials[in.material];

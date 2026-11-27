@@ -22,6 +22,46 @@ const EYE_CATCH_SHARP: f32 = 120.0;
 // The prints trodden into the snow round the eye (snow.rs): the dent and the heap round it.
 @group(3) @binding(14) var trail_map: texture_2d<f32>;
 
+// The roughness ice's sheen fades in over and out over: smoother is a glaze, a mirror or water,
+// rougher is stone.
+const SHEEN_ROUGH: vec4<f32> = vec4<f32>(0.18, 0.24, 0.34, 0.42);
+// How strongly smooth room walls mirror the room, over a plain surface's Fresnel.
+const ROOM_SHEEN: f32 = 6.0;
+
+// How much of a sheen a surface of `rough` keeps.
+fn sheen_of(rough: f32) -> f32 {
+    return smoothstep(SHEEN_ROUGH.x, SHEEN_ROUGH.y, rough) * (1.0 - smoothstep(SHEEN_ROUGH.z, SHEEN_ROUGH.w, rough));
+}
+
+// The room a smooth room surface at `p` mirrors along `r`: the frame's surfaces found by marching
+// the depth buffer, their pictures in the room's `light` (rgb, and how far it is believed in a).
+fn room_mirror(p: vec3<f32>, r: vec3<f32>, light: vec3<f32>, noise: f32) -> vec4<f32> {
+    var step = 0.3;
+    var t = 0.15 + step * noise;
+    for (var k = 0u; k < 14u; k++) {
+        let c = frame.view_proj * vec4<f32>(p + r * t, 1.0);
+        if (c.w <= 1e-3) {
+            break;
+        }
+        let s = vec2<f32>(c.x / c.w * 0.5 + 0.5, 0.5 - c.y / c.w * 0.5) * frame.params.zw;
+        if (any(s < vec2<f32>(0.0)) || any(s >= frame.params.zw)) {
+            break;
+        }
+        let d = textureLoad(g_depth, vec2<i32>(s), 0);
+        if (d > 0.0) {
+            let behind = c.w - c.z / d;
+            if (behind > 0.0 && behind < max(step * 2.0, 0.4)) {
+                let edge = min(min(s.x, s.y), min(frame.params.z - s.x, frame.params.w - s.y)) / frame.params.w;
+                let seen = textureLoad(g_albedo, vec2<i32>(s), 0).rgb * light;
+                return vec4<f32>(seen, smoothstep(0.0, 0.08, edge) * (1.0 - f32(k) / 28.0));
+            }
+        }
+        t += step;
+        step *= 1.35;
+    }
+    return vec4<f32>(0.0);
+}
+
 // How deep a whole print goes, and how high the heap round one stands, metres.
 const PRINT_DEPTH: f32 = 0.04;
 const PRINT_HEAP: f32 = 0.018;
@@ -45,8 +85,11 @@ fn trail_height(p: vec2<f32>) -> vec2<f32> {
 // of the floor of a print is shaded from the sky (z), and how much of the sun the print's own
 // walls keep off it (w).
 fn trail_at(p: vec2<f32>) -> vec4<f32> {
+    if (frame.trail.z <= 0.0) {
+        return vec4<f32>(0.0, 0.0, 0.0, 1.0);
+    }
     let e = trail_uv(p);
-    if (bitcast<u32>(frame.trail.w) == 0u || e.z >= 1.0) {
+    if (e.z >= 1.0) {
         return vec4<f32>(0.0, 0.0, 0.0, 1.0);
     }
     let fade = 1.0 - smoothstep(0.8, 1.0, e.z);
@@ -108,7 +151,8 @@ fn cloud_shadow(world: vec3<f32>) -> f32 {
 // The volumetric clouds over pixel `p`, enlarged from their half-size picture and softened over
 // a texel each way, which hides their steps' steady offsets: premultiplied light, and cover.
 fn cloud_cover(p: vec2<f32>) -> vec4<f32> {
-    let uv = p / frame.params.zw;
+    // Their picture is drawn without the jitter: read it where this frame's pixel looks.
+    let uv = p / frame.params.zw + vec2<f32>(-frame.jitter.x, frame.jitter.y) * 0.5;
     let texel = 0.5 / vec2<f32>(textureDimensions(cloud_picture));
     var c = textureSampleLevel(cloud_picture, air_sampler, uv, 0.0);
     c += textureSampleLevel(cloud_picture, air_sampler, uv + texel, 0.0);
@@ -118,10 +162,14 @@ fn cloud_cover(p: vec2<f32>) -> vec4<f32> {
     return c * 0.2;
 }
 
+// Pixel `p`'s device coordinates.
+fn pixel_ndc(p: vec2<f32>) -> vec2<f32> {
+    return vec2<f32>(p.x / frame.params.z * 2.0 - 1.0, 1.0 - p.y / frame.params.w * 2.0);
+}
+
 // The world point under pixel `p` at depth `d`.
 fn unproject(p: vec2<f32>, d: f32) -> vec3<f32> {
-    let ndc = vec2<f32>(p.x / frame.params.z * 2.0 - 1.0, 1.0 - p.y / frame.params.w * 2.0);
-    let h = frame.inv_view_proj * vec4<f32>(ndc, d, 1.0);
+    let h = frame.inv_view_proj * vec4<f32>(pixel_ndc(p), d, 1.0);
     return h.xyz / h.w;
 }
 
@@ -129,14 +177,14 @@ fn unproject(p: vec2<f32>, d: f32) -> vec3<f32> {
 fn fs_lighting(in: FsIn) -> @location(0) vec4<f32> {
     let px = vec2<i32>(in.pos.xy);
     let d = textureLoad(g_depth, px, 0);
-    let dir = normalize(unproject(in.pos.xy, 1.0) - frame.camera.xyz);
+    let dir = view_line(pixel_ndc(in.pos.xy));
     if (d <= 0.0) {
         // Nothing drawn: the sky when the outside is seen, the dark of a dungeon when not.
         if (frame.switches.x == 0u) {
             return vec4<f32>(0.0, 0.0, 0.0, 1.0);
         }
         if (has(F_ATMOSPHERE)) {
-            let below = normalize(unproject(in.pos.xy + vec2<f32>(0.0, 1.0), 1.0) - frame.camera.xyz);
+            let below = view_line(pixel_ndc(in.pos.xy + vec2<f32>(0.0, 1.0)));
             let pixel = length(below - dir);
             var sky: vec3<f32>;
             if (air.cloud.x > 0.0) {
@@ -155,6 +203,8 @@ fn fs_lighting(in: FsIn) -> @location(0) vec4<f32> {
     var n = oct_decode(textureLoad(g_normal, px, 0).xy);
     var m = textureLoad(g_material, px, 0);
     var bits = u32(m.a * 255.0 + 0.5);
+    // The surface's own roughness, before the wet and the snow change it.
+    let own_rough = m.r;
     // A face carries how much is skin in its metal channel (crate::face_detail).
     var skin = 0.0;
     var face = false;
@@ -301,6 +351,39 @@ fn fs_lighting(in: FsIn) -> @location(0) vec4<f32> {
         c += env_brdf(f0, m.r, max(dot(n, v), 0.0)) * (mix(flat, seen, up) - flat) * ao
             * (1.0 - bounce.a * 0.5);
     }
+    // Smooth ground (ice) shows a soft sheen of the sky, mostly at a glance; smooth room walls a
+    // soft sheen of the room's light, and of the probes' where they are trusted.
+    let sheen = sheen_of(own_rough) * sheen_of(m.r);
+    if (sheen > 0.0 && m.g <= 0.5 && has(F_PHYSICAL) && (bits & (G_NO_MIRROR | G_WATER)) == 0u) {
+        let r = reflect(dir, n);
+        let k = env_brdf(vec3<f32>(0.04), m.r, max(dot(n, v), 0.0)) * sheen * ao;
+        if ((bits & G_INDOOR) != 0u) {
+            // The ray spread by the roughness, a new way each frame for the smoothing to blend.
+            let turn = frame.wind.w * 7.31;
+            let a = 6.2831853 * fract(ign(in.pos.xy) + turn);
+            let b = fract(ign(in.pos.xy + vec2<f32>(5.3, 1.7)) + turn) * 2.0 - 1.0;
+            var rr = normalize(r + vec3<f32>(cos(a), sin(a), b) * m.r * 0.4);
+            if (dot(rr, n) <= 0.0) {
+                rr = r;
+            }
+            let fill = frame.indoor_light.rgb;
+            let ambient = mix(fill, fill * 0.5 + bounce.rgb, bounce.a);
+            var room = ambient;
+            if (has(F_GI)) {
+                let seen = probe_light(world, rr);
+                room = mix(room, fill * 0.5 + seen.rgb, seen.a);
+            }
+            let hit = room_mirror(world + n * 0.02, rr, ambient, fract(ign(in.pos.xy + vec2<f32>(11.0, 3.0)) + turn));
+            room = mix(room, hit.rgb, hit.a);
+            // In place of the plain room light `shade_lit` mirrored.
+            c += k * (room * ROOM_SHEEN - ambient);
+        } else if ((bits & G_TERRAIN) != 0u && has(F_ATMOSPHERE)) {
+            let up = smoothstep(-0.3, 0.5, r.z);
+            let flat = frame.sky_light.rgb * mix(0.35, 1.0, up);
+            let seen = sky_radiance(normalize(vec3<f32>(r.xy, max(r.z, 0.05))));
+            c += k * (seen - flat) * (1.0 - bounce.a * 0.5);
+        }
+    }
     // Light through skin: the sun reaches a little past the shadow edge, reddened.
     if (skin > 0.0 && has(F_PHYSICAL) && (bits & G_INDOOR) == 0u) {
         let ndl = dot(n, frame.sun_dir.xyz);
@@ -319,10 +402,11 @@ fn fs_lighting(in: FsIn) -> @location(0) vec4<f32> {
                               lamp.diffuse, bounce) + lamp.specular;
         c = mix(c, under, covered);
     }
-    // Snow crystals glinting in the sun near the eye.
+    // Snow crystals glinting in the sun near the eye: on soft snow, and on ice under fresh snow.
     if (snowy > 0.0 && (bits & G_TERRAIN) != 0u && dist < 25.0 && sun_vis > 0.0 && frame.sun_dir.z > 0.0) {
         let foot = dist * 2.0 * frame.cluster_z.w / frame.params.w;
-        let g = snow_glint(world.xy, v, foot) * snowy * (1.0 - smoothstep(12.0, 25.0, dist));
+        let crystals = min(snowy, max(land_typed(world.xy, bitcast<u32>(frame.trail.w)), frame.snow.y));
+        let g = snow_glint(world.xy, v, foot) * crystals * (1.0 - smoothstep(12.0, 25.0, dist));
         c += frame.sun_light.rgb * g * sun_vis * 4.0;
     }
     // Drops splashing on the open ground near the eye, lit by the overcast.

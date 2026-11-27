@@ -369,6 +369,61 @@ fn a_frost_elementals_snow_is_a_body() {
     );
 }
 
+/// A Virindi's red stars twinkle twice a second with gaps between them, and the light they carry
+/// stays lit and in place through the gaps rather than blinking with them.
+#[test]
+fn a_virindis_twinkling_light_holds_steady() {
+    let store = Arc::new(pyreal_dat::testing::open_store_or_fail());
+    let mut engine = engine();
+    engine.particles.smoke = true;
+    let mut loader = AssetLoader::default();
+    let at = Vec3::new(0.0, 5.0, 0.0);
+    let mut body =
+        Body::new(assets(&store), DataId(0x0200_0F47), None, standing(at)).expect("a Virindi");
+    let (mut lit, mut gaps, mut places) = (0, 0, Vec::new());
+    for frame in 0..90 {
+        body.advance(1.0 / 30.0);
+        body.driver.update_parts(&body.frame);
+        body.driver.update_scripts();
+        body.driver.update_particles(true);
+        let _ = body.driver.take_events();
+        let _ = body.driver.take_effects();
+        for g in engine.particles.missing_sprites(&body.driver) {
+            pyreal_engine::particles::prepare_sprite(&mut engine, &mut loader, &store, g);
+        }
+        engine.particles.gather(
+            &body.driver,
+            pyreal_engine::cells::OUTSIDE,
+            Vec3::ZERO,
+            at,
+            false,
+            false,
+            &pyreal_engine::fountains::Pools::default(),
+        );
+        let lamps = std::mem::take(&mut engine.particles.glow_lamps);
+        if frame < 30 {
+            continue;
+        }
+        gaps += usize::from(
+            body.driver
+                .particles
+                .iter()
+                .all(|e| e.live().next().is_none()),
+        );
+        if let [lamp] = lamps.as_slice() {
+            lit += 1;
+            places.push(lamp.position);
+        }
+    }
+    assert!(gaps > 0, "its stars have gaps between them");
+    assert_eq!(lit, 60, "its light is lit every frame");
+    let moved = places
+        .windows(2)
+        .map(|w| w[0].distance(w[1]))
+        .fold(0.0, f32::max);
+    assert!(moved < 0.01, "its light moved {moved} m in a frame");
+}
+
 /// A pack drawing the drudge as the sample body (`pyreal_art_pack::skin::sample_body`), its idle
 /// the clip that sways its spine.
 fn drudge_body_pack() -> pyreal_engine::pack::EnginePack {

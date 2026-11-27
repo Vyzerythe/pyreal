@@ -232,6 +232,8 @@ fn the_kind_table_sets_roughness_and_metal() {
         SurfaceKind::Stone
     );
     assert_eq!(SurfaceKind::of_terrain_name("Snow"), SurfaceKind::Snow);
+    assert_eq!(SurfaceKind::of_terrain_name("Ice"), SurfaceKind::Ice);
+    assert_eq!(SurfaceKind::of_terrain_name("BlueIce"), SurfaceKind::Ice);
     assert_eq!(
         SurfaceKind::of_terrain_name("PackedDirt"),
         SurfaceKind::Earth

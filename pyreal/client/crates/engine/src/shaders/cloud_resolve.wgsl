@@ -34,8 +34,7 @@ fn cloud_resolve(@builtin(global_invocation_id) id: vec3<u32>) {
     // Where this texel's line looked last frame: the clouds are far enough to follow the turn alone.
     let uv = (vec2<f32>(id.xy) + 0.5) / vec2<f32>(size);
     let ndc = vec2<f32>(uv.x * 2.0 - 1.0, 1.0 - uv.y * 2.0);
-    let h = frame.inv_view_proj * vec4<f32>(ndc, 1.0, 1.0);
-    let d = vec4<f32>(h.xyz / h.w - frame.camera.xyz, 0.0);
+    let d = vec4<f32>(view_line(ndc + frame.jitter.xy), 0.0);
     let last = frame.prev_view_proj * d;
     var out = now;
     if (last.w > 1e-6 && air.cloud_storm.w > 0.5) {

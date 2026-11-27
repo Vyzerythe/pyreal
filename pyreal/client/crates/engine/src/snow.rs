@@ -307,13 +307,13 @@ impl Trails {
         }
     }
 
-    /// The frame's words for the map: its centre, reach, and the soft snow's terrain types
-    /// `soft` (u32 bits; none when it is not drawn).
+    /// The frame's words for the map: its centre and reach (none when it is not drawn), and the
+    /// soft snow's terrain types `soft` (u32 bits), which the glints read too.
     #[must_use]
     pub fn frame_words(&self, soft: u32) -> [f32; 4] {
         match (self.centre, self.drawn > 0) {
             (Some(c), true) => [c.x, c.y, TRAIL_REACH, f32::from_bits(soft)],
-            _ => [0.0; 4],
+            _ => [0.0, 0.0, 0.0, f32::from_bits(soft)],
         }
     }
 

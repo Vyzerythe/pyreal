@@ -15,11 +15,14 @@
 //! - **Their particles** are the drivers' own emitters, gathered each frame; **their lamps** move
 //!   with them.
 
+use std::cell::RefCell;
 use std::collections::HashMap;
+use std::rc::Rc;
 use std::sync::Arc;
 
 use glam::{Affine3A, Vec3};
 use pyreal_dat::RetailDatStore;
+use pyreal_engine::appear::{Kind, Show};
 use pyreal_engine::body::part_affine;
 use pyreal_engine::cells::OUTSIDE;
 use pyreal_engine::scene::Instance;
@@ -63,6 +66,13 @@ struct Drawn {
     /// Its setup, where an older world draws its parts from End of Retail's files
     /// ([`AssetLoader::later_part`]).
     later: Option<DataId>,
+    /// How it is coming into view or going ([`pyreal_engine::appear`]).
+    show: Show,
+    /// A missile's driver while it is in flight ([`in_flight`]), kept to draw it as a ghost after
+    /// its delete.
+    missile: Option<Rc<RefCell<pyreal_animation::MotionDriver>>>,
+    /// Where it was last drawn: its frame, the offset into engine space and its cell slot.
+    last: (Frame, Vec3, u32),
 }
 
 impl Drawn {
@@ -74,6 +84,23 @@ impl Drawn {
             whole: None,
             skinned: None,
             later: None,
+            show: Show::Whole,
+            missile: None,
+            last: (Frame::default(), Vec3::ZERO, OUTSIDE),
+        }
+    }
+
+    /// Writes how much of it is left out into its instances' sway words.
+    fn show_in(&self, engine: &mut Engine) {
+        let left = self.show.left_out();
+        for i in self.all_instances() {
+            engine
+                .scene
+                .set_sway(i, pyreal_engine::appear::sway_word(0, left));
+        }
+        if let Some(i) = self.skinned.as_ref().and_then(|b| b.instance) {
+            let sway = pyreal_engine::appear::sway_word(pyreal_engine::scene::SKINNED, left);
+            engine.scene.set_sway(i, sway);
         }
     }
 
@@ -95,6 +122,16 @@ impl Drawn {
             b.remove(engine);
         }
     }
+}
+
+/// A missile the server deleted, drawn on until its effects are done: no collision (the
+/// world has let it go) and no pick (its number is let go).
+struct Ghost {
+    drawn: Drawn,
+    driver: Rc<RefCell<pyreal_animation::MotionDriver>>,
+    setup: Option<DataId>,
+    /// The viewer's block it was drawn round; it goes when that moves.
+    viewer: (i32, i32),
 }
 
 /// What the last sync said about the frame.
@@ -151,6 +188,11 @@ pub struct Bridge {
     held_launchers: std::collections::HashSet<ObjectId>,
     /// When the last sync ran, for how far bodies' clips step.
     last_sync: Option<std::time::Instant>,
+    /// Objects ease into view and missiles fade as they go ([`pyreal_engine::appear`]).
+    pub appear: bool,
+    /// When the land last loaded at once, for what comes with it.
+    arrivals: pyreal_engine::appear::Arrivals,
+    ghosts: Vec<Ghost>,
 }
 
 impl std::fmt::Debug for Bridge {
@@ -204,6 +246,9 @@ impl Bridge {
             smoothing: 0,
             held_launchers: std::collections::HashSet::new(),
             last_sync: None,
+            appear: true,
+            arrivals: pyreal_engine::appear::Arrivals::default(),
+            ghosts: Vec::new(),
         }
     }
 
@@ -216,6 +261,7 @@ impl Bridge {
             settle: self.settle,
             staged: self.staged,
             smoothing: self.smoothing,
+            appear: self.appear,
             ..Self::new_with(
                 Arc::clone(&self.store),
                 Arc::clone(&self.region),
@@ -228,6 +274,12 @@ impl Bridge {
     #[must_use]
     pub fn centre(&self) -> Option<(i32, i32)> {
         self.stream.as_ref()?.centre()
+    }
+
+    /// The block the client's render space is round this frame.
+    #[must_use]
+    pub fn viewer(&self) -> (i32, i32) {
+        self.viewer
     }
 
     /// The client's render space to the engine's: add this.
@@ -244,6 +296,23 @@ impl Bridge {
             ((self.viewer.1 - cy) * 192) as f32,
             0.0,
         )
+    }
+
+    /// Render space for outdoor place `at`, as the world's objects are placed.
+    #[must_use]
+    pub fn point_of(&self, at: &pyreal_primitives::Position, ws: &WorldState) -> Vec3 {
+        let viewer = ws.viewer_block().unwrap_or(self.viewer);
+        let block = at.cell.landblock();
+        #[allow(clippy::cast_precision_loss)] // a block index difference, at most 255
+        let (dx, dy) = (
+            ((i32::from(block.x()) - viewer.0) * 192) as f32,
+            ((i32::from(block.y()) - viewer.1) * 192) as f32,
+        );
+        Vec3::new(
+            at.frame.origin.x + dx,
+            at.frame.origin.y + dy,
+            at.frame.origin.z,
+        ) + self.offset()
     }
 
     /// The server object (or the player) drawn with object number `n`.
@@ -298,6 +367,18 @@ impl Bridge {
         engine.lamps.truncate(self.static_lamps);
         let (store, region, reach) = (&self.store, &self.region, self.reach);
         let smoothing = self.smoothing;
+        let kind = engine.gpu.adapter.get_info().device_type;
+        if self.stream.is_none() {
+            // The pack's waterfalls modelled ahead of time, and the ground they keep as retail's.
+            engine.fall_models = loader
+                .pack()
+                .map_or_else(Vec::new, pyreal_engine::pack::EnginePack::fall_models);
+        }
+        let kept: Vec<_> = engine
+            .fall_models
+            .iter()
+            .flat_map(pyreal_engine::falls::FallModel::pins)
+            .collect();
         let stream = self.stream.get_or_insert_with(|| {
             let mut s = Stream::new(
                 Arc::clone(store),
@@ -307,6 +388,8 @@ impl Bridge {
                 loader,
             );
             s.set_smoothing(smoothing);
+            s.keep_ground(kept);
+            s.budget = pyreal_engine::evict::Budget::for_device(kind);
             // `PYREAL_POOL_BUDGET=<share>`: a smaller share of the pools before eviction, for a
             // journey measured offline.
             if let Some(share) = std::env::var("PYREAL_POOL_BUDGET")
@@ -334,6 +417,7 @@ impl Bridge {
                 .drain()
                 .map(|(_, d)| d)
                 .chain(self.player.take())
+                .chain(self.ghosts.drain(..).map(|g| g.drawn))
             {
                 if let Some(mut b) = d.skinned.take() {
                     b.instance = None;
@@ -343,6 +427,10 @@ impl Bridge {
             self.numbers.clear();
             self.counts.reloads += 1;
             self.counts.reload_ms = stream.stats.full_load_ms;
+        }
+        // What comes with land loaded at once, or behind portal space, is drawn at once.
+        if changed.loaded || stream.jumping() || self.staged {
+            self.arrivals.arriving();
         }
         if was_jumping && !stream.jumping() {
             tracing::info!(
@@ -368,6 +456,18 @@ impl Bridge {
         }
         self.static_lamps = engine.lamps.len();
         self.counts.prepare_ms = started.elapsed().as_secs_f64() * 1e3;
+    }
+
+    /// How server object `id` is drawn now: whole, coming into view or (as a ghost) going.
+    #[must_use]
+    pub fn showing(&self, id: ObjectId) -> Option<Show> {
+        self.objects.get(&id).map(|d| d.show)
+    }
+
+    /// How many deleted missiles are drawn on as ghosts.
+    #[must_use]
+    pub fn ghosts(&self) -> usize {
+        self.ghosts.len()
     }
 
     /// Whether a jump is being placed behind portal space.
@@ -405,6 +505,7 @@ impl Bridge {
             now.duration_since(t).as_secs_f64().min(0.25) as f32
         });
         self.last_sync = Some(now);
+        self.arrivals.tick(f64::from(dt));
         // Who holds a launcher now.
         for o in ws.objects.values().filter(|o| o.launcher) {
             if let Some((holder, _)) = o.sim.parent {
@@ -435,7 +536,9 @@ impl Bridge {
                 Some(d) => d.number,
                 None => {
                     let n = self.new_number(id);
-                    self.objects.insert(id, Drawn::new(n));
+                    let mut d = Drawn::new(n);
+                    d.show = self.coming(ws, o, &driver);
+                    self.objects.insert(id, d);
                     n
                 }
             };
@@ -489,7 +592,15 @@ impl Bridge {
             Self::draw_skin(
                 engine, loader, &mut drawn, &driver, &o.frame, offset, cell, dt,
             );
+            // Retail's own fade (a spawn's Create script) takes over from the easing in.
+            if pyreal_engine::appear::own_fade(&driver) {
+                drawn.show = Show::Whole;
+            }
+            drawn.show_in(engine);
+            drawn.missile = in_flight(ws, o).then(|| Rc::clone(&o.sim.driver));
+            drawn.last = (o.frame, offset, cell);
             let held = o.sim.parent.is_some();
+            engine.particles.show = drawn.show;
             self.gather(
                 engine,
                 loader,
@@ -501,6 +612,7 @@ impl Bridge {
                 smoke.is_some(),
                 held,
             );
+            engine.particles.show = Show::Whole;
             if at.distance(eye) < 40.0 {
                 engine.bodies.push(at);
             }
@@ -516,11 +628,20 @@ impl Bridge {
                 let t = Affine3A::from_translation(offset)
                     * pyreal_engine::asset::object::frame_affine(&o.frame);
                 let lamps = loader.lamps_at(&self.store, setup, &t, cell, number, o.is_creature);
-                engine
-                    .lamps
-                    .extend(engine.particles.setup_lamps(&driver, lamps));
+                let shown = drawn.show.light();
+                engine.lamps.extend(
+                    engine
+                        .particles
+                        .setup_lamps(&driver, lamps)
+                        .into_iter()
+                        .map(|mut l| {
+                            pyreal_engine::appear::dim(&mut l, shown);
+                            l
+                        }),
+                );
             }
             drop(driver);
+            drawn.show.step(dt);
             self.objects.insert(id, drawn);
         }
         // Objects gone from the world (`seen` is in the world map's order, sorted).
@@ -531,12 +652,28 @@ impl Bridge {
             .copied()
             .collect();
         for id in gone {
-            if let Some(d) = self.objects.remove(&id) {
+            if let Some(mut d) = self.objects.remove(&id) {
                 self.numbers.remove(&d.number);
                 self.held_launchers.remove(&id);
-                d.remove(engine);
+                // A missile goes as a ghost, its effects finishing.
+                match d.missile.take().filter(|_| self.appear) {
+                    Some(driver) => {
+                        pyreal_engine::appear::let_go(&mut driver.borrow_mut());
+                        d.show = Show::Going { age: 0.0 };
+                        let setup = self.setups.get(&id).copied();
+                        let viewer = self.viewer;
+                        self.ghosts.push(Ghost {
+                            drawn: d,
+                            driver,
+                            setup,
+                            viewer,
+                        });
+                    }
+                    None => d.remove(engine),
+                }
             }
         }
+        self.draw_ghosts(engine, loader, eye, dt);
         // The player.
         match ws.character.as_ref() {
             Some(c) => {
@@ -609,6 +746,81 @@ impl Bridge {
             .chain(self.player.iter())
             .map(|d| d.all_instances().count())
             .sum();
+    }
+
+    /// How server object `o`, first seen now, comes into view: at once with the land at log-in
+    /// or a teleport's arrival, as its holder does when it is held, else eased in by its kind.
+    fn coming(
+        &self,
+        ws: &WorldState,
+        o: &pyreal_client_runtime::world_state::WorldObject,
+        driver: &pyreal_animation::MotionDriver,
+    ) -> Show {
+        if !self.appear || self.arrivals.quiet() || o.is_player {
+            return Show::Whole;
+        }
+        let Some((holder, _)) = o.sim.parent else {
+            return Show::coming(Kind::of(driver, o.is_creature));
+        };
+        match (self.objects.get(&holder), ws.objects.get(&holder)) {
+            (Some(h), _) => match h.show {
+                c @ Show::Coming { .. } => c,
+                _ => Show::Whole,
+            },
+            // Its holder is new this frame too.
+            (None, Some(h)) if h.drawn && !h.is_player => h
+                .sim
+                .driver
+                .try_borrow()
+                .map_or(Show::Whole, |d| Show::coming(Kind::of(&d, h.is_creature))),
+            _ => Show::Whole,
+        }
+    }
+
+    /// The ghosts `dt` seconds on: their models dissolving out where they were, their particles
+    /// finishing their lives; each let go once done, or when the viewer's block moves.
+    fn draw_ghosts(&mut self, engine: &mut Engine, loader: &mut AssetLoader, eye: Vec3, dt: f32) {
+        for mut g in std::mem::take(&mut self.ghosts) {
+            g.drawn.show.step(dt);
+            let particles = !g.driver.borrow().particles.is_empty();
+            if g.viewer != self.viewer || g.drawn.show.gone(particles) {
+                g.drawn.remove(engine);
+                continue;
+            }
+            let (frame, offset, cell) = g.drawn.last;
+            {
+                let mut d = g.driver.borrow_mut();
+                d.cur_time = pyreal_primitives::ServerTime(d.cur_time.0 + f64::from(dt));
+                engine
+                    .particles
+                    .step_object(&mut d, frame_point(&frame) + offset, eye);
+            }
+            g.drawn.show_in(engine);
+            let driver = g.driver.borrow();
+            engine.particles.show = g.drawn.show;
+            self.gather(
+                engine, loader, &driver, g.setup, cell, offset, eye, false, false,
+            );
+            engine.particles.show = Show::Whole;
+            if let Some(setup) = g.setup {
+                let t = Affine3A::from_translation(offset)
+                    * pyreal_engine::asset::object::frame_affine(&frame);
+                let lamps = loader.lamps_at(&self.store, setup, &t, cell, g.drawn.number, false);
+                let shown = g.drawn.show.light();
+                engine.lamps.extend(
+                    engine
+                        .particles
+                        .setup_lamps(&driver, lamps)
+                        .into_iter()
+                        .map(|mut l| {
+                            pyreal_engine::appear::dim(&mut l, shown);
+                            l
+                        }),
+                );
+            }
+            drop(driver);
+            self.ghosts.push(g);
+        }
     }
 
     /// The ground server object `o` clears of cover (its radius) when it is a solid thing standing
@@ -890,6 +1102,23 @@ impl Bridge {
     }
 }
 
+/// Whether server object `o` is a missile still in flight, which goes as a ghost if the server
+/// deletes it: its state word says missile and has not hidden it (a spell's impact sets no-draw
+/// with its Explode script, and the delete comes five seconds later), and the client's own body
+/// for it, where there is one, has touched nothing (contact ends a missile's flight there, which
+/// tells an arrow the server deletes as it hits).
+fn in_flight(ws: &WorldState, o: &pyreal_client_runtime::world_state::WorldObject) -> bool {
+    let s = o.sim.state;
+    if !s.is_missile() || s.is_nodraw() || s.is_hidden() {
+        return false;
+    }
+    ws.character
+        .as_ref()
+        .zip(o.sim.physics_handle)
+        .and_then(|(c, h)| c.world.get(h))
+        .is_none_or(|b| b.state.is_missile())
+}
+
 /// How far a body at engine-space `at`, seen through cell slot `cell`, is drawn above where
 /// physics puts it: onto Landscape Smoothing's drawn ground outdoors, nought elsewhere.
 fn lift(engine: &Engine, cell: u32, at: Vec3) -> Vec3 {
@@ -1013,6 +1242,25 @@ pub fn light(region: &pyreal_engine::world::Region, ws: &WorldState) -> SkyLight
         })
         .unwrap_or(0);
     SkyLight::at(region, group, time)
+}
+
+/// The light of a clear noon on the present day, for the radar's view from above.
+#[must_use]
+pub fn noon(region: &pyreal_engine::world::Region, ws: &WorldState) -> SkyLight {
+    let group = region
+        .sky_info
+        .as_ref()
+        .and_then(|sky| {
+            let present = pyreal_world_render::sky::drawn_day_group(
+                region,
+                ws.clock.current_year,
+                ws.clock.current_day,
+                Some(pyreal_world_render::sky::DayKind::Clear),
+            )?;
+            sky.day_groups.iter().position(|g| std::ptr::eq(g, present))
+        })
+        .unwrap_or(0);
+    SkyLight::at(region, group, 0.5)
 }
 
 /// The volumetric clouds' knobs with what `@clouds` has asked for in place of their own.

@@ -59,6 +59,21 @@ fn the_engines_frame_graph_validates() {
             "ui blur down",
             "ui blur across",
             "ui blur up and down",
+            "ui blur 2 stack",
+            "ui blur 2 across",
+            "ui blur 2 up and down",
+            "ui blur 3 stack",
+            "ui blur 3 across",
+            "ui blur 3 up and down",
+            "ui blur 4 stack",
+            "ui blur 4 across",
+            "ui blur 4 up and down",
+            "ui blur 5 stack",
+            "ui blur 5 across",
+            "ui blur 5 up and down",
+            "ui blur 6 stack",
+            "ui blur 6 across",
+            "ui blur 6 up and down",
             "composite"
         ]
     );

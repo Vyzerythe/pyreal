@@ -8,6 +8,10 @@
 //! Batches that stand in the world ([`Overlay::push_world`]: a name over a body, a plugin's line
 //! on the ground) carry each vertex's distance from the eye and are drawn once the world is: under
 //! what the interface drew, each pixel hidden where the world's depth stands nearer.
+//!
+//! A see-through ground over what another surface drew before it is blurred in a later round
+//! ([`crate::frost::rounds`]): at the round's first ground the picture so far is made small under
+//! the round's grounds ([`crate::frost::Below`]) and cleared there, and the drawing goes on.
 
 use std::collections::HashMap;
 
@@ -106,6 +110,60 @@ struct Batch {
     world: bool,
 }
 
+/// What the list drew, in order, as the blur's rounds see it.
+#[derive(Debug, Clone, Copy)]
+enum Drawn {
+    /// Triangles of `surface` over `ndc` (left, top, right, bottom in device coordinates).
+    Content { surface: u32, ndc: [f32; 4] },
+    /// The `index`th ground, of `surface`.
+    Ground { index: usize, surface: u32 },
+}
+
+/// `r` (pixels: left, top, right, bottom) as a scissor on a picture `size` big, when any of it is
+/// on it.
+fn pixel_rect(r: [f32; 4], size: (u32, u32)) -> Option<(u32, u32, u32, u32)> {
+    #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+    // LINT-OK: a ground on screen, a few thousand pixels at most.
+    let at = |v: f32, top: u32| (v.max(0.0) as u32).min(top);
+    let (x0, y0) = (at(r[0], size.0), at(r[1], size.1));
+    let (x1, y1) = (at(r[2], size.0), at(r[3], size.1));
+    (x1 > x0 && y1 > y0).then_some((x0, y0, x1 - x0, y1 - y0))
+}
+
+/// The bounds of `vertices`' positions, in device coordinates: left, top, right, bottom.
+fn ndc_bounds(vertices: &[Vertex]) -> [f32; 4] {
+    vertices.iter().fold(
+        [f32::MAX, f32::MIN, f32::MIN, f32::MAX],
+        |[l, t, r, b], v| {
+            let [x, y, _] = v.position;
+            [l.min(x), t.max(y), r.max(x), b.min(y)]
+        },
+    )
+}
+
+/// Adds `ndc` of `surface` to what `list` drew, into its last rectangle where that stays about
+/// as tight: a line of text one rectangle, two boxes apart two.
+fn gather(list: &mut Vec<Drawn>, surface: u32, ndc: [f32; 4]) {
+    let area = |r: &[f32; 4]| (r[2] - r[0]).max(0.0) * (r[1] - r[3]).max(0.0);
+    if let Some(Drawn::Content {
+        surface: s,
+        ndc: last,
+    }) = list.last_mut()
+    {
+        let u = [
+            last[0].min(ndc[0]),
+            last[1].max(ndc[1]),
+            last[2].max(ndc[2]),
+            last[3].min(ndc[3]),
+        ];
+        if *s == surface && area(&u) <= 1.25 * (area(last) + area(&ndc)) {
+            *last = u;
+            return;
+        }
+    }
+    list.push(Drawn::Content { surface, ndc });
+}
+
 /// The UI's pictures, its pipelines and the frame's list of triangles.
 #[derive(Debug)]
 pub struct Overlay {
@@ -123,8 +181,22 @@ pub struct Overlay {
     /// triangles in reverse, so that laid under what is there the last asked still lands on top.
     world_vertices: Vec<u8>,
     batches: Vec<Batch>,
-    /// This frame's see-through grounds (UI Blur).
+    /// This frame's see-through grounds (UI Blur), and the batch each came before.
     backdrops: Vec<crate::frost::Backdrop>,
+    ground_batch: Vec<usize>,
+    /// What the list drew, for the blur's rounds: its content gathered into rectangles.
+    drawn: Vec<Drawn>,
+    /// Where the world's marks stand, gathered the same way.
+    world_rects: Vec<Drawn>,
+    /// The surface of the last ground: what is drawn after it is that surface's.
+    surface: u32,
+    /// The next triangles begin a batch of their own: a ground came between.
+    split: bool,
+    /// The later rounds' grounds, which the world's marks are not drawn under.
+    world_mask: Vec<[f32; 4]>,
+    below: crate::frost::Below,
+    /// Clears the picture under a later round's ground, by its strength.
+    erase: wgpu::RenderPipeline,
     vertex_buffer: Option<wgpu::Buffer>,
     target: Option<(wgpu::Texture, wgpu::TextureView)>,
     whole_layout: wgpu::BindGroupLayout,
@@ -294,6 +366,45 @@ impl Overlay {
             }],
         });
         let module = gpu.shader("whole picture", sources()[1]);
+        let clear = wgpu::BlendComponent {
+            src_factor: wgpu::BlendFactor::Zero,
+            dst_factor: wgpu::BlendFactor::OneMinusConstant,
+            operation: wgpu::BlendOperation::Add,
+        };
+        let erase = gpu.render_pipeline(wgpu::RenderPipelineDescriptor {
+            label: Some("overlay erase"),
+            layout: Some(
+                &device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+                    label: Some("overlay erase"),
+                    bind_group_layouts: &[],
+                    immediate_size: 0,
+                }),
+            ),
+            vertex: wgpu::VertexState {
+                module: &module,
+                entry_point: Some("vs_whole"),
+                compilation_options: Default::default(),
+                buffers: &[],
+            },
+            fragment: Some(wgpu::FragmentState {
+                module: &module,
+                entry_point: Some("fs_erase"),
+                compilation_options: Default::default(),
+                targets: &[Some(wgpu::ColorTargetState {
+                    format: FORMAT,
+                    blend: Some(wgpu::BlendState {
+                        color: clear,
+                        alpha: clear,
+                    }),
+                    write_mask: wgpu::ColorWrites::ALL,
+                })],
+            }),
+            primitive: wgpu::PrimitiveState::default(),
+            depth_stencil: None,
+            multisample: wgpu::MultisampleState::default(),
+            multiview_mask: None,
+            cache: None,
+        });
         Self {
             layout,
             pipelines,
@@ -305,6 +416,14 @@ impl Overlay {
             world_vertices: Vec::new(),
             batches: Vec::new(),
             backdrops: Vec::new(),
+            ground_batch: Vec::new(),
+            drawn: Vec::new(),
+            world_rects: Vec::new(),
+            surface: 0,
+            split: false,
+            world_mask: Vec::new(),
+            below: crate::frost::Below::new(gpu),
+            erase,
             vertex_buffer: None,
             target: None,
             whole_layout,
@@ -506,17 +625,74 @@ impl Overlay {
         self.world_vertices.clear();
         self.batches.clear();
         self.backdrops.clear();
+        self.ground_batch.clear();
+        self.drawn.clear();
+        self.world_rects.clear();
+        self.surface = 0;
+        self.split = false;
     }
 
-    /// A see-through ground this frame: the world behind `rect` (pixels: left, top, width,
-    /// height) is blurred `strength` as strongly (UI Blur).
-    pub fn push_backdrop(&mut self, rect: (u32, u32, u32, u32), strength: f32) {
+    /// A see-through ground this frame, of `surface`, at this point in the order: what is behind
+    /// `rect` (pixels: left, top, width, height) is blurred `strength` as strongly (UI Blur).
+    pub fn push_backdrop(&mut self, rect: (u32, u32, u32, u32), strength: f32, surface: u32) {
         #[allow(clippy::cast_precision_loss)]
         let f = |v: u32| v as f32;
+        self.drawn.push(Drawn::Ground {
+            index: self.backdrops.len(),
+            surface,
+        });
         self.backdrops.push(crate::frost::Backdrop {
             rect: [f(rect.0), f(rect.1), f(rect.0 + rect.2), f(rect.1 + rect.3)],
             strength,
+            round: 0,
         });
+        self.ground_batch.push(self.batches.len());
+        self.surface = surface;
+        self.split = true;
+    }
+
+    /// This frame's grounds as [`Self::finish`] last left them, each with its round.
+    #[must_use]
+    pub fn backdrops(&self) -> &[crate::frost::Backdrop] {
+        &self.backdrops
+    }
+
+    /// Each ground's round: [`crate::frost::rounds`] of what the list drew, on a picture `size`
+    /// big.
+    fn rounds(&self, size: (u32, u32)) -> Vec<u32> {
+        #[allow(clippy::cast_precision_loss)]
+        let (w, h) = (size.0 as f32, size.1 as f32);
+        let px = |n: &[f32; 4]| {
+            [
+                (n[0] + 1.0) * 0.5 * w,
+                (1.0 - n[1]) * 0.5 * h,
+                (n[2] + 1.0) * 0.5 * w,
+                (1.0 - n[3]) * 0.5 * h,
+            ]
+        };
+        let world: Vec<[f32; 4]> = self
+            .world_rects
+            .iter()
+            .filter_map(|d| match d {
+                Drawn::Content { ndc, .. } => Some(px(ndc)),
+                Drawn::Ground { .. } => None,
+            })
+            .collect();
+        let drawn: Vec<crate::frost::Drawn> = self
+            .drawn
+            .iter()
+            .filter_map(|d| match *d {
+                Drawn::Content { surface, ndc } => Some(crate::frost::Drawn::Content {
+                    surface,
+                    rect: px(&ndc),
+                }),
+                Drawn::Ground { index, surface } => Some(crate::frost::Drawn::Ground {
+                    surface,
+                    rect: self.backdrops.get(index)?.rect,
+                }),
+            })
+            .collect();
+        crate::frost::rounds(&world, &drawn)
     }
 
     /// Adds triangles (three vertices each) over picture `key`, clipped to `clip` when given.
@@ -557,6 +733,18 @@ impl Overlay {
         if vertices.is_empty() {
             return;
         }
+        let surface = self.surface;
+        let shapes = if world {
+            &mut self.world_rects
+        } else {
+            &mut self.drawn
+        };
+        // Each triangle's bounds, its scissor aside: too large a rectangle costs a round, never
+        // a wrong picture.
+        for t in vertices.chunks(3) {
+            gather(shapes, surface, ndc_bounds(t));
+        }
+        let split = std::mem::take(&mut self.split);
         let list = if world {
             &mut self.world_vertices
         } else {
@@ -580,7 +768,8 @@ impl Overlay {
                     && b.sampling == sampling
                     && b.clip == clip
                     && b.world == world
-                    && b.first + b.count == first =>
+                    && b.first + b.count == first
+                    && !split =>
             {
                 b.count += count;
             }
@@ -620,10 +809,14 @@ impl Overlay {
         };
         let size = (target.width(), target.height());
         use wgpu::util::DeviceExt;
-        let params: Vec<u8> = [scale.0, scale.1, near, 0.0]
-            .iter()
-            .flat_map(|v| v.to_le_bytes())
-            .collect();
+        // The later rounds' grounds hide the marks: what is behind them shows only blurred.
+        let mask = &self.world_mask[..self.world_mask.len().min(crate::frost::MOST)];
+        #[allow(clippy::cast_precision_loss)]
+        let mut words = vec![scale.0, scale.1, near, mask.len() as f32];
+        for i in 0..crate::frost::MOST {
+            words.extend_from_slice(&mask.get(i).copied().unwrap_or([0.0; 4]));
+        }
+        let params: Vec<u8> = words.iter().flat_map(|v| v.to_le_bytes()).collect();
         let uniform = gpu
             .device
             .create_buffer_init(&wgpu::util::BufferInitDescriptor {
@@ -686,8 +879,19 @@ impl Overlay {
     }
 
     /// Draws the frame's list into the picture, `size` big, cleared first; the picture for the
-    /// composite ([`crate::temporal::Ui`]).
+    /// composite ([`crate::temporal::Ui`]), every ground blurred over the world alone.
     pub fn finish(&mut self, gpu: &Gpu, size: (u32, u32)) -> crate::temporal::Ui {
+        self.finish_layered(gpu, size, false)
+    }
+
+    /// [`Self::finish`]; when `layered` (the world's composite lays it, [`crate::frost`]'s later
+    /// rounds and all), each ground over another surface's UI is blurred over it too.
+    pub fn finish_layered(
+        &mut self,
+        gpu: &Gpu,
+        size: (u32, u32),
+        layered: bool,
+    ) -> crate::temporal::Ui {
         let size = (size.0.max(1), size.1.max(1));
         let fits = self
             .target
@@ -759,21 +963,71 @@ impl Overlay {
                 }
             }
         }
+        // Each ground's round, and where each later round begins in the batches.
+        let rounds = if layered {
+            self.rounds(size)
+        } else {
+            vec![0; self.backdrops.len()]
+        };
+        for (b, k) in self.backdrops.iter_mut().zip(&rounds) {
+            b.round = *k;
+        }
+        let kept = crate::frost::kept(&self.backdrops);
+        let mut starts: Vec<(usize, usize)> = Vec::new();
+        for (i, k) in rounds.iter().enumerate() {
+            let k = *k as usize;
+            if k > 0 && starts.last().is_none_or(|(last, _)| *last < k) {
+                starts.push((k, self.ground_batch.get(i).copied().unwrap_or(0)));
+            }
+        }
+        let grounds_of = |k: usize| -> Vec<crate::frost::Backdrop> {
+            kept.iter()
+                .filter(|b| b.round as usize == k)
+                .copied()
+                .collect()
+        };
+        self.world_mask = kept
+            .iter()
+            .filter(|b| b.round > 0)
+            .map(|b| b.rect)
+            .collect();
         let (_, view) = self.target.as_ref().expect("made above");
+        let view = view.clone();
         let mut enc = gpu
             .device
             .create_command_encoder(&wgpu::CommandEncoderDescriptor {
                 label: Some("overlay"),
             });
-        {
+        let ends: Vec<usize> = starts
+            .iter()
+            .map(|(_, at)| *at)
+            .chain(std::iter::once(self.batches.len()))
+            .collect();
+        let mut from = 0;
+        for (n, &to) in ends.iter().enumerate() {
+            // The round this stretch begins, after the first: the picture so far made small and
+            // cleared under its grounds.
+            let round = n
+                .checked_sub(1)
+                .and_then(|i| starts.get(i))
+                .map(|(k, _)| *k);
+            let grounds = round.map(grounds_of).unwrap_or_default();
+            if let Some(k) = round {
+                let rects: Vec<[f32; 4]> = grounds.iter().map(|b| b.rect).collect();
+                self.below.record(gpu, &mut enc, &view, size, k, &rects);
+            }
             let mut pass = enc.begin_render_pass(&wgpu::RenderPassDescriptor {
                 label: Some("overlay"),
                 color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-                    view,
+                    view: &view,
                     depth_slice: None,
                     resolve_target: None,
                     ops: wgpu::Operations {
-                        load: wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT),
+                        load: if n == 0 {
+                            wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT)
+                        } else {
+                            wgpu::LoadOp::Load
+                        },
                         store: wgpu::StoreOp::Store,
                     },
                 })],
@@ -782,9 +1036,26 @@ impl Overlay {
                 occlusion_query_set: None,
                 multiview_mask: None,
             });
+            if !grounds.is_empty() {
+                pass.set_pipeline(&self.erase);
+                for b in &grounds {
+                    let Some((x, y, w, h)) = pixel_rect(b.rect, size) else {
+                        continue;
+                    };
+                    pass.set_scissor_rect(x, y, w, h);
+                    let s = f64::from(b.strength.clamp(0.0, 1.0));
+                    pass.set_blend_constant(wgpu::Color {
+                        r: s,
+                        g: s,
+                        b: s,
+                        a: s,
+                    });
+                    pass.draw(0..3, 0..1);
+                }
+            }
             if let Some(vb) = self.vertex_buffer.as_ref() {
                 pass.set_vertex_buffer(0, vb.slice(..));
-                for b in self.batches.iter().filter(|b| !b.world) {
+                for b in self.batches[from..to.max(from)].iter().filter(|b| !b.world) {
                     let Some(group) = self
                         .pictures
                         .get(&b.key)
@@ -804,12 +1075,16 @@ impl Overlay {
                     pass.draw(b.first..b.first + b.count, 0..1);
                 }
             }
+            from = to.max(from);
         }
         gpu.queue.submit([enc.finish()]);
         crate::temporal::Ui {
-            view: view.clone(),
+            view,
             gamma: true,
             backdrops: self.backdrops.clone(),
+            below: (!starts.is_empty())
+                .then(|| self.below.view().cloned())
+                .flatten(),
         }
     }
 

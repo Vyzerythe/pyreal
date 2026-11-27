@@ -116,6 +116,13 @@ impl ParticleManager {
         }
     }
 
+    /// Stops every emitter: none makes more, and what each has finishes its life.
+    pub fn stop_all(&mut self) {
+        for e in self.emitters.values_mut() {
+            e.stop();
+        }
+    }
+
     /// Move every emitter's particles by `by`. See [`ParticleEmitter::translate`].
     pub fn translate(&mut self, by: pyreal_primitives::Vec3) {
         for e in self.emitters.values_mut() {
