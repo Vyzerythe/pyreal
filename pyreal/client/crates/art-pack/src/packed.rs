@@ -1220,6 +1220,42 @@ license = "CC0-1.0"
         assert_eq!(packed.pack.models, folder.models);
     }
 
+    /// A pack with variants opens to what the same entries listed in the main tables after the
+    /// others open to, its cards among them: an id's entries share the card of the last read.
+    #[test]
+    fn a_pack_with_variants_opens_to_what_its_main_tables_alone_open_to() {
+        let entry = |table: &str, print: &str, file: &str| {
+            format!(
+                "[[{table}]]\nid = \"0x02000258\"\nfingerprint = \"model {print}\"\n\
+                 author = \"a\"\ntool = \"t\"\nlicense = \"CC0-1.0\"\n\
+                 [[{table}.lod]]\nfile = \"{file}\"\n"
+            )
+        };
+        let head = "[pack]\nname = \"Twins\"\nformat = 1\n";
+        let first = entry("model", "00000000000000aa", "tree/lod0.gltf");
+        let (print, file) = ("00000000000000bb", "tree/far.gltf");
+        let moved = format!("{head}{}{first}", entry("variant.model", print, file));
+        let flat = format!("{head}{first}{}", entry("model", print, file));
+        let files = files();
+        let opened = [&moved, &flat].map(|text| {
+            let packed = pack(text, &mut reader(&files), PLAIN).expect("the pack packs");
+            open(&packed.bytes).expect("the packed pack opens")
+        });
+        assert_eq!(opened[0].models.len(), 2);
+        assert_eq!(opened[0].models, opened[1].models);
+        assert_eq!(opened[0].images, opened[1].images);
+        let card = |k: usize| {
+            let lod = opened[0].models[k].lods.last().expect("a level");
+            assert_eq!(lod.views, Some(crate::cards::VIEWS), "a card");
+            let at = lod.primitives[0]
+                .material
+                .base_color_image
+                .expect("a picture");
+            opened[0].images[at as usize].clone()
+        };
+        assert_eq!(card(0), card(1), "one card for the id");
+    }
+
     /// A kind of ground cover packs the files and pictures its levels name, and opens from the
     /// packed file as from its folder, with how much the wind moves it.
     #[test]

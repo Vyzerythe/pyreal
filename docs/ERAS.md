@@ -43,6 +43,10 @@ names no eras.
 - `draws_on = "any"` draws an entry on any record, and `draws_on = "none"` on none. An entry with
   no fingerprint draws on any record; one may follow those for the same id that name one, to catch
   every other record. The pack's trees and plants take `draws_on = "any"`, so every era draws them.
+- The Dereth client reads each id once in `[[model]]` and `[[material]]` and refuses a pack that
+  lists one twice, so an id's first entry stays there and its others go under `[variant]`
+  (`[[variant.model]]`, `[[variant.material]]`). The client reads the variants after the main
+  tables, as if listed after them, so the order of an id's entries is kept.
 - A chosen pack drawn over the base replaces the base's entries made from the same record. Its
   entries that name no fingerprint stand for the base's first entry of their id, so the base's
   entries for older records still draw under it.

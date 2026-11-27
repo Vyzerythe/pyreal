@@ -250,6 +250,19 @@
 //! license = "..."
 //! ```
 //!
+//! A pack may carry a place's waterfalls modelled ahead of time: where the water of each fall
+//! goes, worked out on retail's land. Where one stands (and the land is the land it was made on)
+//! it is drawn in place of retail's waterfall effects there, and the ground under it is drawn
+//! as retail has it. The file names the landblocks it stands for.
+//!
+//! ```toml
+//! [[fall]]
+//! file = "falls/ithaenc.fall"  # the modelled falls, as `engine-view --bake-falls` writes them
+//! author = "..."
+//! tool = "..."
+//! license = "..."
+//! ```
+//!
 //! **A pack may draw a body in place of a setup's parts** (`[[skin]]`): one skinned glTF 2.0
 //! mesh, drawn for every object built on the setup, standing where the object stands. Joints
 //! named `part_00`, `part_01` ... (or carrying `extras.part`) name the setup's parts it is drawn
@@ -304,6 +317,12 @@
 //! `[[steep]]` material's fingerprint is that of the picture the world's region lays its ground
 //! with, and the same rules hold for each ground it names.
 //!
+//! **Variants.** A `[[model]]` or `[[material]]` for an id another entry of its kind already has
+//! goes under `[variant]`, as `[[variant.model]]` (with its `[[variant.model.lod]]`) or
+//! `[[variant.material]]`, so a reader that knows no fingerprints (the Dereth client) finds each
+//! id once. The variants are read after the main entries of their kind, as if listed after them,
+//! by the same rules. A pack with no `[variant]` lists every entry in the main tables.
+//!
 //! This module reads the manifest only. The models and their pictures are read by whatever
 //! draws them.
 
@@ -343,6 +362,8 @@ pub struct ArtPackManifest {
     pub sways: Vec<ManifestSway>,
     /// The moons it draws again, in the order the manifest lists them.
     pub moons: Vec<ManifestMoon>,
+    /// The waterfalls it carries modelled ahead of time, in the order the manifest lists them.
+    pub falls: Vec<ManifestFall>,
     /// The bodies it draws in place of setups' parts, in the order the manifest lists them.
     pub skins: Vec<ManifestSkin>,
     /// The weenies (class ids) whose objects keep their own parts (`[keep]`).
@@ -402,6 +423,15 @@ pub struct ManifestSkin {
     /// Which records it is drawn on.
     pub draws_on: DrawsOn,
     /// Who made it, with what, and under which license.
+    pub credit: Credit,
+}
+
+/// A place's waterfalls a pack carries modelled ahead of time.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ManifestFall {
+    /// The modelled falls' file.
+    pub file: String,
+    /// Who made it, with what, under which license.
     pub credit: Credit,
 }
 
@@ -779,19 +809,12 @@ impl ArtPackManifest {
             .unwrap_or_default()
             .to_owned();
         let empty = Vec::new();
-        let listed = match table.get("model") {
-            None => &empty,
-            Some(toml::Value::Array(a)) => a,
-            Some(_) => return fail("`model` is not a list of [[model]] tables"),
-        };
+        let listed = with_variants(&table, "model")?;
         // Each entry is checked against the earlier entries of its own id, found through these.
         let mut model_at: HashMap<DataId, Vec<usize>> = HashMap::new();
         let mut models: Vec<ManifestModel> = Vec::with_capacity(listed.len());
-        for (i, m) in listed.iter().enumerate() {
-            let Some(m) = m.as_table() else {
-                return fail(format!("model {} is not a table", i + 1));
-            };
-            let model = model(m).map_err(|e| ManifestError(format!("model {}: {}", i + 1, e.0)))?;
+        for (at, m) in listed {
+            let model = model(m).map_err(|e| ManifestError(format!("{at}: {}", e.0)))?;
             let same = model_at.entry(model.id).or_default();
             if same.iter().any(|&k| {
                 let o = &models[k];
@@ -841,19 +864,11 @@ impl ArtPackManifest {
                 grounds.push(ground);
             }
         }
-        let listed = match table.get("material") {
-            None => &empty,
-            Some(toml::Value::Array(a)) => a,
-            Some(_) => return fail("`material` is not a list of [[material]] tables"),
-        };
+        let listed = with_variants(&table, "material")?;
         let mut material_at: HashMap<DataId, Vec<usize>> = HashMap::new();
         let mut materials: Vec<ManifestMaterial> = Vec::with_capacity(listed.len());
-        for (i, m) in listed.iter().enumerate() {
-            let Some(m) = m.as_table() else {
-                return fail(format!("material {} is not a table", i + 1));
-            };
-            let material =
-                material(m).map_err(|e| ManifestError(format!("material {}: {}", i + 1, e.0)))?;
+        for (at, m) in listed {
+            let material = material(m).map_err(|e| ManifestError(format!("{at}: {}", e.0)))?;
             for (t, print) in material.textures.iter().zip(&material.fingerprints) {
                 let same = material_at.get(t).map_or(&[][..], Vec::as_slice);
                 let names =
@@ -872,11 +887,7 @@ impl ArtPackManifest {
                             .zip(&o.fingerprints)
                             .any(|(u, p)| u == t && (p.is_none() || p == print))
                 }) {
-                    return fail(format!(
-                        "material {}: {:#010X} has a material already",
-                        i + 1,
-                        t.0
-                    ));
+                    return fail(format!("{at}: {:#010X} has a material already", t.0));
                 }
             }
             for t in &material.textures {
@@ -1012,6 +1023,22 @@ impl ArtPackManifest {
             }
             moons.push(moon);
         }
+        let listed = match table.get("fall") {
+            None => &empty,
+            Some(toml::Value::Array(a)) => a,
+            Some(_) => return fail("`fall` is not a list of [[fall]] tables"),
+        };
+        let mut falls: Vec<ManifestFall> = Vec::with_capacity(listed.len());
+        for (i, f) in listed.iter().enumerate() {
+            let Some(f) = f.as_table() else {
+                return fail(format!("fall {} is not a table", i + 1));
+            };
+            let one = fall(f).map_err(|e| ManifestError(format!("fall {}: {}", i + 1, e.0)))?;
+            if falls.iter().any(|o| o.file == one.file) {
+                return fail(format!("fall {}: {} is listed twice", i + 1, one.file));
+            }
+            falls.push(one);
+        }
         let listed = match table.get("skin") {
             None => &empty,
             Some(toml::Value::Array(a)) => a,
@@ -1051,6 +1078,7 @@ impl ArtPackManifest {
             lights,
             sways,
             moons,
+            falls,
             skins,
             keep,
             keep_launchers,
@@ -1128,6 +1156,41 @@ impl ArtPackManifest {
     pub fn model(&self, id: DataId) -> Option<&ManifestModel> {
         self.models.iter().find(|m| m.id == id)
     }
+}
+
+/// The `[[kind]]` tables, then the `[[variant.kind]]` tables, each with what it is called in a
+/// refusal (`model 3`, `variant model 1`).
+fn with_variants<'t>(
+    table: &'t toml::Table,
+    kind: &str,
+) -> Result<Vec<(String, &'t toml::Table)>, ManifestError> {
+    let variants = match table.get("variant") {
+        None => None,
+        Some(toml::Value::Table(v)) => v.get(kind),
+        Some(_) => return fail("`variant` is not a [variant] table"),
+    };
+    let mut out = Vec::new();
+    for (key, called, listed) in [
+        (kind.to_owned(), kind.to_owned(), table.get(kind)),
+        (
+            format!("variant.{kind}"),
+            format!("variant {kind}"),
+            variants,
+        ),
+    ] {
+        let listed = match listed {
+            None => continue,
+            Some(toml::Value::Array(a)) => a,
+            Some(_) => return fail(format!("`{key}` is not a list of [[{key}]] tables")),
+        };
+        for (i, t) in listed.iter().enumerate() {
+            let Some(t) = t.as_table() else {
+                return fail(format!("{called} {} is not a table", i + 1));
+            };
+            out.push((format!("{called} {}", i + 1), t));
+        }
+    }
+    Ok(out)
 }
 
 /// The id in `raw`: `0x` and eight hex digits, of a setup or a graphics object.
@@ -1590,6 +1653,22 @@ fn sway(t: &toml::Table) -> Result<ManifestSway, ManifestError> {
         return fail(format!("wind {wind} is not above 0 to 2"));
     }
     Ok(ManifestSway { object, wind })
+}
+
+/// A place's waterfalls modelled ahead of time.
+fn fall(t: &toml::Table) -> Result<ManifestFall, ManifestError> {
+    let file = match t.get("file").and_then(toml::Value::as_str).map(str::trim) {
+        Some(p) if inside_the_pack(p) => p.to_owned(),
+        _ => return fail("file is not a path inside the pack"),
+    };
+    Ok(ManifestFall {
+        file,
+        credit: Credit {
+            author: text(t, "author")?.to_owned(),
+            tool: text(t, "tool")?.to_owned(),
+            license: text(t, "license")?.to_owned(),
+        },
+    })
 }
 
 /// A retail moon a pack draws again.
@@ -2587,6 +2666,69 @@ license = \"CC0-1.0\"
             let e = ArtPackManifest::parse(&(HEAD.to_owned() + &twice))
                 .expect_err("the same picture twice");
             assert!(e.0.contains("has a material already"), "{}", e.0);
+        }
+    }
+
+    /// An entry for an id another of its kind has may go under `[variant]`, which a reader that
+    /// knows no fingerprints skips: it is read after the main entries, by the same rules.
+    #[test]
+    fn an_eras_variant_is_read_after_the_main_entries_of_its_kind() {
+        const HEAD: &str = "[pack]\nformat = 1\n";
+        const CREDIT: &str = "author = \"a\"\ntool = \"t\"\nlicense = \"CC0-1.0\"\n";
+        let model = |table: &str, print: &str| {
+            format!(
+                "[[{table}]]\nid = \"0x02000001\"\n{print}{CREDIT}\
+                 [[{table}.lod]]\nfile = \"m.gltf\"\n"
+            )
+        };
+        let material = |table: &str, print: &str| {
+            format!(
+                "[[{table}]]\ntexture = \"0x05000001\"\n{print}base_color = \"m.png\"\n{CREDIT}"
+            )
+        };
+        let (first, other) = (
+            "fingerprint = \"model 00000000000000aa\"\n",
+            "fingerprint = \"model 00000000000000bb\"\n",
+        );
+        let (first_picture, other_picture) = (
+            "fingerprint = \"picture 512x512 ffffffff00000000\"\n",
+            "fingerprint = \"picture 128x128 00000000ffffffff\"\n",
+        );
+        // Listed first, the variants still follow the main entries.
+        let moved = HEAD.to_owned()
+            + &model("variant.model", other)
+            + &material("variant.material", other_picture)
+            + &model("model", first)
+            + &material("material", first_picture);
+        let m = ArtPackManifest::parse(&moved).expect("each id once in the main tables");
+        let flat = HEAD.to_owned()
+            + &model("model", first)
+            + &model("model", other)
+            + &material("material", first_picture)
+            + &material("material", other_picture);
+        let f = ArtPackManifest::parse(&flat).expect("the layout with no variants");
+        assert_eq!(m.models.len(), 2);
+        assert_eq!(m.models, f.models);
+        assert_eq!(m.materials, f.materials);
+        for (text, why) in [
+            (
+                HEAD.to_owned() + &model("model", first) + &model("variant.model", first),
+                "listed twice",
+            ),
+            (
+                HEAD.to_owned() + &model("model", "") + &model("variant.model", other),
+                "listed twice",
+            ),
+            (
+                HEAD.to_owned()
+                    + &material("material", other_picture)
+                    + &material("variant.material", other_picture),
+                "has a material already",
+            ),
+            ("variant = 1\n".to_owned() + HEAD, "not a [variant] table"),
+        ] {
+            let e = ArtPackManifest::parse(&text).expect_err("a variant the main tables rule out");
+            assert!(e.0.contains(why), "{}", e.0);
         }
     }
 

@@ -31,8 +31,9 @@ fn ids_on(line: &str) -> Vec<DataId> {
 }
 
 /// `text`, a manifest, with a fingerprint from `print` (a record's, as
-/// `pyreal_art_pack::fingerprint::of_record` reads it) for each `[[model]]` and `[[material]]` that
-/// names none; with `replace`, for every one, in place of what it names.
+/// `pyreal_art_pack::fingerprint::of_record` reads it) for each `[[model]]` and `[[material]]`, and
+/// each of their variants, that names none; with `replace`, for every one, in place of what it
+/// names.
 ///
 /// # Errors
 /// The manifest written would not read.
@@ -50,8 +51,8 @@ pub fn fingerprint(
         out.push(lines[i].to_owned());
         i += 1;
         let key = match header {
-            "[[model]]" => "id",
-            "[[material]]" => "texture",
+            "[[model]]" | "[[variant.model]]" => "id",
+            "[[material]]" | "[[variant.material]]" => "texture",
             _ => continue,
         };
         // The entry's own keys run to the next table's header.
@@ -181,6 +182,20 @@ author = \"a\"\ntool = \"t\"\nlicense = \"l\"\n";
                 hash: u64::from(hash & 0xFF),
             }),
         }
+    }
+
+    #[test]
+    fn a_variant_gets_its_records_fingerprint_as_a_main_entry_does() {
+        let credit = "base_color = \"b.png\"\nauthor = \"a\"\ntool = \"t\"\nlicense = \"l\"\n";
+        let text = format!(
+            "{PACK}\n[[material]]\ntexture = \"0x05000004\"\n\
+             fingerprint = \"picture 128x128 ffffffff00000000\"\n{credit}\n\
+             [[variant.material]]\ntexture = \"0x05000004\"\n{credit}"
+        );
+        let (text, _) = fingerprint(&text, print, false).expect("reads");
+        assert!(text.contains(
+            "[[variant.material]]\ntexture = \"0x05000004\"\nfingerprint = \"picture 64x64 0000000000000004\"\n"
+        ));
     }
 
     #[test]

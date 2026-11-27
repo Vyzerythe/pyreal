@@ -12,6 +12,7 @@ mod lamps;
 mod later_models;
 mod later_rooms;
 mod particles;
+mod variants;
 
 use glam::Vec3;
 use pyreal_assets::{CellLandblock, Decode, GfxObj, Region, Surface};
