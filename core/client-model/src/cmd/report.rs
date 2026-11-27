@@ -2,7 +2,8 @@
 //! fast (CD-report-commands). Retail has neither.
 //!
 //! `@report` prints one line saying where the player stands, where the camera is and how the
-//! frame is drawn, and copies it, so a picture seen on one machine can be drawn again on another.
+//! frame is drawn, and copies it with the objects nearest the player on the lines after it, so a
+//! picture seen on one machine can be drawn again on another.
 //! `@perfcapture` records the frame times for a while and saves them to a file. Neither sends
 //! anything. This module holds the commands' words: what a typed line asks for, and the sentences
 //! they answer with.
@@ -23,8 +24,17 @@ pub const CAPTURE_USAGE: &str =
 /// The answer when there is no world, and so nothing drawn, yet.
 pub const NO_WORLD: &str = "A report can be made once the world is loaded.";
 
-/// The line after the report, once it is on the clipboard.
-pub const COPIED: &str = "The report is on the clipboard.";
+/// The line after the report, once it and the `named` objects nearest the player are on the
+/// clipboard, of `within` near enough to name.
+#[must_use]
+pub fn copied(named: usize, within: usize) -> String {
+    match named {
+        0 => "The report is on the clipboard.".to_owned(),
+        1 => "The report and 1 nearby object are on the clipboard.".to_owned(),
+        n if n < within => format!("The report and the {n} nearest objects are on the clipboard."),
+        n => format!("The report and {n} nearby objects are on the clipboard."),
+    }
+}
 
 /// The answer to a capture asked for while one is recording.
 pub const ALREADY_RECORDING: &str = "A performance capture is already recording.";
@@ -118,6 +128,23 @@ mod tests {
         assert_eq!(
             capture_started(10),
             "Recording a performance capture for 10 seconds."
+        );
+    }
+
+    #[test]
+    fn the_copied_sentence_says_how_many_objects_came_with_the_report() {
+        assert_eq!(copied(0, 0), "The report is on the clipboard.");
+        assert_eq!(
+            copied(1, 1),
+            "The report and 1 nearby object are on the clipboard."
+        );
+        assert_eq!(
+            copied(12, 12),
+            "The report and 12 nearby objects are on the clipboard."
+        );
+        assert_eq!(
+            copied(40, 57),
+            "The report and the 40 nearest objects are on the clipboard."
         );
     }
 

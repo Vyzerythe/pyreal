@@ -134,9 +134,15 @@ pub enum OverlayItem {
     },
     /// A preview space, drawn into `rect` (in back-buffer pixels) at this point in the order.
     Preview { space: PreviewSpace, rect: Viewport },
-    /// A see-through ground over `rect` (in back-buffer pixels): the world behind it is blurred
-    /// `strength` (0..1) as strongly, where the player has UI Blur on. Not drawn in the order.
-    Backdrop { rect: Viewport, strength: f32 },
+    /// A see-through ground over `rect` (in back-buffer pixels): what is behind it, the world and
+    /// what was drawn before it, is blurred `strength` (0..1) as strongly, where the player has UI
+    /// Blur on. `surface` names the window, menu or tooltip it is the ground of: what that one drew
+    /// before it is never blurred under it.
+    Backdrop {
+        rect: Viewport,
+        strength: f32,
+        surface: u32,
+    },
 }
 
 /// A picture laid on the ground under a world object and drawn with the world: on the terrain
@@ -170,4 +176,39 @@ pub struct WaypointRing {
     pub radius: f32,
     /// How far over the ground the camera stands, metres, when there is no player to ring.
     pub camera_height: Option<f32>,
+}
+
+/// Where an administrator's teleport aims: the drawn surface under the pointer (the ground, a
+/// roof, a far hill), marked there with a ring and a pillar of light.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct TeleAim {
+    /// Its landblock, as a cell id's top half (`0xXXYY0000`).
+    pub cell: u32,
+    /// Metres into the landblock, east and north, and its height.
+    pub x: f32,
+    pub y: f32,
+    pub z: f32,
+    /// How far from the camera it is, metres.
+    pub distance: f32,
+}
+
+/// A picture of the world seen from straight above, for a radar: the ground, the water, the
+/// buildings and the scenery about `at` (an outdoor place), with nothing that moves, at noon.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct AboveAsk {
+    pub at: pyreal_primitives::Position,
+    /// Metres across the square picture, west to east and south to north.
+    pub across: f32,
+    /// Its side in pixels.
+    pub size: u32,
+}
+
+/// The picture an [`AboveAsk`] asked for, north up: `size` rows of `size` pixels, blue, green,
+/// red and alpha each.
+#[derive(Debug, Clone, PartialEq)]
+pub struct AbovePicture {
+    pub ask: AboveAsk,
+    /// Counts the pictures drawn, so one drawn again for the same ask tells itself apart.
+    pub drawn: u64,
+    pub bgra: Vec<u8>,
 }

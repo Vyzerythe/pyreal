@@ -125,6 +125,7 @@ impl<S: Shell> App<S> {
         let now = self.timer.cur_time;
         match ask {
             Ask::Speed(steps) => e.change_speed(steps),
+            Ask::CopyReport => e.want_copy(Key::CopyReport),
             Ask::Time(fraction) => {
                 if let Some(ws) = self.world.as_mut() {
                     let set = pyreal_client_model::cmd::tod::TimeOfDayCommand::Set(fraction);
@@ -230,31 +231,29 @@ impl<S: Shell> App<S> {
         }
     }
 
-    /// The place or the report line asked for, copied.
+    /// The place or the report asked for, copied: the report as `@report` copies it, saying so
+    /// as it does.
     pub(super) fn explore_copy_use_time(&mut self, shell: &mut S) {
         let Some(key) = self.explore.as_mut().and_then(Explore::take_copy) else {
             return;
         };
-        let (line, what) = if key == Key::CopyReport {
-            (self.visual_report(shell).line(), "The report line")
+        let note = if key == Key::CopyReport {
+            let (_, said) = self.copy_report(shell);
+            said.unwrap_or_else(|| "The report could not be copied.".to_owned())
         } else {
             let place = self.world.as_ref().and_then(crate::explore::camera_place);
-            (
-                place
-                    .as_ref()
-                    .map(crate::report::loc_text)
-                    .unwrap_or_default(),
-                "The place",
-            )
-        };
-        tracing::info!("{line}");
-        let copied = !line.is_empty() && shell.copy_text(&line);
-        if let Some(e) = self.explore.as_mut() {
-            let note = if copied {
-                format!("{what} is copied.")
+            let line = place
+                .as_ref()
+                .map(crate::report::loc_text)
+                .unwrap_or_default();
+            tracing::info!("{line}");
+            if !line.is_empty() && shell.copy_text(&line) {
+                "The place is copied.".to_owned()
             } else {
-                format!("{what} could not be copied.")
-            };
+                "The place could not be copied.".to_owned()
+            }
+        };
+        if let Some(e) = self.explore.as_mut() {
             e.note_copied(&note, self.timer.cur_time);
         }
     }

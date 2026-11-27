@@ -202,6 +202,8 @@ pub struct Examined {
     pub allegiance: Option<String>,
     /// Another player's name, for the Tell button; `None` for anything else and for oneself.
     pub tell: Option<String>,
+    /// The first line under the rule, and its colour: a spell scroll's known spell.
+    pub note: Option<(String, u8)>,
 }
 
 /// A chat line, as the log window shows it.
@@ -220,13 +222,9 @@ impl ChatLine {
         Self {
             chat_type: m.ty,
             // The game ends many lines (combat's among them) with a line break, which the log
-            // starts each line on anyway.
-            text: match m.prefix {
-                Some(p) if !p.is_empty() => format!("{p}{}", m.body),
-                _ => m.body,
-            }
-            .trim_end_matches(['\n', '\r'])
-            .to_owned(),
+            // starts each line on anyway. The game's own timestamp is left off: the log writes
+            // its own, as its settings say.
+            text: m.body.trim_end_matches(['\n', '\r']).to_owned(),
             window: m.window,
         }
     }
@@ -271,6 +269,9 @@ pub struct Item {
     pub worn: u32,
     /// Where it can be worn or wielded, as its description says; `0` for a thing that cannot be.
     pub equip_locations: u32,
+    /// The ammunition it shoots or is, as its description says; `0` for a thrown weapon and the
+    /// rest.
+    pub ammo_type: u16,
     /// It cannot be given away or dropped, as its appraisal says (when it has been appraised).
     pub attuned: bool,
     /// Its weenie class.
@@ -395,6 +396,19 @@ pub struct Spell {
     pub bitfield: u32,
 }
 
+/// An administrator's teleport aimed over the world: the place under the pointer and what the
+/// buttons did there this frame.
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub struct WorldAim {
+    /// The game's coordinates `(ns, ew)` of the surface drawn under the pointer; `None` over the
+    /// sky.
+    pub place: Option<(f64, f64)>,
+    /// The left button clicked there.
+    pub clicked: bool,
+    /// The right button clicked there.
+    pub cancelled: bool,
+}
+
 /// Everything the interface reads of the game this frame.
 #[derive(Debug, Clone, Default)]
 pub struct GameState {
@@ -410,6 +424,9 @@ pub struct GameState {
     /// Where the experimental rendering effects stand on the device the client draws with, for
     /// the options page.
     pub hifi: pyreal_client_contract::options::fidelity::Availability,
+    /// The world's policy: which of the client's own features it turns off
+    /// ([`GameState::allows_feature`]).
+    pub world_policy: std::sync::Arc<pyreal_plugin_api::WorldPolicy>,
     /// The graphics card drawing to the window, for the quality preset suggested for it.
     pub graphics_adapter: Option<pyreal_client_contract::options::auto_quality::Adapter>,
     // ---- the connection ----
@@ -504,6 +521,8 @@ pub struct GameState {
     pub mana: Vital,
     pub total_xp: u64,
     pub unassigned_xp: u64,
+    /// The luminance the character has and the most it can hold; `(0, 0)` without luminance.
+    pub luminance: (i64, i64),
     /// Experience needed for the next level, from the level table.
     pub xp_next: Option<u64>,
     /// Experience at which this level began.
@@ -539,6 +558,11 @@ pub struct GameState {
     pub effects: Vec<Effect>,
     pub target: Option<Target>,
     pub blips: Vec<Blip>,
+    /// Each blip's description bits, which tell a vendor, a door, a corpse or a life stone apart
+    /// for the radar's shapes.
+    pub blip_bits: std::collections::HashMap<ObjectId, u32>,
+    /// What the game's assess told of the creatures with a name over them.
+    pub assessed: std::collections::HashMap<ObjectId, crate::ui::plates::Assessed>,
     /// Everything about the player the pad can select, radar or not: doors, corpses, chests,
     /// people, creatures, things on the ground.
     pub targets: Vec<Blip>,
@@ -552,6 +576,12 @@ pub struct GameState {
     pub loot: Option<(ObjectId, String, Vec<Item>)>,
     /// A Loot All run is moving the loot's items to the pack.
     pub looting_all: bool,
+    /// How far the item run (a group moved, given or dropped, or loot sorted) has got.
+    pub item_run: Option<pyreal_client_contract::view::ItemRunProgress>,
+    /// The scrolls in the packs whose spell the character does not know, one per spell.
+    pub unknown_scrolls: Vec<ObjectId>,
+    /// How many the character carries of each item on Item Counts, by name.
+    pub item_counts: Vec<(String, u32)>,
     /// The vendor the player is dealing with, while its window is open.
     pub shop: Option<pyreal_client_contract::view::ShopView>,
     /// The game asked for the vendor's buying tab (filling spell components).
@@ -575,6 +605,9 @@ pub struct GameState {
     pub friend_list: Vec<pyreal_client_contract::view::FriendEntry>,
     /// The player's own options (the character options), as the game holds them.
     pub options: Vec<(pyreal_client_contract::view::PlayerOption, bool)>,
+    /// Whether the world has sent the character's options yet: until it has, [`Self::options`]
+    /// reads every option off.
+    pub options_known: bool,
     /// The book open, as the game holds it.
     pub book: Option<pyreal_client_contract::view::BookView>,
     /// The salvage window: the tool, and the items gathered to break down.
@@ -614,6 +647,8 @@ pub struct GameState {
     pub prompts: Vec<Prompt>,
     /// Where on screen the pad's alternate selection stands, raised to its middle.
     pub alt_at: Option<(f32, f32)>,
+    /// Sense's nearest finds as the world places them, for their marks over it.
+    pub sense_marked: Vec<crate::ui::sense::Marked>,
     /// The pad's alternate selection as the target bar shows it while it is up, in place of the
     /// selection.
     pub alt_target: Option<Target>,
@@ -621,6 +656,8 @@ pub struct GameState {
     pub is_admin: bool,
     /// The world's weenie list, while the Admin window's Find and Spawn wants it.
     pub weenies: Option<pyreal_client_runtime::weenie_list::WeenieListState>,
+    /// The Admin window's teleport aimed over the world, while the pointer is on it.
+    pub world_aim: Option<WorldAim>,
     /// The player's heading, degrees clockwise from north.
     pub heading: f32,
     /// The way the camera looks, degrees clockwise from north, as `heading` is given.
@@ -636,6 +673,13 @@ pub struct GameState {
     pub deaths: Option<i32>,
     /// The landcell the viewer stands in.
     pub cell: Option<u32>,
+    /// The trip the interface asked for, as the travel last told it.
+    pub travel: crate::ui::travel::TravelState,
+    /// Where the viewer stands in that cell's landblock, in metres east, north and up.
+    pub local: Option<(f32, f32, f32)>,
+    /// The world from straight above about the player, as the presentation last drew it for
+    /// the radar.
+    pub above: Option<std::sync::Arc<pyreal_client_contract::overlay::AbovePicture>>,
     /// The objects in the world named as the player's corpse.
     pub own_corpses: Vec<crate::ui::corpse::Lying>,
     /// The last outside death the game keeps for the character.
@@ -646,6 +690,9 @@ pub struct GameState {
     pub spells: Vec<Spell>,
     /// The spell bar's tabs, each a list of spell ids.
     pub spell_tabs: Vec<Vec<u32>>,
+    /// Why each spell on the tabs cannot be cast now, for the bar to dim it.
+    pub spell_unready:
+        std::collections::BTreeMap<u32, pyreal_client_contract::spellbook::SpellUnready>,
     /// The keys that turn the spell bar to the previous and the next tab, as the key map names
     /// them, for the bar to show; empty while unknown or unbound.
     pub spell_tab_keys: (String, String),
@@ -702,6 +749,8 @@ pub struct GameState {
     /// seconds, for a page's dates.
     pub clock: f64,
     pub wall: u64,
+    /// How far local time stands from UTC at [`Self::wall`], in seconds.
+    pub utc_offset: i32,
     /// The characters and accounts the player has squelched, as the game holds them.
     pub squelches: Vec<pyreal_client_contract::view::SquelchEntry>,
     /// Each talk-focus destination's label in the game's words, by focus.
@@ -786,6 +835,31 @@ pub enum KeyRequest {
 }
 
 impl GameState {
+    /// Whether the world lets the client offer its own feature `key`, a key of
+    /// [`pyreal_plugin_api::CLIENT_FEATURES`]. A feature the world turns off draws nothing and
+    /// does nothing, and its row in Settings is greyed with [`GameState::feature_refusal`].
+    #[must_use]
+    pub fn allows_feature(&self, key: &str) -> bool {
+        self.world_policy.allows_feature(key)
+    }
+
+    /// Why the feature `key` is off, for the line under its greyed row in Settings: `None` while
+    /// the world allows it.
+    #[must_use]
+    pub fn feature_refusal(&self, key: &str) -> Option<String> {
+        if self.allows_feature(key) {
+            return None;
+        }
+        let mut why = "This world turns this off.".to_owned();
+        if let Some(note) = self.world_policy.notes.as_deref().map(str::trim) {
+            if !note.is_empty() {
+                why.push(' ');
+                why.push_str(note);
+            }
+        }
+        Some(why)
+    }
+
     /// A sample player for looking at the HUD with no server: what `--horizon-screen game` draws when
     /// the client is not connected. Every value is invented and plausible.
     #[must_use]
@@ -1047,5 +1121,28 @@ mod tests {
             window: 0,
         });
         assert_eq!(line.text, "You hit the Drudge for 12 points of damage!");
+    }
+}
+
+#[cfg(test)]
+mod world_feature_tests {
+    use super::GameState;
+    use pyreal_plugin_api::{FeatureRule, WorldPolicy};
+
+    #[test]
+    fn a_feature_the_world_turns_off_is_refused_with_the_worlds_note() {
+        let mut state = GameState::default();
+        assert!(state.allows_feature("sense"));
+        assert_eq!(state.feature_refusal("sense"), None);
+        let mut policy = WorldPolicy::published(std::collections::BTreeMap::new());
+        policy.features.insert("sense".into(), FeatureRule::Deny);
+        policy.notes = Some("Finding things past the radar is not allowed here.".into());
+        state.world_policy = std::sync::Arc::new(policy);
+        assert!(!state.allows_feature("sense"));
+        assert!(state.allows_feature("dungeon_map"));
+        assert_eq!(
+            state.feature_refusal("sense").as_deref(),
+            Some("This world turns this off. Finding things past the radar is not allowed here.")
+        );
     }
 }

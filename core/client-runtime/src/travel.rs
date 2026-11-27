@@ -49,6 +49,9 @@ pub type Placements = Box<dyn Fn(LandblockId) -> Vec<StaticPlacement>>;
 /// The planner over the client's own land source.
 pub type Planner = NavWorld<LandNavSource<Arc<DatLandSource>, Setups, Placements>>;
 
+/// The bit a journey's id has when the interface asked for it, rather than a plugin.
+pub const NATIVE_TRIP: u64 = 1 << 63;
+
 /// Which kinds of leg a journey may use besides walking.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct TravelAllow {
@@ -966,6 +969,12 @@ impl Travel {
     /// Ask for something; it is taken up at the next step.
     pub fn request(&mut self, r: TravelRequest) {
         self.requests.push(r);
+    }
+
+    /// The requests not yet taken up, for the tests.
+    #[cfg(test)]
+    pub(crate) fn asked(&self) -> &[TravelRequest] {
+        &self.requests
     }
 
     /// Whether a journey is under way.

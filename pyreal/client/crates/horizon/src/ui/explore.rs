@@ -1,6 +1,6 @@
 //! Explore mode's overlay: where the camera is and how fast it flies, the sky's hour, the weather
-//! and the clouds, and the way back to the worlds; the Map and Settings buttons in the corner, and
-//! the waypoint above them while one is set. The world takes every press off them.
+//! and the clouds, Copy Report, and the way back to the worlds; the Map and Settings buttons in the
+//! corner. The world takes every press off them. It has no waypoint.
 
 use pyreal_client_model::cmd::clouds::NAMED_COVERS;
 use pyreal_client_model::cmd::weather::Weather;
@@ -36,7 +36,11 @@ fn cloud_covers() -> [(Option<f32>, &'static str); 4] {
 /// What the keys do, under the panel's controls.
 const KEYS: &str = "Fly with W, A, S and D, rise with E and sink with Q. Hold a mouse button to \
                     look round. The wheel changes the speed. C copies the place and R copies the \
-                    report line.";
+                    report.";
+
+/// The button that copies what `@report` copies, and what its tooltip says.
+pub const COPY_REPORT: &str = "Copy Report";
+const COPY_REPORT_TIP: &str = "Copies a report of this spot to the clipboard, as @report does.";
 
 /// The name of the files an era draws.
 #[must_use]
@@ -163,7 +167,16 @@ pub fn frame(
         #[allow(clippy::cast_precision_loss)]
         p.text(&dim, x, y + line * i as f32, l);
     }
-    let b = Rect::new(x, r.bottom() - 48.0 * k, inner, 32.0 * k);
+    // Copy Report and the way out, side by side at the foot.
+    let half = (inner - 8.0 * k) / 2.0;
+    let copy = Rect::new(x, r.bottom() - 48.0 * k, half, 32.0 * k);
+    if kit::button(p, ctx, copy, COPY_REPORT, true) {
+        asks.push(Ask::CopyReport);
+    }
+    if ctx.over(&copy) {
+        kit::tooltip(p, ctx, COPY_REPORT, &[COPY_REPORT_TIP.to_owned()]);
+    }
+    let b = Rect::new(copy.right() + 8.0 * k, copy.y, half, copy.h);
     ctx.input.nav.cancel(b);
     if kit::button(p, ctx, b, back, true) || ctx.input.take_key(pyreal_ui_kit::input::vk::ESCAPE) {
         asks.push(Ask::Leave);
@@ -211,44 +224,4 @@ pub fn corner(
         }
     }
     asked
-}
-
-/// The waypoint `w` above the corner's buttons: its name, how far it is and which way from the
-/// camera at `here`, and a button that clears it. Whether that button was pressed.
-pub fn waypoint(
-    p: &mut Painter<'_>,
-    ctx: &mut Ctx<'_>,
-    w: &crate::ui::waypoint::Waypoint,
-    here: Option<(f64, f64)>,
-) -> bool {
-    use crate::ui::waypoint::{compass_word, distance_text};
-    let k = p.scale;
-    let (sw, sh) = p.screen;
-    let label = TextStyle::new(Family::Body, 13.0, ctx.colours.text()).edge(0xFF00_0000);
-    let lines: Vec<String> = std::iter::once(format!("Waypoint: {}", w.label()))
-        .chain(here.map(|here| {
-            let (bearing, metres) = w.way_from(here);
-            format!("{} to the {}", distance_text(metres), compass_word(bearing))
-        }))
-        .collect();
-    let widest = lines
-        .iter()
-        .map(|l| p.measure(&label, l))
-        .fold(216.0 * k, f32::max);
-    let (bw, bh) = (widest + 24.0 * k, 92.0 * k);
-    let r = Rect::new(sw - 14.0 * k - bw, sh - 70.0 * k - bh, bw, bh);
-    kit::grounded_panel(p, r, 0.85, 2);
-    let inner = r.inset(12.0 * k);
-    for (i, line) in lines.iter().enumerate() {
-        #[allow(clippy::cast_precision_loss)]
-        let y = inner.y + 20.0 * k * i as f32;
-        p.text_in(
-            &label,
-            Rect::new(inner.x, y, inner.w, 18.0 * k),
-            Align::Left,
-            line,
-        );
-    }
-    let b = Rect::new(inner.x, inner.bottom() - 26.0 * k, inner.w, 26.0 * k);
-    kit::button(p, ctx, b, "Clear Waypoint", true)
 }

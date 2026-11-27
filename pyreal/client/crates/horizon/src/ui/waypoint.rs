@@ -8,8 +8,8 @@
 //! The way is worked out from the game's coordinates, in a building's rooms too. A dungeon's
 //! coordinates are not where it lies, so in a dungeon neither the radar's arrow nor the ring is
 //! shown. Each
-//! character keeps its own waypoint for each world, in a small file in the settings folder;
-//! explore mode keeps one for each era.
+//! character keeps its own waypoint for each world, in a small file in the settings folder.
+//! Exploration Mode has none: nothing sets, keeps or shows one there.
 
 use std::path::{Path, PathBuf};
 
@@ -55,15 +55,18 @@ pub const EDGE: [u8; 3] = [20, 14, 6];
 /// What the arrow's picture is kept under.
 pub const ARROW_KEY: &str = "waypoint.arrow";
 
+/// What the glow under the radar's chevron is kept under.
+pub const GLOW_KEY: &str = "waypoint.glow";
+
 /// The arrow's picture's side, in its pixels.
 const ARROW_SIDE: u32 = 64;
 
 /// Where the arrows the Waypoints setting shows are drawn.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum WaypointStyle {
-    #[default]
     Radar,
     OnCharacter,
+    #[default]
     Both,
 }
 
@@ -169,6 +172,9 @@ pub fn compass_word(bearing: f32) -> &'static str {
     WORDS[at]
 }
 
+/// What `@way` answers in Exploration Mode.
+pub const NONE_EXPLORING: &str = "Exploration Mode has no waypoints.";
+
 /// The waypoint followed, and the file it is kept in.
 #[derive(Debug, Default)]
 pub struct Waypoints {
@@ -179,15 +185,18 @@ pub struct Waypoints {
     /// Who it was read for, and its file.
     kept_for: Option<String>,
     path: Option<PathBuf>,
+    /// Exploration Mode is up, where no waypoint is set or shown.
+    exploring: bool,
 }
 
 impl Waypoints {
-    /// The waypoint kept for `who` (a character in a world, or an explore era), read from its
-    /// file in `dir` once, when `who` changes. Nothing is read for nobody.
+    /// The waypoint kept for `who`, a character in a world, read from its file in `dir` once,
+    /// when `who` changes. Nothing is read for nobody.
     pub fn load_for(&mut self, dir: Option<&Path>, who: &str) {
         if who.is_empty() || self.kept_for.as_deref() == Some(who) {
             return;
         }
+        self.exploring = false;
         self.path = dir.map(|d| d.join(file_name(who)));
         self.active = self
             .path
@@ -198,8 +207,28 @@ impl Waypoints {
         self.kept_for = Some(who.to_owned());
     }
 
-    /// Follow `waypoint` from now on, and keep it.
+    /// Exploration Mode: no waypoint or corpse is followed, kept or set. The world's stay in
+    /// their files and are read again once the player is back in it.
+    pub fn explore(&mut self) {
+        if !self.exploring {
+            *self = Self {
+                exploring: true,
+                ..Self::default()
+            };
+        }
+    }
+
+    /// Whether Exploration Mode is up, where no waypoint can be set.
+    #[must_use]
+    pub const fn exploring(&self) -> bool {
+        self.exploring
+    }
+
+    /// Follow `waypoint` from now on, and keep it. Nothing is set in Exploration Mode.
     pub fn set(&mut self, waypoint: Waypoint) {
+        if self.exploring {
+            return;
+        }
         self.active = Some(waypoint);
         self.save();
     }
@@ -220,6 +249,7 @@ impl Waypoints {
                 },
                 None => "No waypoint is set.".to_owned(),
             },
+            WaypointCommand::Set { .. } if self.exploring => NONE_EXPLORING.to_owned(),
             WaypointCommand::Set { ns, ew, name } => {
                 let w = Waypoint { ns, ew, name };
                 let answer = format!("Waypoint set to {}.", set_text(&w));
@@ -361,6 +391,32 @@ pub fn arrow_image() -> Image {
     }
 }
 
+/// The glow's picture: the arrow's gold, soft from its middle out to nothing at its edge.
+#[must_use]
+pub fn glow_image() -> Image {
+    let side = ARROW_SIDE as usize;
+    let mut bgra = vec![0; side * side * 4];
+    #[allow(clippy::cast_precision_loss)] // LINT-OK: within the picture's few pixels.
+    let half = side as f32 / 2.0;
+    for (i, px) in bgra.as_chunks_mut::<4>().0.iter_mut().enumerate() {
+        #[allow(clippy::cast_precision_loss)] // LINT-OK: within the picture's few pixels.
+        let (x, y) = (
+            (i % side) as f32 + 0.5 - half,
+            (i / side) as f32 + 0.5 - half,
+        );
+        let r = ((x * x + y * y).sqrt() / half).min(1.0);
+        let a = (1.0 - r) * (1.0 - r);
+        #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+        // LINT-OK: a coverage in 0..1 scaled to a byte.
+        px.copy_from_slice(&[FILL[2], FILL[1], FILL[0], (a * 255.0) as u8]);
+    }
+    Image {
+        width: ARROW_SIDE,
+        height: ARROW_SIDE,
+        bgra,
+    }
+}
+
 /// The arrow's tip in its picture, as a share of its side from the top.
 pub const ARROW_TIP: f32 = 3.0 / 64.0;
 
@@ -389,6 +445,21 @@ pub(crate) fn edge_distance(shape: &[(f32, f32)], x: f32, y: f32) -> f32 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_radar_glow_is_gold_at_its_middle_and_clear_at_its_edges() {
+        let g = glow_image();
+        let side = g.width as usize;
+        let alpha = |x: usize, y: usize| g.bgra[(y * side + x) * 4 + 3];
+        let middle = (side / 2) * side + side / 2;
+        assert_eq!(
+            &g.bgra[middle * 4..middle * 4 + 3],
+            &[FILL[2], FILL[1], FILL[0]]
+        );
+        assert!(alpha(side / 2, side / 2) > 220);
+        assert_eq!(alpha(0, 0), 0);
+        assert_eq!(alpha(side / 2, 0), 0);
+    }
 
     #[test]
     fn a_waypoint_s_way_is_clockwise_from_north_and_its_distance_in_metres() {
@@ -447,7 +518,7 @@ mod tests {
         for s in WaypointStyle::ALL {
             assert_eq!(WaypointStyle::from_word(s.word()), Some(s));
         }
-        assert_eq!(WaypointStyle::default(), WaypointStyle::Radar);
+        assert_eq!(WaypointStyle::default(), WaypointStyle::Both);
         assert!(WaypointStyle::Radar.on_radar() && !WaypointStyle::Radar.on_character());
         assert!(!WaypointStyle::OnCharacter.on_radar());
         assert!(WaypointStyle::Both.on_radar() && WaypointStyle::Both.on_character());

@@ -170,6 +170,7 @@ impl Windows {
     pub fn offers(&self, id: WindowId) -> bool {
         match id {
             WindowId::Admin => self.admin.allowed,
+            WindowId::Travel if !self.travel.enabled => false,
             _ => self.world.features.is_none_or(|f| id.offered(&f)),
         }
     }
@@ -351,7 +352,7 @@ impl Windows {
         }
         // A drop on the list: the selected stack splits first, as the game's window does.
         if let Some(item) = dropped_on(ctx, &strip) {
-            match self.split {
+            match self.part_of_stack() {
                 Some((id, amount, max)) if id == item && amount < max && amount > 0 => {
                     out.requests
                         .push(UiRequest::StackSliderChanged { split: amount, max });

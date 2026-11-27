@@ -23,6 +23,7 @@ pub mod capability;
 pub mod draw;
 pub mod engine;
 pub mod event;
+pub mod features;
 pub mod layout;
 pub mod manifest;
 pub mod permission;
@@ -38,9 +39,10 @@ pub use engine::{
     VmClock,
 };
 pub use event::Event;
+pub use features::{feature_name, ClientFeature, CLIENT_FEATURES};
 pub use manifest::{Context, Manifest, ManifestError, PluginId};
 pub use permission::{AutoDomain, Permission};
-pub use policy::{DomainRule, WorldPolicy};
+pub use policy::{DomainRule, FeatureRule, WorldPolicy};
 pub use ui::{NodeKind, UiError, UiNode};
 pub use value::Value;
 pub use version::ApiVersion;

@@ -576,7 +576,8 @@ impl Windows {
         if d.location_set && place_button(p, ctx, "Show on Map") {
             self.show_on_map(d.ns, d.ew, ctx.time);
         }
-        if d.location_set && place_button(p, ctx, "Set Waypoint") {
+        // Exploration Mode has no waypoints.
+        if d.location_set && !self.waypoints.exploring() && place_button(p, ctx, "Set Waypoint") {
             let name = [&d.title, &d.label]
                 .into_iter()
                 .map(|t| t.trim())

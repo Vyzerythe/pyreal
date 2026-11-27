@@ -194,6 +194,46 @@ impl FrontDoor {
         }
     }
 
+    /// What a bug report takes out of its text, and the world it was made on. A world is public
+    /// when the world list has its address; a list not read yet makes every world private.
+    #[must_use]
+    pub fn report_facts(&self) -> crate::bug_report::Facts {
+        let listed = |host: &str, port: u16| {
+            self.directory.listed().any(|w| {
+                w.endpoint
+                    .as_ref()
+                    .is_some_and(|e| e.address.eq_ignore_ascii_case(host) && e.port == port)
+            })
+        };
+        let private_worlds = self
+            .state
+            .worlds
+            .iter()
+            .filter(|w| !listed(&w.host, w.port))
+            .map(|w| (w.name.clone(), w.host.clone()))
+            .collect();
+        let world = self.session.as_ref().map(|(plan, _)| {
+            let kind = if listed(&plan.host, plan.port) {
+                pyreal_client_runtime::bug_report::details::WorldKind::Public
+            } else if crate::bug_report::is_local_host(&plan.host) {
+                pyreal_client_runtime::bug_report::details::WorldKind::Local
+            } else {
+                pyreal_client_runtime::bug_report::details::WorldKind::Private
+            };
+            (plan.world_name.clone(), plan.host.clone(), kind)
+        });
+        crate::bug_report::Facts {
+            accounts: self
+                .state
+                .accounts
+                .iter()
+                .map(|a| a.username.clone())
+                .collect(),
+            private_worlds,
+            world,
+        }
+    }
+
     /// The folders of the default Modern set and of a pair for the menu's world (the Classic
     /// set, else the Original one), when they are known.
     #[must_use]
@@ -592,13 +632,16 @@ impl FrontDoor {
     /// its own and remembered for the world. A ping that goes unanswered (a server still starting)
     /// is asked again at the next sign-in, and the era remembered stands in for it: without one the
     /// world would be played with the later files. A world that answers neither form of the
-    /// tracker login is played as a later world and asked again next time. `false` while the
-    /// answer is still to come.
+    /// tracker login is played as a later world and asked again next time. A world known to answer
+    /// the ping (Empyrean's, or one that named its era before) is asked at every sign-in as well,
+    /// for the policy it names. `false` while the answer is still to come.
     fn learn_world(&mut self, world: &mut pyreal_launch::World) -> bool {
         let Some(at) = world.endpoint.as_ref().map(|e| (e.address.clone(), e.port)) else {
             return true;
         };
-        let ask_era = world.era.is_none() && world.may_answer_status_ping();
+        let answers = world.emulator == pyreal_launch::Emulator::Empyrean
+            || self.state.remembered_era(&world.slug).is_some();
+        let ask_era = world.may_answer_status_ping() && (world.era.is_none() || answers);
         let ask_wire = world.wire.is_none();
         if !ask_era && !ask_wire {
             return true;
@@ -617,11 +660,15 @@ impl FrontDoor {
         if ask_wire {
             self.learn_wire(world, &at, checked.wire);
         }
-        if !ask_era || world.era.is_some() {
+        if !ask_era {
             return true;
         }
         let Some(r) = checked.status else {
-            self.pings.remove(&at);
+            // Asked again at the next sign-in only for a world whose era is still unknown: one
+            // that only names its policy is not kept waiting for a silent ping every time.
+            if world.era.is_none() {
+                self.pings.remove(&at);
+            }
             let remembered = self.state.remembered_era(&world.slug).map(str::to_owned);
             tracing::warn!(
                 "{}:{} did not answer its status ping; it plays {remembered:?}, the era it named last",
@@ -639,7 +686,7 @@ impl FrontDoor {
             bytes: r.era_features.clone(),
         };
         let era = r.era.trim().to_owned();
-        world.take_status_ping(&era, &systems);
+        world.take_status_ping(&era, &systems, &r.policy);
         tracing::info!("{}:{} plays {:?} (its status ping)", at.0, at.1, world.era);
         if !era.is_empty() && self.state.remember_era(&world.slug, &era) {
             self.save();
@@ -737,7 +784,7 @@ impl FrontDoor {
             account,
             dat_dir: Some(dirs.dat_dir),
             classic_dat_dir: dirs.classic_dat_dir,
-            plugin_policy_file: None,
+            plugin_policy_file: policy_file(&world),
             plugins: Vec::new(),
         })
         .map_err(|e| e.to_string())?;
@@ -951,14 +998,16 @@ fn ping_status(host: &str, port: u16) -> Option<StatusReply> {
     StatusReply::parse(&reply)
 }
 
-/// A launch plan, with its password, as the runtime starts a session from it.
+/// A launch plan, with its password, as the runtime starts a session from it: on a GDLE world the
+/// password inside the account ([`LaunchPlan::login`]).
 #[must_use]
 pub fn session_start(plan: &LaunchPlan, password: &str) -> SessionStart {
+    let (account, password) = plan.login(password);
     SessionStart {
         host: plan.host.clone(),
         port: plan.port,
-        account: plan.account.clone(),
-        password: password.to_owned(),
+        account,
+        password,
         dat_dir: plan.dat_dir.clone(),
         classic_dat_dir: plan.classic_dat_dir.clone(),
         world: plan
@@ -973,6 +1022,23 @@ pub fn session_start(plan: &LaunchPlan, password: &str) -> SessionStart {
             )
             .collect(),
         plugin_policy: plan.plugin_policy.clone(),
+    }
+}
+
+/// The world's policy written out (by its server's status ping or its entry), saved where the
+/// client can read it; a policy at a URL is passed as the URL instead, and a world with none has
+/// no file.
+fn policy_file(world: &pyreal_launch::World) -> Option<PathBuf> {
+    let doc = world
+        .policy()
+        .filter(|_| world.plugin_policy_url().is_none())?;
+    let file = std::env::temp_dir().join(format!("pyreal-world-policy-{}.toml", world.slug));
+    match std::fs::write(&file, doc) {
+        Ok(()) => Some(file),
+        Err(e) => {
+            tracing::warn!("the world's policy could not be saved for the client: {e}");
+            None
+        }
     }
 }
 
@@ -1199,6 +1265,7 @@ mod tests {
                         software: "Empyrean".into(),
                         software_version: "0.3.11".into(),
                         world_name: "Local 2005".into(),
+                        policy: String::new(),
                     }
                     .encode(),
                     _ => continue,
@@ -1238,8 +1305,17 @@ mod tests {
 
     /// A status ping answered with `era` once, on a port of its own, which then goes quiet.
     fn answer_one_ping(era: &'static str) -> (u16, std::thread::JoinHandle<()>) {
+        answer_one_ping_with(0, era, "")
+    }
+
+    /// [`answer_one_ping`] on `port` (`0`: any), naming `policy` as the world's.
+    fn answer_one_ping_with(
+        port: u16,
+        era: &'static str,
+        policy: &'static str,
+    ) -> (u16, std::thread::JoinHandle<()>) {
         use pyreal_transport::status_ping::{self, Request, Token, WorldState};
-        let server = std::net::UdpSocket::bind("127.0.0.1:0").unwrap();
+        let server = std::net::UdpSocket::bind(("127.0.0.1", port)).unwrap();
         let port = server.local_addr().unwrap().port();
         let answering = std::thread::spawn(move || {
             let token = Token {
@@ -1254,7 +1330,7 @@ mod tests {
                 let reply = match status_ping::parse_request(&buf[..n]) {
                     Some(Request::Hello) => status_ping::token_reply(token),
                     Some(Request::Ask(t)) if t == token => StatusReply {
-                        format_version: 1,
+                        format_version: status_ping::REPLY_FORMAT_VERSION,
                         state: WorldState::Open,
                         players: 0,
                         era: era.into(),
@@ -1263,6 +1339,7 @@ mod tests {
                         software: "Empyrean".into(),
                         software_version: "0.3.15".into(),
                         world_name: "Local Launch".into(),
+                        policy: policy.into(),
                     }
                     .encode(),
                     _ => continue,
@@ -1334,6 +1411,51 @@ mod tests {
         assert!(session_start(&plan, "pw")
             .world
             .contains(&("era".to_owned(), "launch".to_owned())));
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// A world that answered its status ping before is asked again at the next sign-in, and the
+    /// policy it names then is the one the client is given.
+    #[test]
+    fn a_world_that_answers_its_status_ping_names_its_policy_at_each_sign_in() {
+        let root = tmp("ping-policy");
+        let [m, c, o] = three_sets(&root);
+        let dir = root.join("Pyreal");
+        let (port, answering) = answer_one_ping_with(0, "launch", "policy_version = 1\n");
+        let slug = {
+            let mut door = FrontDoor::open(&dir, None, Box::new(MemoryVault::default()), None);
+            door.set_dats(&m, &c, &o).unwrap();
+            let slug = door
+                .state
+                .add_custom_world(
+                    "Launch",
+                    "127.0.0.1",
+                    &port.to_string(),
+                    None,
+                    pyreal_launch::Emulator::Unknown,
+                )
+                .unwrap();
+            let world = learned(&mut door, &slug);
+            assert_eq!(world.status_policy.as_deref(), Some("policy_version = 1"));
+            slug
+        };
+        answering.join().unwrap();
+
+        // The next run: the world now turns Sense off.
+        let (_, answering) = answer_one_ping_with(
+            port,
+            "launch",
+            "policy_version = 1\n[features]\nsense = \"deny\"\n",
+        );
+        let mut door = FrontDoor::open(&dir, None, Box::new(MemoryVault::default()), None);
+        let world = learned(&mut door, &slug);
+        answering.join().unwrap();
+        assert!(world
+            .policy()
+            .is_some_and(|p| p.contains("sense = \"deny\"")));
+        let file = policy_file(&world).expect("written out for the client");
+        assert!(std::fs::read_to_string(&file).unwrap().contains("sense"));
+        let _ = std::fs::remove_file(file);
         let _ = std::fs::remove_dir_all(&root);
     }
 
@@ -1692,6 +1814,58 @@ mod tests {
             !format!("{start:?}").contains("pw\""),
             "the password is never shown"
         );
+    }
+
+    /// A GDLE world logs in as auth type 1, `account:password` with no password apart; the debug
+    /// form, the window title and the saved account name the account alone.
+    #[test]
+    fn a_gdle_world_logs_in_with_the_password_inside_the_account() {
+        let dir = tmp("gdle-login");
+        let mut door = FrontDoor::open(&dir, None, Box::new(MemoryVault::default()), None);
+        door.add_join_link("pyreal://join?host=127.0.0.1&port=9050&name=Gdle");
+        let slug = door.view().worlds[0].slug.clone();
+        let mut w = door.state.world(&slug).unwrap().to_world();
+        w.emulator = pyreal_launch::Emulator::Gdle;
+        let plan = pyreal_launch::plan(&pyreal_launch::LaunchRequest {
+            world: &w,
+            account: "Lark",
+            dat_dir: Some(PathBuf::from("/dats")),
+            classic_dat_dir: None,
+            plugin_policy_file: None,
+            plugins: Vec::new(),
+        })
+        .unwrap();
+        let start = session_start(&plan, "Sesame");
+        assert_eq!(
+            (start.account.as_str(), start.password.as_str()),
+            ("Lark:Sesame", ""),
+            "auth type 1 carries the password inside the account"
+        );
+        let shown = format!("{start:?}");
+        assert!(!shown.contains("Sesame"), "{shown}");
+        assert!(shown.contains("account: \"Lark\""), "{shown}");
+        assert!(!plan.redacted().contains("Sesame"), "{}", plan.redacted());
+
+        // As the runtime takes the session up.
+        let cfg = pyreal_client_runtime::config::Config {
+            account: start.account.to_lowercase(),
+            account_as_typed: start.account.clone(),
+            vg_password: start.password.clone(),
+            ..Default::default()
+        };
+        assert_eq!(cfg.account_name(), "lark");
+        assert_eq!(cfg.window_title_for("Pyreal"), "Pyreal | Lark");
+
+        door.session_begun(plan, &slug, "Lark", "Sesame", true);
+        door.follow_session(None, true, true);
+        assert!(door.state.account(&slug, "Lark").is_some());
+        assert!(door
+            .state
+            .accounts_for(&slug)
+            .all(|a| !a.username.contains(':')));
+        let target = pyreal_launch::vault::target(&slug, "Lark");
+        assert_eq!(door.vault.get(&target).unwrap().as_deref(), Some("Sesame"));
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     /// A door whose world `custom-1` and its account `lark` came from the old launcher, whose

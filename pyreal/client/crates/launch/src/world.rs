@@ -267,6 +267,11 @@ pub struct World {
     /// itself, or the `https://` URL it is published at. Absent: the world publishes none, and the
     /// Dereth client applies its defaults.
     pub plugin_policy: Option<String>,
+    /// The policy the world's own server named in its status ping, the document or its URL:
+    /// it outranks [`World::plugin_policy`], which a list may hold an old copy of. `None`: the
+    /// server named none, or was not asked.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub status_policy: Option<String>,
     /// The wire its server speaks, as `--wire` names it: [`WIRE_1999`], or [`WIRE_LATER`] once a
     /// probe found the later one. `None`: not asked yet, played as the later wire.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -279,11 +284,20 @@ pub const WIRE_1999: &str = "1999";
 pub const WIRE_LATER: &str = "later";
 
 impl World {
-    /// Whether the world's plugin policy is published at a URL (rather than written in the entry).
+    /// The world's policy for plugins and the client's own features: what its server's status
+    /// ping named, else what its entry carries.
+    #[must_use]
+    pub fn policy(&self) -> Option<&str> {
+        self.status_policy
+            .as_deref()
+            .or(self.plugin_policy.as_deref())
+    }
+
+    /// Whether the world's policy ([`World::policy`]) is published at a URL (rather than written
+    /// out).
     #[must_use]
     pub fn plugin_policy_url(&self) -> Option<&str> {
-        self.plugin_policy
-            .as_deref()
+        self.policy()
             .map(str::trim)
             .filter(|p| p.starts_with("https://") && !p.contains(char::is_whitespace))
     }
@@ -310,8 +324,16 @@ impl World {
         self.wire.as_deref() == Some(WIRE_1999)
     }
 
-    /// Take the era and systems the world's status ping names, where nothing has named them.
-    pub fn take_status_ping(&mut self, era: &str, systems: &pyreal_primitives::EraFeatureBits) {
+    /// Take the era and systems the world's status ping names, where nothing has named them, and
+    /// the policy it names (`""` for none) in place of any it named before.
+    pub fn take_status_ping(
+        &mut self,
+        era: &str,
+        systems: &pyreal_primitives::EraFeatureBits,
+        policy: &str,
+    ) {
+        let policy = policy.trim();
+        self.status_policy = (!policy.is_empty()).then(|| policy.to_owned());
         if self.era.is_none() && !era.trim().is_empty() {
             self.era = Some(era.trim().to_owned());
             self.era_source = Some(Told::World);
@@ -357,16 +379,42 @@ mod tests {
             pyreal_primitives::EraFeatureBits::of(pyreal_primitives::EraFeatures::INFILTRATION);
         let mut w = World::new("custom-2", "Local 2005");
         assert!(w.may_answer_status_ping());
-        w.take_status_ping("infiltration", &bits);
+        w.take_status_ping("infiltration", &bits, "");
         assert_eq!(w.era.as_deref(), Some("infiltration"));
         assert_eq!(w.era_source, Some(Told::World));
         let systems = w.era_features.clone().expect("the systems");
         assert!(systems.contains("ratings=false"), "{systems}");
         let mut named = World::new("a", "a");
         named.era = Some("eor".into());
-        named.take_status_ping("infiltration", &bits);
+        named.take_status_ping("infiltration", &bits, "");
         assert_eq!(named.era.as_deref(), Some("eor"), "the row's era stands");
         named.emulator = Emulator::Ace;
         assert!(!named.may_answer_status_ping());
+    }
+
+    #[test]
+    fn the_policy_a_status_ping_names_outranks_the_entrys_until_the_server_names_none() {
+        let bits = pyreal_primitives::EraFeatureBits::of(pyreal_primitives::EraFeatures::default());
+        let mut w = World::new("local", "Local");
+        w.plugin_policy = Some("https://list.example/old.toml".into());
+        assert_eq!(w.plugin_policy_url(), Some("https://list.example/old.toml"));
+        w.take_status_ping(
+            "eor",
+            &bits,
+            "policy_version = 1\n[features]\nsense = \"deny\"\n",
+        );
+        assert!(w.policy().is_some_and(|p| p.contains("sense")));
+        assert_eq!(
+            w.plugin_policy_url(),
+            None,
+            "the server's document is written out"
+        );
+        w.take_status_ping("eor", &bits, " ");
+        assert_eq!(w.status_policy, None);
+        assert_eq!(
+            w.policy(),
+            Some("https://list.example/old.toml"),
+            "the entry's again"
+        );
     }
 }

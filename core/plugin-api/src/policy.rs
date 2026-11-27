@@ -3,8 +3,9 @@
 //! A world may publish a policy saying, per automation domain, whether a plugin may act in it with
 //! no player gesture behind the action (`allow`), only with one (`interactive-only`), or not at
 //! all (`deny`); the same for a plugin's logging in and out (`session`); how many clients on one
-//! machine a plugin may coordinate; and a note for the player. A world that publishes none gets
-//! [`WorldPolicy::unpublished`]: every domain and session control allowed, with no limits.
+//! machine a plugin may coordinate; which of the client's own features it turns off
+//! ([`crate::features`]); and a note for the player. A world that publishes none gets
+//! [`WorldPolicy::unpublished`]: every domain, session control and feature allowed, with no limits.
 
 use std::collections::BTreeMap;
 
@@ -39,6 +40,30 @@ impl DomainRule {
     }
 }
 
+/// What a world allows of one of the client's own features ([`crate::features`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum FeatureRule {
+    Allow,
+    Deny,
+}
+
+impl FeatureRule {
+    #[must_use]
+    pub const fn name(self) -> &'static str {
+        match self {
+            Self::Allow => "allow",
+            Self::Deny => "deny",
+        }
+    }
+
+    #[must_use]
+    pub fn parse(s: &str) -> Option<Self> {
+        [Self::Allow, Self::Deny]
+            .into_iter()
+            .find(|r| r.name() == s)
+    }
+}
+
 /// A world's policy.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct WorldPolicy {
@@ -58,6 +83,10 @@ pub struct WorldPolicy {
     pub pk_automation: bool,
     /// Whether plugins see only what the radar shows.
     pub read_parity: bool,
+    /// The rule for each of the client's own features the policy names, by key.
+    pub features: BTreeMap<String, FeatureRule>,
+    /// The rule for a feature it does not name.
+    pub features_default: FeatureRule,
     /// The world's note to the player, and where its rules are.
     pub notes: Option<String>,
     pub notes_url: Option<String>,
@@ -77,13 +106,16 @@ impl WorldPolicy {
             peers_local: None,
             pk_automation: true,
             read_parity: false,
+            features: BTreeMap::new(),
+            features_default: FeatureRule::Allow,
             notes: None,
             notes_url: None,
         }
     }
 
     /// A published policy with these rules and every other field at its published default: a
-    /// domain it does not name is denied, and so is session control.
+    /// domain it does not name is denied, and so is session control. A feature it does not name
+    /// stays allowed, since a world that wrote only plugin rules said nothing about the client's.
     #[must_use]
     pub fn published(automation: BTreeMap<AutoDomain, DomainRule>) -> Self {
         Self {
@@ -103,6 +135,32 @@ impl WorldPolicy {
             .get(&domain)
             .copied()
             .unwrap_or(self.default)
+    }
+
+    /// Whether the client may offer its own feature `key` ([`crate::features`]).
+    #[must_use]
+    pub fn allows_feature(&self, key: &str) -> bool {
+        self.features
+            .get(key)
+            .copied()
+            .unwrap_or(self.features_default)
+            == FeatureRule::Allow
+    }
+
+    /// The client's own features the world turns off, by the player's names, in the client's
+    /// order; then any keys this client does not have.
+    #[must_use]
+    pub fn denied_features(&self) -> Vec<String> {
+        let known = crate::features::CLIENT_FEATURES
+            .iter()
+            .filter(|f| !self.allows_feature(f.key))
+            .map(|f| f.name.to_owned());
+        let unknown = self
+            .features
+            .iter()
+            .filter(|(k, r)| **r == FeatureRule::Deny && crate::features::feature_name(k).is_none())
+            .map(|(k, _)| k.clone());
+        known.chain(unknown).collect()
     }
 
     /// Whether a plugin may log in, choose a character or log out: `interactive` says whether a
@@ -140,6 +198,10 @@ impl WorldPolicy {
         if let Some(n) = self.peers_local {
             out.push(format!("Other clients a plugin may coordinate: {n}."));
         }
+        let denied = self.denied_features();
+        if !denied.is_empty() {
+            out.push(format!("Turned off by the world: {}.", denied.join(", ")));
+        }
         if let Some(t) = &self.notes {
             out.push(t.clone());
         }
@@ -168,7 +230,7 @@ impl Default for WorldPolicy {
 
 #[cfg(test)]
 mod tests {
-    use super::{DomainRule, WorldPolicy};
+    use super::{DomainRule, FeatureRule, WorldPolicy};
     use crate::permission::AutoDomain;
 
     #[test]
@@ -216,5 +278,33 @@ mod tests {
             assert_eq!(DomainRule::parse(r.name()), Some(r));
         }
         assert_eq!(DomainRule::parse("maybe"), None);
+    }
+
+    #[test]
+    fn features_stay_on_unless_a_world_turns_them_off_and_the_player_hears_which() {
+        let unpublished = WorldPolicy::unpublished();
+        assert!(unpublished.allows_feature("sense"));
+        assert!(unpublished.allows_feature("a_feature_from_later"));
+        let mut p = WorldPolicy::published(std::collections::BTreeMap::new());
+        assert!(
+            p.allows_feature("sense"),
+            "a plugin-only policy leaves features on"
+        );
+        p.features.insert("sense".into(), FeatureRule::Deny);
+        p.features.insert("hover_boots".into(), FeatureRule::Deny);
+        assert!(!p.allows_feature("sense"));
+        assert!(p.allows_feature("dungeon_map"));
+        assert_eq!(p.denied_features(), ["Sense", "hover_boots"]);
+        assert!(p
+            .describe()
+            .contains(&"Turned off by the world: Sense, hover_boots.".to_owned()));
+        p.features_default = FeatureRule::Deny;
+        p.features.insert("dungeon_map".into(), FeatureRule::Allow);
+        assert!(p.allows_feature("dungeon_map"));
+        assert!(!p.allows_feature("tracker"));
+        for r in [FeatureRule::Allow, FeatureRule::Deny] {
+            assert_eq!(FeatureRule::parse(r.name()), Some(r));
+        }
+        assert_eq!(FeatureRule::parse("interactive-only"), None);
     }
 }

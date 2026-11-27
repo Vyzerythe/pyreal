@@ -440,6 +440,7 @@ fn a_scripted_entry_with_no_interface_waits_for_the_data_files_to_be_updated() {
 
 mod bulk_patch;
 mod explore;
+mod kept_appraisals;
 mod patch_rebuild;
 mod world_refusal;
 
@@ -1372,4 +1373,69 @@ fn the_interrogation_answer_is_the_recorded_clients_byte_for_byte() {
     let answer = super::session::ddd_interrogation_response(&store, product_id, false, None);
     let bytes = pyreal_protocol::write_body(&answer).expect("encode");
     assert_eq!(bytes, payload(1)[4..]);
+}
+
+#[test]
+#[cfg_attr(not(feature = "retail-dats"), ignore = "reads retail data")]
+fn the_interface_s_trips_go_to_the_travel_under_ids_of_their_own() {
+    use crate::travel::{TravelRequest, TravelTarget, NATIVE_TRIP};
+    use pyreal_client_contract::UiRequest;
+    let store = std::sync::Arc::new(pyreal_dat::testing::open_store().unwrap());
+    let cfg = Config {
+        headless: true,
+        connect: false,
+        sound: false,
+        ..Config::default()
+    };
+    let mut app = App::<NullShell>::bring_up_with_store(
+        cfg,
+        Some(store),
+        |_| Ok(Platform::headless(64, 64)),
+        |_, _, _, _| Ok(Box::new(crate::present::NullPresentation::new(64, 64))),
+    )
+    .unwrap();
+    let target = pyreal_primitives::Position::new(
+        pyreal_primitives::CellId(0xA9B4_0001),
+        pyreal_primitives::Frame::default(),
+    );
+    let now = pyreal_primitives::LocalTime(0.0);
+    let left = app.run_request(
+        UiRequest::TravelPlan {
+            target,
+            portals: true,
+            recalls: false,
+            spells: true,
+        },
+        now,
+        &mut |_| {},
+    );
+    assert!(left.is_empty(), "the travel takes the request: {left:?}");
+    let _ = app.run_request(
+        UiRequest::TravelGo {
+            target,
+            portals: false,
+            recalls: true,
+            spells: false,
+        },
+        now,
+        &mut |_| {},
+    );
+    match app.travel.asked() {
+        [TravelRequest::Plan {
+            id: a,
+            target: TravelTarget::Place(t),
+            allow,
+        }, TravelRequest::Go {
+            id: b, allow: go, ..
+        }] => {
+            assert!(a & NATIVE_TRIP != 0 && b & NATIVE_TRIP != 0 && a != b);
+            assert_eq!(*t, target);
+            assert!(allow.portals && !allow.items && !allow.spells);
+            assert!(!go.portals && go.items && go.commands && !go.spells);
+        }
+        other => panic!("{other:?}"),
+    }
+    // With no trip under way, Stop asks nothing.
+    let _ = app.run_request(UiRequest::TravelStop, now, &mut |_| {});
+    assert_eq!(app.travel.asked().len(), 2);
 }

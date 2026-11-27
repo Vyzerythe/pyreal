@@ -258,6 +258,10 @@ fn hub_world(row: &Value, taken: &mut HashSet<String>) -> Option<World> {
         ..Links::default()
     };
     w.status_url = hub_status_url(row);
+    // The world's policy for plugins and the client's own features, as the document or its URL.
+    w.plugin_policy = text("/plugins/policy")
+        .or_else(|| text("/plugin_policy"))
+        .map(str::to_owned);
     crate::known::apply(&mut w);
     Some(w)
 }
@@ -832,6 +836,30 @@ mod tests {
                 .collect::<Vec<_>>()
         };
         assert_eq!(same(&from_hub), same(&from_list));
+    }
+
+    #[test]
+    fn a_hub_rows_policy_is_the_worlds_written_in_the_row_or_at_its_url() {
+        let mut inline = hub_row("inline", "Inline Rules");
+        inline["plugins"] =
+            serde_json::json!({"policy": "policy_version = 1\n[features]\nsense = \"deny\"\n"});
+        let mut linked = hub_row("linked", "Linked Rules");
+        linked["plugin_policy"] = "https://linked.example/policy.toml".into();
+        let none = hub_row("none", "No Rules");
+        let page = String::from_utf8(hub_page_of(&[inline, linked, none], None)).unwrap();
+        let w = parse_hub_pages(&[page]).unwrap();
+        assert!(w[0]
+            .plugin_policy
+            .as_deref()
+            .is_some_and(|p| p.contains("sense")));
+        assert_eq!(
+            w[1].plugin_policy_url(),
+            Some("https://linked.example/policy.toml")
+        );
+        assert_eq!(
+            w[2].plugin_policy, None,
+            "a row with no policy publishes none"
+        );
     }
 
     #[test]

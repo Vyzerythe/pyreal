@@ -166,7 +166,8 @@ pub struct AdminWindow {
     online_coming: Option<Vec<String>>,
     /// `@loc` was asked for, to fill the location box.
     location_wanted: bool,
-    /// The map's Teleport button was pressed: the next press on the map goes there.
+    /// The map's Teleport button was pressed: the next press on the map, or on the world, goes
+    /// there.
     pub map_armed: bool,
     /// Where the map's Teleport button was drawn this frame, for an administrator.
     pub map_button: Option<Rect>,
@@ -344,6 +345,28 @@ fn tele_place(ns: f64, ew: f64) -> String {
         if ns >= 0.0 { 'n' } else { 's' },
         ew.abs(),
         if ew >= 0.0 { 'e' } else { 'w' }
+    )
+}
+
+/// A place in the world as `@tele` reads it, to about a quarter of a metre: `37.312s,67.041w`.
+fn exact_place(ns: f64, ew: f64) -> String {
+    format!(
+        "{:.3}{},{:.3}{}",
+        ns.abs(),
+        if ns >= 0.0 { 'n' } else { 's' },
+        ew.abs(),
+        if ew >= 0.0 { 'e' } else { 'w' }
+    )
+}
+
+/// A place in the world as a person reads it: `37.3S, 67.0W`.
+fn shown_place(ns: f64, ew: f64) -> String {
+    format!(
+        "{:.1}{}, {:.1}{}",
+        ns.abs(),
+        if ns >= 0.0 { 'N' } else { 'S' },
+        ew.abs(),
+        if ew >= 0.0 { 'E' } else { 'W' }
     )
 }
 
@@ -612,7 +635,7 @@ impl Form<'_, '_, '_> {
 impl Windows {
     /// Every frame, open or not: the flag decides whether there is a window at all, and the
     /// replies are heard while it is closed too.
-    pub(super) fn follow_admin(&mut self, ctx: &Ctx<'_>, state: &GameState) {
+    pub(super) fn follow_admin(&mut self, ctx: &mut Ctx<'_>, state: &GameState) {
         if !state.is_admin {
             if self.admin.allowed || self.is_open(WindowId::Admin) {
                 self.close(WindowId::Admin);
@@ -625,7 +648,8 @@ impl Windows {
         }
         self.admin.allowed = true;
         self.admin.wire_1999 = state.wire_1999;
-        if !self.is_open(WindowId::Map) {
+        // Escape lets an armed teleport go before it closes a window.
+        if self.admin.map_armed && (!state.in_world || ctx.input.take_key(vk::ESCAPE)) {
             self.admin.map_armed = false;
         }
         if !self.is_open(WindowId::Admin) && field::RANGE.contains(&self.typing_field) {
@@ -678,6 +702,41 @@ impl Windows {
         if ctx.over(&area) && ctx.input.clicked(&area) {
             self.admin.map_armed = false;
             let line = format!("@tele {place}");
+            self.admin.send(&[line], None, ctx.time, out);
+        }
+    }
+
+    /// The armed teleport over the world, for an administrator: the place under the pointer named
+    /// beside it, a click going there and a right-click letting it go.
+    pub(super) fn world_teleport(&mut self, ctx: &Ctx<'_>, state: &GameState, out: &mut Outcome) {
+        let Some(aim) = state
+            .world_aim
+            .filter(|_| self.admin.map_armed && state.is_admin)
+        else {
+            return;
+        };
+        if aim.cancelled {
+            self.admin.map_armed = false;
+            return;
+        }
+        const STOP: &str = "Right-click or press Escape to stop.";
+        let Some((ns, ew)) = aim.place else {
+            self.tip = Some((
+                "Teleport".to_owned(),
+                vec![
+                    "Point at the ground to choose where to go.".to_owned(),
+                    STOP.to_owned(),
+                ],
+            ));
+            return;
+        };
+        self.tip = Some((
+            "Teleport Here".to_owned(),
+            vec![shown_place(ns, ew), STOP.to_owned()],
+        ));
+        if aim.clicked {
+            self.admin.map_armed = false;
+            let line = format!("@tele {}", exact_place(ns, ew));
             self.admin.send(&[line], None, ctx.time, out);
         }
     }

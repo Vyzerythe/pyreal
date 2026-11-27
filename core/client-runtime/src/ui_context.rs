@@ -135,6 +135,12 @@ impl<'a, S: Shell> UiContext<'a, S> {
         }
     }
 
+    /// The kept assessments' file, read when a character comes into the world and written once a
+    /// change has rested and when it leaves.
+    pub fn service_kept_appraisals(&mut self) {
+        self.app.service_kept_appraisals(false);
+    }
+
     pub fn take_journal_io(&mut self) -> Vec<pyreal_client_contract::journal::JournalIo> {
         self.app.objects.world.journal.take_io()
     }
@@ -736,6 +742,12 @@ impl<'a, S: Shell> UiContext<'a, S> {
     #[must_use]
     pub fn viewer_position(&self) -> Option<pyreal_primitives::Position> {
         self.app.viewer_position()
+    }
+
+    /// What the travel told at its last step, and the journey under way.
+    #[must_use]
+    pub fn travel_status(&self) -> &crate::travel::TravelStatus {
+        &self.app.travel_status
     }
 
     /// Whether the player stands in a dungeon, a room that sees no outside.

@@ -350,6 +350,22 @@ mod imp {
             self.device.set_waypoint_ring(ring);
         }
 
+        fn set_tele_aim(&mut self, at: Option<(f32, f32)>) {
+            self.device.set_tele_aim(at);
+        }
+
+        fn tele_aimed(&self) -> Option<pyreal_client_contract::overlay::TeleAim> {
+            self.device.tele_aimed()
+        }
+
+        fn ask_above(&mut self, ask: Option<pyreal_client_contract::overlay::AboveAsk>) {
+            self.device.ask_above(ask);
+        }
+
+        fn above(&self) -> Option<std::sync::Arc<pyreal_client_contract::overlay::AbovePicture>> {
+            self.device.above()
+        }
+
         fn preview_ensure(
             &mut self,
             id: PreviewId,

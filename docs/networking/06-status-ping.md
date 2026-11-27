@@ -75,7 +75,7 @@ The token is the server's own business; the asker only echoes it. Empyrean's is 
 
 | Field | Type |
 |---|---|
-| The header, kind `82`; byte 21 is the reply format version (`1`). | 22 bytes |
+| The header, kind `82`; byte 21 is the reply format version (`2`). | 22 bytes |
 | The world's state: `1` open, `2` starting (not open yet), `3` shutting down. Another value is a later version's. | `u8` |
 | Players online. | `u16` |
 | The era the world plays, as configuration names it (`eor`, `infiltration`). | string |
@@ -84,10 +84,17 @@ The token is the server's own business; the asker only echoes it. Empyrean's is 
 | The server software (`Empyrean`). | string |
 | Its version. | string |
 | The world's name. | string |
+| Version 2: the world's policy for plugins and the client's own features ([policy.md](../plugins/policy.md)), the document or the `https://` URL it is published at; empty when the world publishes none. | `u16` length + bytes |
 
 Integers are little endian. A **string** is a length byte and that many bytes of UTF-8, at most
-64; a longer one is cut at a character boundary. The whole reply is therefore always under 1,200
-bytes.
+64; a longer one is cut at a character boundary. The policy is a `u16` length and that many bytes
+of UTF-8, at most 640; a longer document is not sent at all, since a policy cut short is no
+policy, and a world with a longer one publishes it at an `https://` URL and sends the URL. The
+whole reply is therefore always under 1,200 bytes.
+
+A launcher asks the ping of a world that has answered it before at every sign-in, so the policy
+the world names reaches the next session. The policy a world's own server names outranks one a
+world list holds for it.
 
 A later reply format version only appends fields: a reader takes the fields it knows and ignores
 any bytes after them.

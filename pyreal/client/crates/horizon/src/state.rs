@@ -290,6 +290,9 @@ pub fn snapshot<S: Shell>(
         .map(|at| crate::ui::panels::map::spot(&at));
     g.in_dungeon = cx.viewer_in_dungeon();
     g.cell = cx.viewer_position().map(|at| at.cell.0);
+    g.local = cx
+        .viewer_position()
+        .map(|at| (at.frame.origin.x, at.frame.origin.y, at.frame.origin.z));
     // The map shows the explored era's places and the camera where the player would be.
     if let Some(e) = &g.explore {
         g.era_id = e.era;
@@ -322,6 +325,7 @@ pub fn snapshot<S: Shell>(
         g.xp_capped = xp.shows_infinity();
     }
     g.unassigned_xp = u64::try_from(v.available_experience()).unwrap_or(0);
+    g.luminance = v.luminance();
     g.pyreals = v
         .int_stat(me, int::COIN_VALUE)
         .and_then(|c| u64::try_from(c).ok())
@@ -372,6 +376,11 @@ pub fn snapshot<S: Shell>(
                 name: v.name(r.id).unwrap_or_default().to_owned(),
             })
             .collect();
+        g.blip_bits = objects
+            .iter()
+            .filter(|r| !r.is_self)
+            .map(|r| (r.id, r.bitfield))
+            .collect();
         g.targets = targets_of(
             objects,
             |r| blip_kind(&v, r),
@@ -413,6 +422,12 @@ pub fn snapshot<S: Shell>(
     // The banks the world has: the others keep their spells for a world that has them.
     g.spell_tabs = (0..v.era_ui().spell_favorite_tabs)
         .map(|t| v.spell_tab(t).to_vec())
+        .collect();
+    g.spell_unready = g
+        .spell_tabs
+        .iter()
+        .flatten()
+        .filter_map(|id| v.spell_unready(*id).map(|why| (*id, why)))
         .collect();
     // The packs and what is worn.
     let item = |id: pyreal_primitives::ObjectId, worn: u32, container: bool| Item {
@@ -559,6 +574,9 @@ pub fn snapshot<S: Shell>(
     g.journal = v.journal();
     g.clock = v.now();
     g.wall = pyreal_client_runtime::platform::clock::system_unix_time().map_or(0, |d| d.as_secs());
+    g.utc_offset = pyreal_client_runtime::platform::clock::local_utc_offset_secs(
+        i64::try_from(g.wall).unwrap_or(0),
+    );
     g.friend_list = v.friends();
     g.options = pyreal_client_contract::view::PlayerOption::ALL
         .iter()
@@ -919,6 +937,13 @@ pub fn examined(
             .is_some_and(|f| f.is_player)
             .then(|| name.clone())
             .filter(|_| view.player() != Some(id)),
+        // A known spell in red, so a scroll not worth buying stands out.
+        note: ex::scroll_spell_line(&p).map(|t| {
+            (
+                t.to_owned(),
+                if p.spell_known == Some(true) { 2 } else { 0 },
+            )
+        }),
     };
     match pane {
         ExaminePane::Item => {
@@ -1080,6 +1105,36 @@ pub fn target_of(
     }
 }
 
+/// What the game's assess told of each creature with a name over it and of the selection: its
+/// level, and its maximum health when the assess succeeded (the game shows only the share left
+/// after one that failed).
+pub fn assessed(
+    view: &dyn pyreal_client_contract::view::GameView,
+    state: &GameState,
+) -> std::collections::HashMap<pyreal_primitives::ObjectId, crate::ui::plates::Assessed> {
+    state
+        .nameplates
+        .iter()
+        .map(|n| n.id)
+        .chain(state.target.as_ref().map(|t| t.id))
+        .filter_map(|id| {
+            let a = view.appraisal(id)?;
+            a.creature.then(|| {
+                (
+                    id,
+                    crate::ui::plates::Assessed {
+                        max_health: a.vitals[0].filter(|m| a.success && *m > 0),
+                        level: a
+                            .level
+                            .and_then(|l| u32::try_from(l).ok())
+                            .filter(|l| *l > 0),
+                    },
+                )
+            })
+        })
+        .collect()
+}
+
 /// One object as an item tile shows it.
 pub fn item_of(
     view: &dyn pyreal_client_contract::view::GameView,
@@ -1095,6 +1150,7 @@ pub fn item_of(
         stack: deco.as_ref().map(|d| d.stack_size),
         worn: 0,
         equip_locations: view.equip_locations(id),
+        ammo_type: view.ammo_type(id),
         attuned: view.item_attuned(id),
         wcid: view.item_wcid(id),
         container: deco.as_ref().is_some_and(|d| d.is_container),

@@ -61,6 +61,102 @@ fn clear_waypoint_under_the_radar_clears_the_waypoint_and_the_ring_goes_with_it(
     assert_eq!(h.ui.waypoint_ring, None);
 }
 
+/// With walking to a place held back, the radar has no Walk to Waypoint under Clear Waypoint:
+/// a click there asks for no walk, and the waypoint and Clear Waypoint stay.
+#[test]
+fn the_radar_has_no_walk_to_waypoint_while_walking_is_held_back() {
+    use pyreal_client_contract::UiRequest;
+    let state = standing();
+    let mut h = Harness::with_built_in_art();
+    assert_eq!(
+        h.ui.hud.walk_to.enabled,
+        pyreal_horizon::ui::travel::WALK_TO_ENABLED
+    );
+    h.ui.hud.walk_to.enabled = false;
+    h.frame(&state);
+    h.ui.windows.waypoints.set(Waypoint {
+        ns: 40.9,
+        ew: 34.9,
+        name: None,
+    });
+    h.frame(&state);
+    let k = h.ui.layout_scale(h.screen);
+    let clear = clear_button(&h);
+    let at = (clear.0, clear.1 + 30.0 * k);
+    h.move_to(at.0, at.1);
+    h.frame(&state);
+    h.press();
+    let mut out = h.frame(&state);
+    h.release();
+    out.requests.extend(h.frame(&state).requests);
+    assert!(!out
+        .requests
+        .iter()
+        .any(|q| matches!(q, UiRequest::TravelGo { .. })));
+    assert!(
+        h.ui.windows.waypoints.active.is_some(),
+        "the waypoint stays"
+    );
+    click(&mut h, &state, clear);
+    assert_eq!(h.ui.windows.waypoints.active, None, "Clear Waypoint stays");
+}
+
+/// Walk to Waypoint stands under Clear Waypoint where the world lets a click walk the character,
+/// and asks the travel to walk to the waypoint with no portal or recall; a world that denies
+/// walking to a place shows Clear Waypoint alone.
+#[test]
+fn walk_to_waypoint_under_clear_waypoint_walks_to_the_waypoint() {
+    use pyreal_client_contract::UiRequest;
+    use pyreal_plugin_api::{FeatureRule, WorldPolicy};
+    for allowed in [true, false] {
+        let mut state = standing();
+        if !allowed {
+            let mut policy = WorldPolicy::published(std::collections::BTreeMap::new());
+            policy.features.insert("walk_to".into(), FeatureRule::Deny);
+            state.world_policy = std::sync::Arc::new(policy);
+        }
+        let mut h = Harness::with_built_in_art();
+        h.ui.hud.walk_to.enabled = true;
+        h.frame(&state);
+        h.ui.windows.waypoints.set(Waypoint {
+            ns: 40.9,
+            ew: 34.9,
+            name: None,
+        });
+        h.frame(&state);
+        let k = h.ui.layout_scale(h.screen);
+        let clear = clear_button(&h);
+        let at = (clear.0, clear.1 + 30.0 * k);
+        h.move_to(at.0, at.1);
+        h.frame(&state);
+        h.press();
+        let mut out = h.frame(&state);
+        h.release();
+        out.requests.extend(h.frame(&state).requests);
+        let asked = out.requests.iter().find_map(|q| match q {
+            UiRequest::TravelGo {
+                target,
+                portals,
+                recalls,
+                ..
+            } => Some((*target, *portals, *recalls)),
+            _ => None,
+        });
+        if allowed {
+            let (target, portals, recalls) = asked.expect("a walk");
+            assert!(!portals && !recalls);
+            let (ns, ew) = pyreal_horizon::ui::panels::map::spot(&target);
+            assert!((ns - 40.9).abs() < 1e-6 && (ew - 34.9).abs() < 1e-6);
+            assert!(
+                h.ui.windows.waypoints.active.is_some(),
+                "the waypoint is kept"
+            );
+        } else {
+            assert_eq!(asked, None);
+        }
+    }
+}
+
 /// The radar shows how far the waypoint is beside its arrow on the rim, counting down as the
 /// player walks, and shows nothing once they arrive, in a dungeon or with no waypoint.
 #[test]
@@ -83,8 +179,8 @@ fn a_long_distance_beside_the_east_arrow_keeps_clear_of_it() {
     let k = h.ui.layout_scale(h.screen);
     let d = 196.0 * k;
     let cx = h.screen.0 - d - 26.0 * k + d / 2.0;
-    // The rim arrow reaches in to 12 units inside the radius it turns on.
-    let arrow_inner = cx + (d / 2.0 - 16.0 * k) - 12.0 * k;
+    // The rim arrow, the selection's chevron, reaches in to 15 units inside the radius it turns on.
+    let arrow_inner = cx + (d / 2.0 - 16.0 * k) - 15.0 * k;
     assert!(
         at.x + at.w <= arrow_inner,
         "{at:?} runs into the arrow at x {arrow_inner}"

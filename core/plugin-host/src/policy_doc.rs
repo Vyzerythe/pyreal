@@ -11,6 +11,10 @@
 //! session = "allow"     # logging in and out, choosing a character
 //! default = "deny"      # a domain not named (deny when absent)
 //!
+//! [features]            # the client's own features: "allow" | "deny"
+//! sense = "deny"
+//! default = "allow"     # a feature not named (allow when absent)
+//!
 //! [limits]
 //! peers_local = 3       # other clients on the machine a plugin may coordinate (0 = none)
 //! pk_automation = false # automation off while the character is a player killer
@@ -28,7 +32,7 @@
 
 use std::collections::BTreeMap;
 
-use pyreal_plugin_api::{AutoDomain, DomainRule, WorldPolicy};
+use pyreal_plugin_api::{AutoDomain, DomainRule, FeatureRule, WorldPolicy};
 
 /// The document versions this client reads.
 pub const VERSION: i64 = 1;
@@ -71,6 +75,20 @@ pub fn parse(text: &str) -> Result<WorldPolicy, String> {
         }
     }
     policy.automation = automation;
+    if let Some(f) = doc.get("features") {
+        let f = f.as_table().ok_or("features must be a table")?;
+        for (k, v) in f {
+            let rule = v
+                .as_str()
+                .and_then(FeatureRule::parse)
+                .ok_or_else(|| format!("features.{k} must be \"allow\" or \"deny\""))?;
+            if k == "default" {
+                policy.features_default = rule;
+            } else {
+                policy.features.insert(k.clone(), rule);
+            }
+        }
+    }
     policy.world = doc
         .get("world")
         .and_then(toml::Value::as_str)
@@ -141,5 +159,28 @@ mod tests {
         assert!(parse("world = \"x\"").is_err());
         assert!(parse("policy_version = 1\n[automation]\nloot = \"sometimes\"").is_err());
         assert!(parse("policy_version = 1\n[limits]\npeers_local = -1").is_err());
+        assert!(parse("policy_version = 1\n[features]\nsense = \"interactive-only\"").is_err());
+        assert!(parse("policy_version = 1\nfeatures = 3").is_err());
+    }
+
+    #[test]
+    fn a_features_table_turns_client_features_off_and_keeps_keys_it_does_not_know() {
+        let p = parse(
+            "policy_version = 1\n[features]\nsense = \"deny\"\ndungeon_map = \"allow\"\n\
+             hover_boots = \"deny\"\n",
+        )
+        .expect("valid");
+        assert!(!p.allows_feature("sense"));
+        assert!(p.allows_feature("dungeon_map"));
+        assert!(p.allows_feature("tracker"), "a feature not named stays on");
+        assert!(!p.allows_feature("hover_boots"));
+        let strict =
+            parse("policy_version = 1\n[features]\ndefault = \"deny\"\ntracker = \"allow\"")
+                .expect("valid");
+        assert!(!strict.allows_feature("sense"));
+        assert!(strict.allows_feature("tracker"));
+        let plugins_only =
+            parse("policy_version = 1\n[automation]\nloot = \"allow\"").expect("valid");
+        assert!(plugins_only.allows_feature("sense"));
     }
 }

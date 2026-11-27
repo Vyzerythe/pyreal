@@ -427,6 +427,27 @@ pub trait Presentation: std::fmt::Debug {
     fn set_waypoint_ring(&mut self, ring: Option<pyreal_client_contract::overlay::WaypointRing>) {
         let _ = ring;
     }
+    /// Aim an administrator's teleport at window pixel `at` and mark the surface drawn there, for
+    /// the frames until the next call; `None` takes the mark away. A presentation with no world
+    /// aims at nothing.
+    fn set_tele_aim(&mut self, at: Option<(f32, f32)>) {
+        let _ = at;
+    }
+    /// Where the teleport aims now, a frame or two behind the pointer; `None` over the sky or
+    /// while nothing is aimed.
+    fn tele_aimed(&self) -> Option<pyreal_client_contract::overlay::TeleAim> {
+        None
+    }
+    /// Draw the world from straight above as `ask` says, a frame or so later, and again whenever
+    /// the ask changes; `None` lets the drawing and its pictures go. A presentation with no world
+    /// draws nothing.
+    fn ask_above(&mut self, ask: Option<pyreal_client_contract::overlay::AboveAsk>) {
+        let _ = ask;
+    }
+    /// The newest picture drawn for [`Self::ask_above`], while one is asked for.
+    fn above(&self) -> Option<std::sync::Arc<pyreal_client_contract::overlay::AbovePicture>> {
+        None
+    }
 
     // ---------------------------------------------------------------------------------------
     // the preview spaces -- small 3D scenes a UI draws into its overlay

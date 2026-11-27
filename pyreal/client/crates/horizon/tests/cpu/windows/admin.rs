@@ -3,7 +3,10 @@
 use pyreal_client_contract::actions::pyreal::TOGGLE_ADMIN_WINDOW;
 use pyreal_client_contract::UiRequest;
 use pyreal_client_model::cmd::admin::admin_command;
-use pyreal_horizon::ui::game::{ChatLine, GameState, KeyBindingsView, KeyRow, Relation, Target};
+use pyreal_horizon::ui::game::{
+    ChatLine, GameState, KeyBindingsView, KeyRow, Relation, Target, WorldAim,
+};
+use pyreal_horizon::ui::input::vk;
 use pyreal_horizon::ui::panels::admin::{field, offer_admin_key, Found, SECTIONS};
 use pyreal_horizon::ui::panels::WindowId;
 use pyreal_primitives::ObjectId;
@@ -556,16 +559,93 @@ fn an_administrator_s_map_teleports_once_after_its_button_and_not_before() {
     assert!(said(&click_at(&mut h, &state, middle)).is_empty());
 }
 
-#[test]
-fn closing_the_map_lets_go_of_its_teleport() {
-    let state = player(true);
-    let (mut h, _) = map_open(&state);
+/// The map open with its Teleport button pressed.
+fn armed(state: &GameState) -> (Harness, (f32, f32)) {
+    let (mut h, middle) = map_open(state);
     let b = h.ui.windows.admin.map_button.expect("the button");
-    click_at(&mut h, &state, (b.x + b.w / 2.0, b.y + b.h / 2.0));
+    click_at(&mut h, state, (b.x + b.w / 2.0, b.y + b.h / 2.0));
     assert!(h.ui.windows.admin.map_armed);
+    (h, middle)
+}
+
+/// The pointer on the world over `place`, and what the buttons did there.
+fn on_world(
+    state: &GameState,
+    place: Option<(f64, f64)>,
+    clicked: bool,
+    cancelled: bool,
+) -> GameState {
+    let mut s = state.clone();
+    s.world_aim = Some(WorldAim {
+        place,
+        clicked,
+        cancelled,
+    });
+    s
+}
+
+#[test]
+fn closing_the_map_keeps_its_teleport_for_the_world_and_escape_lets_it_go() {
+    let state = player(true);
+    let (mut h, _) = armed(&state);
     h.ui.windows.close(WindowId::Map);
     h.frame(&state);
+    assert!(h.ui.windows.admin.map_armed, "still aimed over the world");
+    h.input.keys = vec![vk::ESCAPE];
+    h.frame(&state);
     assert!(!h.ui.windows.admin.map_armed);
+}
+
+#[test]
+fn escape_lets_go_of_the_teleport_before_it_closes_the_map() {
+    let state = player(true);
+    let (mut h, _) = armed(&state);
+    h.input.keys = vec![vk::ESCAPE];
+    h.frame(&state);
+    assert!(!h.ui.windows.admin.map_armed);
+    assert!(h.ui.windows.is_open(WindowId::Map));
+}
+
+#[test]
+fn a_click_on_the_world_teleports_there_exactly_once() {
+    let state = player(true);
+    let (mut h, _) = armed(&state);
+    let over = on_world(&state, Some((-37.3124, 67.0406)), false, false);
+    assert!(
+        said(&h.frame(&over).requests).is_empty(),
+        "aimed, not clicked"
+    );
+    assert!(h.ui.windows.admin.map_armed);
+    let tip =
+        h.ui.windows
+            .tip()
+            .expect("the place is named by the pointer");
+    assert_eq!(tip.1[0], "37.3S, 67.0E");
+
+    let clicked = on_world(&state, Some((-37.3124, 67.0406)), true, false);
+    assert_eq!(said(&h.frame(&clicked).requests), ["@tele 37.312s,67.041e"]);
+    assert!(!h.ui.windows.admin.map_armed, "one click, one teleport");
+    assert!(said(&h.frame(&clicked).requests).is_empty());
+}
+
+#[test]
+fn a_click_on_the_sky_goes_nowhere_and_a_right_click_lets_go() {
+    let state = player(true);
+    let (mut h, _) = armed(&state);
+    assert!(said(&h.frame(&on_world(&state, None, true, false)).requests).is_empty());
+    assert!(h.ui.windows.admin.map_armed, "still aimed");
+    let away = on_world(&state, Some((1.0, 2.0)), false, true);
+    assert!(said(&h.frame(&away).requests).is_empty());
+    assert!(!h.ui.windows.admin.map_armed);
+}
+
+#[test]
+fn a_click_on_the_world_does_nothing_unarmed_or_for_a_player() {
+    for state in [player(true), player(false)] {
+        let (mut h, _) = map_open(&state);
+        let clicked = on_world(&state, Some((10.0, 10.0)), true, false);
+        assert!(said(&h.frame(&clicked).requests).is_empty());
+    }
 }
 
 fn with_weenies(mut state: GameState) -> GameState {
@@ -828,6 +908,17 @@ fn on_a_1999_world_the_map_teleport_goes_by_coordinates() {
     assert!(
         words[2].ends_with('E') || words[2].ends_with('W'),
         "{lines:?}"
+    );
+}
+
+#[test]
+fn on_a_1999_world_a_click_on_the_world_goes_by_coordinates() {
+    let state = admin_1999();
+    let (mut h, _) = armed(&state);
+    let clicked = on_world(&state, Some((12.5, -40.25)), true, false);
+    assert_eq!(
+        said(&h.frame(&clicked).requests),
+        ["@teleto 12.500N 40.250W"]
     );
 }
 

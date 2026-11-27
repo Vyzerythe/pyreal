@@ -1,5 +1,5 @@
 //! `@report` and `@perfcapture` carried out (CD-report-commands): the report assembled from the
-//! world, the camera and the presentation, and the capture recorded frame by frame and saved.
+//! world, the camera, the presentation and the objects nearby, and the capture recorded frame by frame and saved.
 
 use super::*;
 
@@ -7,6 +7,88 @@ use crate::perf_capture::PerfCapture;
 use crate::report::{ReportCamera, ReportTime, VisualReport};
 
 impl<S: Shell> App<S> {
+    /// A bug report's scene: the `@report` line, the player and every object the world holds
+    /// around them. See [`crate::bug_report::scene`].
+    #[must_use]
+    pub fn scene_report(&self, shell: &S) -> String {
+        let (player, objects) = self.scene_objects();
+        let line = self.visual_report(shell).line();
+        crate::bug_report::scene::write(
+            &line,
+            player.as_ref().map(|(id, n, p)| (*id, n.as_str(), *p)),
+            &objects,
+        )
+    }
+
+    /// What `@report` copies: its line, then the objects nearest the player.
+    #[must_use]
+    pub fn nearby_report(&self, shell: &S) -> crate::bug_report::scene::Nearby {
+        let (player, objects) = self.scene_objects();
+        let line = self.visual_report(shell).line();
+        crate::bug_report::scene::nearby(&line, player.map(|(id, _, p)| (id, p)), &objects)
+    }
+
+    /// Copy what `@report` copies, its line logged. The line, and the sentence saying it is on
+    /// the clipboard; `None` when the clipboard took nothing.
+    pub(super) fn copy_report(&self, shell: &mut S) -> (String, Option<String>) {
+        let report = self.nearby_report(shell);
+        let line = report.text.lines().next().unwrap_or_default().to_owned();
+        tracing::info!("{line}");
+        let said = shell
+            .copy_text(&report.text)
+            .then(|| pyreal_client_model::cmd::report::copied(report.named, report.within));
+        (line, said)
+    }
+
+    /// The player's id, name and place, and every object the world holds that stands in a cell
+    /// or is held.
+    fn scene_objects(
+        &self,
+    ) -> (
+        Option<(
+            pyreal_primitives::ObjectId,
+            String,
+            pyreal_primitives::Position,
+        )>,
+        Vec<crate::bug_report::scene::SceneObject>,
+    ) {
+        use crate::bug_report::scene::SceneObject;
+        let world = &self.objects.world;
+        let ws = self.world.as_ref();
+        let name = |id: pyreal_primitives::ObjectId| {
+            world
+                .weenie(id)
+                .map(|w| w.pwd.name.clone())
+                .unwrap_or_default()
+        };
+        let player = ws.and_then(|w| {
+            let id = w.player_object?;
+            Some((id, name(id), w.character.as_ref()?.position()))
+        });
+        let objects = self
+            .objects
+            .presences()
+            .filter_map(|(id, p)| {
+                let held_by = ws
+                    .and_then(|w| w.objects.get(&id))
+                    .and_then(|o| o.sim.parent);
+                if p.position.is_none() && held_by.is_none() {
+                    return None;
+                }
+                Some(SceneObject {
+                    id,
+                    name: name(id),
+                    wcid: world.weenie(id).map_or(0, |w| w.pwd.wcid),
+                    setup: p.setup_id,
+                    position: p.position,
+                    held_by,
+                    in_view: world.tables.visible.contains(&id),
+                })
+            })
+            .collect();
+        (player, objects)
+    }
+
     /// What `@report` says about the frame last drawn: where the player stands, where the camera
     /// is and how the frame is drawn. See [`crate::report`].
     #[must_use]
@@ -87,7 +169,8 @@ impl<S: Shell> App<S> {
     }
 
     /// Carry out the `@report` and `@perfcapture` commands typed this frame, answering each in
-    /// the chat window it was typed in. Nothing is sent.
+    /// the chat window it was typed in, and begin the captures `--perf-capture-at` asks for. Nothing
+    /// is sent.
     pub(super) fn report_use_time(&mut self, shell: &mut S) {
         use pyreal_client_model::chat::text_type;
         use pyreal_client_model::cmd::report as words;
@@ -105,11 +188,10 @@ impl<S: Shell> App<S> {
                 say(self, words::NO_WORLD, text_type::LOCAL_ERROR, window);
                 continue;
             }
-            let line = self.visual_report(shell).line();
-            tracing::info!("{line}");
+            let (line, said) = self.copy_report(shell);
             say(self, &line, text_type::DEFAULT, window);
-            if shell.copy_text(&line) {
-                say(self, words::COPIED, text_type::DEFAULT, window);
+            if let Some(said) = said {
+                say(self, &said, text_type::DEFAULT, window);
             }
         }
         for (seconds, window) in self.interaction.take_perf_capture_requests() {
@@ -130,6 +212,16 @@ impl<S: Shell> App<S> {
                 text_type::DEFAULT,
                 window,
             );
+        }
+        for (frame, frames) in std::mem::take(&mut self.scripted_perf_captures) {
+            if self.perf_capture.is_some() {
+                tracing::warn!("--perf-capture-at {frame}: a capture is still recording");
+                continue;
+            }
+            tracing::info!("frame {frame}: a performance capture of {frames} frames");
+            let report = self.visual_report(shell).line();
+            let name = format!("perf-capture-frame{frame:06}.csv");
+            self.perf_capture = Some(PerfCapture::of_frames(frames, 0, report, name));
         }
     }
 
@@ -164,7 +256,9 @@ impl<S: Shell> App<S> {
             .unix_time()
             .and_then(|d| i64::try_from(d.as_secs()).ok())
             .unwrap_or(0);
-        let name = crate::perf_capture::file_name(unix, self.clock.utc_offset_secs(unix));
+        let name = capture.name.clone().unwrap_or_else(|| {
+            crate::perf_capture::file_name(unix, self.clock.utc_offset_secs(unix))
+        });
         let folder = self
             .cfg
             .preferences_file

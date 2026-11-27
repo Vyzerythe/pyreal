@@ -7,12 +7,16 @@
 //! runtime ([`Outcome`]).
 
 pub mod appraisals;
+pub mod auto_assess;
+pub mod awareness;
+pub mod channels;
 pub mod chat;
 pub mod colours;
 pub mod combat_numbers;
 pub mod corpse;
 pub mod creation;
 pub mod death_recap;
+pub mod dungeon;
 pub mod edit;
 pub mod explore;
 pub mod game;
@@ -22,11 +26,20 @@ pub mod input;
 pub mod kit;
 pub mod layout;
 pub mod low_health;
+pub mod monsters;
 pub mod nav;
 pub mod paint;
 pub mod panels;
+pub mod paste_item;
+pub mod plates;
 pub mod plugins;
 pub mod pregame;
+pub mod quiet;
+pub mod scheme;
+pub mod sense;
+pub mod session_rates;
+pub mod spawns;
+pub mod travel;
 pub mod waypoint;
 pub mod worlds;
 
@@ -135,6 +148,8 @@ pub struct Outcome {
     pub chat_prefill: Option<String>,
     /// Put this on the chat line after what is typed (Share Waypoint).
     pub chat_paste: Option<String>,
+    /// Put this item's line on the chat line at the caret (Paste to Chat).
+    pub chat_item: Option<paste_item::Line>,
     /// A place clicked in a chat line, to set the waypoint to.
     pub waypoint_to: Option<(f64, f64)>,
     /// Actions to fire as a key tapped: pressed and let go.
@@ -162,6 +177,8 @@ pub struct Outcome {
     )>,
     /// The objects whose appraisals the interface reads next frame ([`appraisals`]).
     pub watch_appraisals: Vec<pyreal_primitives::ObjectId>,
+    /// A tab's menu asked for Settings on the Chat page's rules.
+    pub open_chat_rules: bool,
 }
 
 /// The interface's whole state.
@@ -169,6 +186,11 @@ pub struct Outcome {
 pub struct HorizonUi {
     pub art: Arc<Art>,
     pub options: HorizonOptions,
+    /// The log's tabs, rules and channels left as the settings last held them, to see when they
+    /// change.
+    chat_seen: crate::chat_tabs::ChatTabs,
+    rules_seen: crate::chat_rules::ChatRules,
+    left_seen: std::collections::BTreeSet<channels::Channel>,
     pub screen: Screen,
     pub colours: colours::Colours,
     pub pregame: pregame::Pregame,
@@ -212,8 +234,8 @@ pub struct HorizonUi {
 }
 
 impl HorizonUi {
-    /// The waypoint kept for the character in the world (or explore mode's era), cleared once the
-    /// player arrives, and the ring the world is to lay round them for it.
+    /// The waypoint kept for the character in the world, cleared once the player arrives, and the
+    /// ring the world is to lay round them for it. Exploration Mode has none.
     fn follow_waypoint(&mut self, state: &game::GameState, out: &mut Outcome) {
         let who = match &state.explore {
             Some(e) => format!("explore|{}", explore::era_name(e.era)),
@@ -223,8 +245,27 @@ impl HorizonUi {
             None => String::new(),
         };
         self.windows.options_page.waypoint_style = self.options.waypoint_style;
+        self.windows.dungeon.follow(
+            state,
+            &self.art,
+            self.hud.settings_dir.as_deref(),
+            &who,
+            self.time,
+        );
+        self.windows.sense.load(self.hud.settings_dir.as_deref());
+        for text in self.windows.sense.follow(state, self.time) {
+            out.requests.push(UiRequest::DisplayChatText {
+                feedback: pyreal_client_contract::feedback::Feedback::LOCAL,
+                channel: pyreal_client_model::chat::text_type::DEFAULT,
+                text,
+            });
+        }
         let waypoints = &mut self.windows.waypoints;
-        waypoints.load_for(self.hud.settings_dir.as_deref(), &who);
+        if state.explore.is_some() {
+            waypoints.explore();
+        } else {
+            waypoints.load_for(self.hud.settings_dir.as_deref(), &who);
+        }
         // The corpse marker follows the character's deaths and its corpse.
         if state.in_world && state.explore.is_none() {
             let seen = corpse::Seen::of(state, self.windows.death_recap.last.as_ref(), self.time);
@@ -243,13 +284,7 @@ impl HorizonUi {
         let Some(here) = state.here.filter(|_| !who.is_empty() && !state.teleporting) else {
             return;
         };
-        // The player arrives; explore mode's camera only passes over.
-        if let Some(arrived) = state
-            .explore
-            .is_none()
-            .then(|| waypoints.arrive(here))
-            .flatten()
-        {
+        if let Some(arrived) = waypoints.arrive(here) {
             out.requests.push(UiRequest::DisplayChatText {
                 feedback: pyreal_client_contract::feedback::Feedback::LOCAL,
                 channel: pyreal_client_model::chat::text_type::DEFAULT,
@@ -275,28 +310,23 @@ impl HorizonUi {
             return;
         };
         let (bearing, _) = w.way_from(here);
-        // Explore mode has no minimap: its camera always has the ring, under it on the ground,
-        // as wide as it stands high so it shows ahead of the camera.
-        self.waypoint_ring = match &state.explore {
-            Some(e) => Some(pyreal_client_contract::overlay::WaypointRing {
+        self.waypoint_ring = (!state.in_dungeon && self.options.waypoint_style.on_character())
+            .then_some(pyreal_client_contract::overlay::WaypointRing {
                 bearing,
-                radius: (e.height * 0.8).clamp(4.0, 60.0),
-                camera_height: Some(e.height),
-            }),
-            None if state.in_dungeon => None,
-            None => self.options.waypoint_style.on_character().then_some(
-                pyreal_client_contract::overlay::WaypointRing {
-                    bearing,
-                    radius: waypoint::RING_RADIUS,
-                    camera_height: None,
-                },
-            ),
-        };
+                radius: waypoint::RING_RADIUS,
+                camera_height: None,
+            });
     }
 
     #[must_use]
     pub fn new(art: Arc<Art>, options: HorizonOptions) -> Self {
-        let colours = colours::Colours::default();
+        let colours = options.colour_scheme.colours();
+        let scheme = options.colour_scheme.scheme();
+        let art = if art.scheme() == scheme.as_ref() {
+            art
+        } else {
+            Arc::new(art.with_scheme(scheme))
+        };
         let screen = match options.screen {
             StartScreen::Lobby => Screen::Lobby,
             StartScreen::Game => Screen::Game,
@@ -305,13 +335,21 @@ impl HorizonUi {
         for w in &options.open {
             windows.open_by_name(w);
         }
+        let mut hud = hud::Hud::default();
+        hud.log.tabs.clone_from(&options.chat);
+        hud.log.rules.clone_from(&options.chat_rules);
+        hud.log.left.clone_from(&options.chat_left);
+        hud.combat_ammo = options.combat_ammo;
         Self {
             art,
+            left_seen: options.chat_left.clone(),
+            chat_seen: options.chat.clone(),
+            rules_seen: options.chat_rules.clone(),
             options,
             screen,
             colours,
             pregame: pregame::Pregame::default(),
-            hud: hud::Hud::default(),
+            hud,
             windows,
             time: 0.0,
             wants_escape: false,
@@ -368,6 +406,7 @@ impl HorizonUi {
         list.clear();
         // With no server to reach, a start on the game screen shows the HUD over a sample player.
         let preview;
+        let world = state;
         let state = if self.options.screen == StartScreen::Game && state.host.is_empty() {
             preview = {
                 // The sample player speaks where the game would let them.
@@ -391,6 +430,9 @@ impl HorizonUi {
             fade: 1.0,
         };
         let mut out = Outcome::default();
+        // The world's own state, never the sample player's, and whether or not the chat is drawn.
+        self.hud.log.look.clone_from(&self.options.chat_look);
+        self.hud.log.follow_world(world, self.time, &mut out);
         // The death recap keeps the hits taken, and opens the Journal at its Deaths tab on a death
         // unless the setting says not. The corpse marker reads what the death cost from it.
         if self.windows.death_recap.follow(state, self.time) {
@@ -403,6 +445,12 @@ impl HorizonUi {
             self.windows
                 .marks
                 .load_for(dir, &state.address, &state.name);
+            self.windows
+                .pack_filter
+                .load_for(dir, &state.address, &state.name);
+            self.windows
+                .pack_names
+                .load_for(dir, &state.address, &state.name);
             // Marks of items gone are dropped once the character's items have had time to come.
             let settled = self
                 .in_world_since
@@ -410,8 +458,31 @@ impl HorizonUi {
             self.windows
                 .marks
                 .follow(panels::marks::carried(state), settled);
+            self.windows
+                .title_dates
+                .load_for(dir, &state.address, &state.name);
+            self.windows
+                .title_dates
+                .follow(&state.titles.titles, state.wall);
+            let paid = self.windows.follow_rates(state, self.time);
+            self.windows.monsters_allowed = state.allows_feature(monsters::FEATURE);
+            if self.windows.monsters_allowed {
+                self.windows
+                    .monsters
+                    .load_for(dir, &state.address, &state.name);
+                self.windows.monsters.follow(state, self.time, &paid);
+            } else {
+                self.windows.monsters.left_world();
+            }
+            self.windows
+                .sort_rules
+                .load_for(dir, &state.address, &state.name);
+            let dragging = self.drag.is_some();
+            self.windows
+                .follow_sort(state, self.time, settled, dragging, &mut out);
         } else {
             self.windows.marks.left_world();
+            self.windows.monsters.left_world();
         }
         // The scripted steps: the first three seconds into the world, then one every two.
         if state.in_world && state.connected {
@@ -531,7 +602,12 @@ impl HorizonUi {
                 if asked.settings {
                     self.windows.open(panels::WindowId::Options, self.time);
                 }
-                if self.windows.is_open(panels::WindowId::Options) {
+                if asked.report_bug {
+                    self.windows.open(panels::WindowId::BugReport, self.time);
+                }
+                if self.windows.is_open(panels::WindowId::Options)
+                    || self.windows.is_open(panels::WindowId::BugReport)
+                {
                     self.windows.options_page.scale = self.options.scale;
                     self.windows.options_page.window = screen;
                     self.windows.frame(&mut p, &mut ctx, state, &mut out);
@@ -571,11 +647,6 @@ impl HorizonUi {
                 };
                 let mut asked =
                     explore::corner(&mut p, &mut ctx, state.key_bindings.as_ref(), open);
-                if let Some(w) = self.windows.waypoints.active.clone() {
-                    if explore::waypoint(&mut p, &mut ctx, &w, state.here) {
-                        self.windows.waypoints.clear();
-                    }
-                }
                 ctx.input.occluders = occluders;
                 // The game's map and Settings keys open them too.
                 for action in std::mem::take(&mut ctx.input.actions) {
@@ -646,7 +717,9 @@ impl HorizonUi {
                     ctx.input.keys.clear();
                     ctx.input.chars.clear();
                 }
+                self.hud.key_layout = self.options.key_layout.unwrap_or_default();
                 let modal = self.hud.log_out_open()
+                    || (state.in_world && self.options.asks_key_layout())
                     || state.prompts.iter().any(|p| p.modal)
                     || self.windows.options_modal(state)
                     || self.windows.questions_open();
@@ -679,10 +752,19 @@ impl HorizonUi {
                 // off an open plugin choice's list closes it before anything under it sees it.
                 self.windows.follow_plugins(&p, &ctx);
                 self.windows.plugins.ui.begin(&p, &mut ctx.kit);
-                // Which tabs show their unread count, as the settings stand before the log is drawn.
-                self.hud.log.unread_shown = self.options.chat_unread;
-                if let Some((slot, open)) = self.windows.options_page.pop_out.take() {
-                    self.hud.log.pop_out(slot, open, self.time);
+                // The tabs as the settings stand, when they changed, before the log is drawn: the
+                // log keeps its own changes until the settings take them.
+                if self.options.chat_left != self.left_seen {
+                    self.hud.log.left.clone_from(&self.options.chat_left);
+                    self.left_seen.clone_from(&self.options.chat_left);
+                }
+                if self.options.chat_rules != self.rules_seen {
+                    self.hud.log.rules.clone_from(&self.options.chat_rules);
+                    self.rules_seen.clone_from(&self.options.chat_rules);
+                }
+                if self.options.chat != self.chat_seen {
+                    self.hud.log.tabs.clone_from(&self.options.chat);
+                    self.chat_seen.clone_from(&self.options.chat);
                 }
                 // The HUD is under every window: the pointer over a window is not over it.
                 ctx.input.occluders = self
@@ -701,8 +783,10 @@ impl HorizonUi {
                 ctx.input
                     .occluders
                     .extend(self.windows.plugins.ui.choice_rect(&p));
-                // The plugins' labels in the world, under the whole HUD.
+                // The plugins' labels in the world and Sense's marks, under the whole HUD.
                 self.windows.plugins.labels(&mut p);
+                self.hud
+                    .sense_marks(&mut p, &ctx, state, &self.windows.sense);
                 self.hud.plugin_radar = self.windows.plugins.frame.marks.radar.clone();
                 self.hud.screen_middle = p.screen.0 / 2.0;
                 let hud_from = ctx.input.nav.targets.len();
@@ -752,9 +836,26 @@ impl HorizonUi {
                 self.windows.options_page.minimap_rotates = self.options.minimap_rotates;
                 self.hud.minimap_rotates = self.options.minimap_rotates;
                 self.windows.assess_on_hover = self.options.assess_on_hover;
+                self.windows.assess_looted = self.options.assess_looted;
+                self.windows.xp_tracker.on = self.options.experience_tracker;
+                self.windows.xp_tracker.hidden = crate::ui::panels::xp_tracker::hidden_rows(
+                    &self.options.experience_tracker_hidden,
+                );
+                self.windows.options_page.experience_tracker = self.options.experience_tracker;
+                self.windows.quest_notices_all = self.options.quest_notices_all;
+                self.windows.tracker.notify_all = self.options.quest_notices_all;
                 self.windows.options_page.assess_on_hover = self.options.assess_on_hover;
+                self.windows.options_page.assess_looted = self.options.assess_looted;
                 self.windows.compare_worn = self.options.compare_worn;
+                self.hud.keep_spells_lit = !self.options.spell_dimming;
+                self.windows.options_page.spell_dimming = self.options.spell_dimming;
+                self.hud.combat_ammo = self.options.combat_ammo;
+                self.windows.options_page.combat_ammo = self.options.combat_ammo;
                 self.windows.options_page.compare_worn = self.options.compare_worn;
+                self.windows.show_item_counts = self.options.item_counts;
+                self.windows.sort_loot = self.options.sort_loot;
+                self.windows.options_page.sort_loot = self.options.sort_loot;
+                self.windows.options_page.item_counts = self.options.item_counts;
                 self.windows.options_page.effects_ending = self.options.effects_ending;
                 self.hud.ending.threshold = self.options.effects_ending;
                 self.windows.options_page.low_health = self.options.low_health;
@@ -764,21 +865,30 @@ impl HorizonUi {
                 self.hud.combat_numbers.switches = self.options.combat_numbers;
                 self.windows.options_page.combat_numbers = self.options.combat_numbers;
                 self.windows.options_page.status_style = self.options.status_style;
+                self.windows.options_page.colour_scheme = self.options.colour_scheme;
                 self.windows.options_page.waypoint_style = self.options.waypoint_style;
                 self.hud.waypoint_style = self.options.waypoint_style;
+                self.hud.awareness = self.options.awareness;
+                self.windows.options_page.awareness = self.options.awareness;
                 self.windows
                     .options_page
-                    .chat_tabs
-                    .clone_from(&self.options.chat_tabs);
-                self.hud.log.tab_names.clone_from(&self.options.chat_tabs);
+                    .chat
+                    .clone_from(&self.hud.log.tabs);
+                self.windows
+                    .options_page
+                    .chat_rules
+                    .clone_from(&self.hud.log.rules);
+                self.windows
+                    .options_page
+                    .chat_rule_counts
+                    .clone_from(&self.hud.log.rule_counts);
                 self.windows.options_page.chat_style = self.options.chat_style;
+                self.windows.options_page.key_layout = self.options.key_layout.unwrap_or_default();
                 self.hud.log.style = self.options.chat_style;
-                self.windows.options_page.chat_opacity = self.options.chat_opacity;
-                self.hud.log.opacity = self.options.chat_opacity;
-                self.hud.log.popped_saved = self.options.chat_popped;
-                self.hud.log.sizes_saved = self.options.chat_sizes;
-                self.windows.options_page.chat_unread = self.options.chat_unread;
-                self.windows.options_page.chat_popped_out = self.hud.log.floating();
+                self.windows
+                    .options_page
+                    .chat_look
+                    .clone_from(&self.options.chat_look);
                 self.hud.log.editing = self.windows.is_open(panels::WindowId::Layout);
                 // The log window's popped-out tabs and its menus are over the HUD and under every
                 // window: the pointer over a window is not over them.
@@ -795,13 +905,25 @@ impl HorizonUi {
                 let windows_only = ctx.input.occluders.len();
                 ctx.input.occluders.extend(layout);
                 self.hud.log.overlays(&mut p, &mut ctx, state, &mut out);
+                // A tab menu's Rules opens Settings on the Chat page's rules.
+                if std::mem::take(&mut out.open_chat_rules) {
+                    self.windows.open(panels::WindowId::Options, self.time);
+                    let page = &mut self.windows.options_page;
+                    page.tab = panels::options::tab::CHAT;
+                    page.chat_tab = None;
+                    page.chat_rules_open = true;
+                }
                 ctx.input.occluders.truncate(windows_only);
                 self.hud.layout_overlay(&mut p, &mut ctx, &mut self.windows);
                 if let Some(n) = self.hud.rows_saved.take() {
                     out.settings.push(("spell-rows".into(), n.to_string()));
                 }
                 self.windows.party_bars = !self.hud.retail_hidden.contains("party");
-                self.windows.frame(&mut p, &mut ctx, state, &mut out);
+                self.windows
+                    .frame_windows(&mut p, &mut ctx, state, &mut out);
+                // The warnings over every window, under the menus and tooltips over them.
+                self.hud.warnings(&mut p, &ctx, &self.windows);
+                self.windows.frame_over(&mut p, &mut ctx, state, &mut out);
                 // An open plugin choice's list and a plugin control's tooltip, over every window.
                 ctx.input.occluders.clear();
                 self.windows.plugins.ui.top(&mut p, &mut ctx.kit);
@@ -811,6 +933,9 @@ impl HorizonUi {
                 }
                 if let Some(text) = out.chat_paste.take() {
                     self.hud.log.paste(&text, &state.chat_draft);
+                }
+                if let Some(line) = out.chat_item.take() {
+                    self.hud.log.paste_item(line, &state.chat_draft);
                 }
                 if let Some((ns, ew)) = out.waypoint_to.take() {
                     let answer = self.windows.waypoints.command(
@@ -841,12 +966,18 @@ impl HorizonUi {
                 }
                 prompts(&mut p, &mut ctx, state, &mut out);
                 self.hud.log_out_question(&mut p, &mut ctx, &mut out);
+                if state.in_world && self.options.asks_key_layout() {
+                    self.hud.key_layout_question(&mut p, &mut ctx, &mut out);
+                }
                 self.windows
                     .options_questions(&mut p, &mut ctx, state, &mut out);
                 self.windows.questions(&mut p, &mut ctx, state, &mut out);
                 self.windows.keep_question(&mut p, &mut ctx);
+                self.windows.group_question(&mut p, &mut ctx, &mut out);
                 let part = self.windows.part_of_stack();
                 drag_step(&mut p, &mut ctx, &self.hud.drop_slots, part, &mut out);
+                // A drag of a picked item onto a pack moves the whole group.
+                self.windows.group_requests(state, &mut out.requests);
                 // What would sell, salvage, trade, give or drop a Keep item waits for a yes.
                 self.windows.hold_keep(state, &mut out.requests);
                 if let Some((slot, bind)) = out.cross_bind.take() {
@@ -932,6 +1063,7 @@ impl HorizonUi {
             || state.host_question.is_some()
             || self.hud.wants_escape()
             || self.windows.any_open()
+            || self.windows.admin.map_armed
             || (self.screen == Screen::Game
                 && (hud::escape_deselects(state, false) || hud::escape_logs_out(state, false)));
         out
@@ -986,6 +1118,10 @@ pub fn takes_action(action: u32) -> bool {
         || action == hud::ACTION_NEXT_MONSTER
         || action == hud::ACTION_PREVIOUS_MONSTER
         || action == pyreal_client_contract::actions::pyreal::HIDE_INTERFACE.0
+        || action == pyreal_client_contract::actions::pyreal::LOOT_ALL.0
+        || action == pyreal_client_contract::actions::pyreal::MARK_KEEP.0
+        || action == pyreal_client_contract::actions::pyreal::MARK_JUNK.0
+        || action == pyreal_client_contract::actions::pyreal::TIDY_PACK.0
 }
 
 /// The requests that put `spell_id` at `index` on a tab holding `rows`. A spell the tab already

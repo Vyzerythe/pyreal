@@ -463,7 +463,8 @@ impl VisualReport {
     }
 
     /// Read a report line back. Fields it does not know are skipped, and so is anything before
-    /// the report's first field, so a line pasted with a chat stamp in front of it reads.
+    /// the report's first field, so a line pasted with a chat stamp in front of it reads, and
+    /// every line after it, so a paste with `@report`'s objects reads as its line.
     ///
     /// # Errors
     /// The line is not a report, or a field it knows does not read, as a sentence.
@@ -471,8 +472,9 @@ impl VisualReport {
         let start = line
             .find(HEADER)
             .ok_or_else(|| format!("not a report line: it does not start {HEADER:?}"))?;
+        let line = line[start..].lines().next().unwrap_or_default();
         let mut r = Self::default();
-        for field in line[start..].trim().split(';').map(str::trim).skip(1) {
+        for field in line.trim().split(';').map(str::trim).skip(1) {
             let bad = |what: &str| format!("the report's {what} does not read: {field:?}");
             if let Some(v) = field.strip_prefix("loc ") {
                 if v != "none" {

@@ -223,19 +223,35 @@ fn the_report_line_reads_back_as_the_camera_the_frame_was_drawn_from() {
         .expect("a block the world is drawn around");
     let body = ws.character.as_ref().expect("a body").position();
     let copied = COPIED.with(|c| c.borrow().clone());
-    assert_eq!(copied.len(), 1, "one line on the clipboard: {copied:?}");
-    let line = copied[0].clone();
-    assert!(!line.contains('\n'), "{line}");
+    assert_eq!(copied.len(), 1, "one report on the clipboard: {copied:?}");
+    // The report line first, then the objects nearest the player, as the app has them.
+    let want = c.app.nearby_report(&c.shell);
+    assert_eq!(copied[0], want.text);
+    let line = copied[0]
+        .lines()
+        .next()
+        .expect("the report line")
+        .to_owned();
+    assert!(line.starts_with("dereth report 1; "), "{line}");
     // The chat shows a frame's lines from the next frame on.
     c.frame();
     assert_eq!(c.lines_saying(&line), 1, "the same line in the chat");
     assert_eq!(
-        c.lines_saying(pyreal_client_model::cmd::report::COPIED),
+        c.lines_saying(&pyreal_client_model::cmd::report::copied(
+            want.named,
+            want.within
+        )),
         1,
         "and that it is on the clipboard"
     );
+    assert_eq!(
+        c.lines_saying("nearby objects "),
+        0,
+        "the objects stay off the chat"
+    );
 
-    let report = VisualReport::parse(&line).expect("the line reads");
+    let report = VisualReport::parse(&copied[0]).expect("the paste reads");
+    assert_eq!(report, VisualReport::parse(&line).expect("the line reads"));
     let camera = report.camera.expect("the camera").to_render(block);
     // The camera the frame was drawn from, to the last bit.
     for (have, want) in [
@@ -340,5 +356,55 @@ fn perfcapture_saves_a_row_for_every_frame_of_its_seconds_beside_the_settings() 
         let frame_ms: f32 = fields[column("frame_ms")].parse().unwrap();
         assert!(frame_ms > 0.0, "a frame takes time: {row}");
     }
+    c.finish();
+}
+
+#[test]
+#[cfg_attr(not(feature = "retail-dats"), ignore = "reads retail data")]
+fn explore_s_copy_report_copies_what_report_copies_at_the_same_spot_and_says_so() {
+    use pyreal_client_runtime::explore::{Ask, ExploreStart, Key};
+    let mut c = Client::new("explore");
+    c.app
+        .begin_explore(
+            &mut c.shell,
+            &ExploreStart {
+                dat_dir: pyreal_dat::testing::dat_dir(),
+                ..Default::default()
+            },
+        )
+        .expect("explore begins");
+    for _ in 0..3 {
+        c.frame();
+    }
+    COPIED.with(|c| c.borrow_mut().clear());
+    // The button, then the report key, then @report typed, with the camera still: each copies
+    // what @report's own code gives in its frame.
+    c.app.explore_ask(Ask::CopyReport);
+    c.frame();
+    let want = c.app.nearby_report(&c.shell);
+    let said = c.app.explore_view().and_then(|v| v.copied);
+    let mut wants = vec![want.text.clone()];
+    c.app.explore_key(Key::CopyReport, true);
+    c.frame();
+    wants.push(c.app.nearby_report(&c.shell).text);
+    c.type_line("/report");
+    wants.push(c.app.nearby_report(&c.shell).text);
+    let copied = COPIED.with(|c| c.borrow().clone());
+    assert_eq!(copied, wants);
+    assert!(copied[0].starts_with("dereth report 1; "), "{}", copied[0]);
+    // The same spot each time: only the clock moves on between the frames.
+    let still = |t: &str| {
+        t.split("; ")
+            .filter(|f| !f.starts_with("clock "))
+            .collect::<Vec<_>>()
+            .join("; ")
+    };
+    assert_eq!(still(&copied[0]), still(&copied[1]), "the report key");
+    assert_eq!(still(&copied[0]), still(&copied[2]), "@report typed there");
+    assert_eq!(
+        said.as_deref(),
+        Some(pyreal_client_model::cmd::report::copied(want.named, want.within).as_str()),
+        "the overlay says so as @report does"
+    );
     c.finish();
 }

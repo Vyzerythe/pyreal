@@ -29,8 +29,9 @@ pub const HEADER_LEN: usize = 20;
 /// The version of the request and token forms this module speaks.
 pub const VERSION: u8 = 1;
 
-/// The version of the status reply's layout. A later version only appends fields.
-pub const REPLY_FORMAT_VERSION: u8 = 1;
+/// The version of the status reply's layout. A later version only appends fields: version 2
+/// appends the world's policy ([`StatusReply::policy`]).
+pub const REPLY_FORMAT_VERSION: u8 = 2;
 
 /// A token: the window it was issued in, and the server's code for it.
 pub const TOKEN_LEN: usize = 4 + TOKEN_MAC_LEN;
@@ -49,6 +50,10 @@ pub const MAX_REPLY_LEN: usize = 1200;
 
 /// The most bytes of each string in the status reply. A longer one is cut at a character boundary.
 pub const MAX_STRING_LEN: usize = 64;
+
+/// The most bytes of the world's policy in the status reply. A longer document is not sent (a
+/// policy cut short is no policy): the world publishes it at an `https://` URL and sends that.
+pub const MAX_POLICY_LEN: usize = 640;
 
 /// What a datagram is, by the byte after the header.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -235,6 +240,10 @@ pub struct StatusReply {
     pub software_version: String,
     /// The world's name.
     pub world_name: String,
+    /// The world's policy for plugins and the client's own features (`docs/plugins/policy.md`):
+    /// the document, or the `https://` URL it is published at. Empty when the world publishes
+    /// none, and in a version 1 reply.
+    pub policy: String,
 }
 
 fn put_str(out: &mut Vec<u8>, s: &str) {
@@ -277,6 +286,13 @@ impl Reader<'_> {
         self.bytes()
             .map(|b| String::from_utf8_lossy(&b).into_owned())
     }
+
+    /// A `u16` length and that many bytes of UTF-8.
+    fn long_string(&mut self) -> Option<String> {
+        let n = usize::from(self.u16()?);
+        self.take(n)
+            .map(|b| String::from_utf8_lossy(b).into_owned())
+    }
 }
 
 impl StatusReply {
@@ -295,6 +311,15 @@ impl StatusReply {
         put_str(&mut out, &self.software);
         put_str(&mut out, &self.software_version);
         put_str(&mut out, &self.world_name);
+        if self.format_version >= 2 {
+            let policy = if self.policy.len() <= MAX_POLICY_LEN {
+                self.policy.as_bytes()
+            } else {
+                &[]
+            };
+            out.extend_from_slice(&u16::try_from(policy.len()).unwrap_or(0).to_le_bytes());
+            out.extend_from_slice(policy);
+        }
         out
     }
 
@@ -318,6 +343,12 @@ impl StatusReply {
             software: r.string()?,
             software_version: r.string()?,
             world_name: r.string()?,
+            // A version 1 reply ends here.
+            policy: if format_version >= 2 {
+                r.long_string()?
+            } else {
+                String::new()
+            },
         })
     }
 }
@@ -337,6 +368,7 @@ mod tests {
             software: s.to_owned(),
             software_version: s.to_owned(),
             world_name: s.to_owned(),
+            policy: String::new(),
         }
     }
 
@@ -420,5 +452,42 @@ mod tests {
         ] {
             assert_eq!(WorldState::from_byte(s.byte()), s);
         }
+    }
+
+    #[test]
+    fn a_version_2_reply_carries_the_worlds_policy_and_a_version_1_reply_reads_without_one() {
+        let mut r = reply("eor");
+        r.policy = "policy_version = 1\n[features]\nsense = \"deny\"\n".to_owned();
+        let back = StatusReply::parse(&r.encode()).expect("reads");
+        assert_eq!(back.policy, r.policy);
+
+        r.policy = "https://example.org/policy.toml".to_owned();
+        assert_eq!(StatusReply::parse(&r.encode()).unwrap().policy, r.policy);
+
+        // A document too long to send is not sent; the rest of the reply stands.
+        r.policy = "x".repeat(MAX_POLICY_LEN + 1);
+        let long = r.encode();
+        assert!(long.len() <= MAX_REPLY_LEN);
+        let back = StatusReply::parse(&long).unwrap();
+        assert_eq!(
+            (back.policy.as_str(), back.world_name.as_str()),
+            ("", "eor")
+        );
+
+        // The longest reply, every field full, stays under the limit.
+        let mut full = reply(&"w".repeat(MAX_STRING_LEN));
+        full.era_features = vec![0xff; 255];
+        full.policy = "p".repeat(MAX_POLICY_LEN);
+        assert!(
+            full.encode().len() <= MAX_REPLY_LEN,
+            "{}",
+            full.encode().len()
+        );
+
+        let mut old = reply("eor");
+        old.format_version = 1;
+        old.policy = "ignored by version 1".to_owned();
+        let back = StatusReply::parse(&old.encode()).unwrap();
+        assert_eq!((back.format_version, back.policy.as_str()), (1, ""));
     }
 }

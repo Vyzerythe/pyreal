@@ -51,7 +51,7 @@ pub enum Key {
     Slower,
     /// Copy the camera's place as `@loc` writes one.
     CopyPlace,
-    /// Copy the frame's report line.
+    /// Copy what `@report` copies: the frame's report line and the objects near it.
     CopyReport,
 }
 
@@ -67,6 +67,8 @@ pub enum Ask {
     Go(f64, f64),
     /// One step faster (above zero) or slower.
     Speed(i32),
+    /// Copy what `@report` copies, as the report key does.
+    CopyReport,
     /// End the mode.
     Leave,
 }
