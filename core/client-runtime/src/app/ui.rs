@@ -164,6 +164,56 @@ impl<S: Shell> App<S> {
             .world
             .set_era_features(self.interaction.era_features);
         match request {
+            UiRequest::TravelGo {
+                target,
+                portals,
+                recalls,
+                spells,
+            }
+            | UiRequest::TravelPlan {
+                target,
+                portals,
+                recalls,
+                spells,
+            } => {
+                use crate::travel::{TravelAllow, TravelRequest, TravelTarget, NATIVE_TRIP};
+                let go = matches!(request, UiRequest::TravelGo { .. });
+                self.native_trips += 1;
+                let id = NATIVE_TRIP | self.native_trips;
+                let target = TravelTarget::Place(target);
+                let allow = TravelAllow {
+                    portals,
+                    spells: recalls && spells,
+                    items: recalls,
+                    commands: recalls,
+                };
+                self.travel.request(if go {
+                    TravelRequest::Go { id, target, allow }
+                } else {
+                    TravelRequest::Plan { id, target, allow }
+                });
+                Vec::new()
+            }
+            UiRequest::TravelStop => {
+                if let Some(id) = self
+                    .travel
+                    .view()
+                    .map(|t| t.id)
+                    .filter(|id| id & crate::travel::NATIVE_TRIP != 0)
+                {
+                    self.travel.request(crate::travel::TravelRequest::Cancel {
+                        id,
+                        reason: "stopped".to_owned(),
+                    });
+                }
+                Vec::new()
+            }
+            UiRequest::ChatAlert => {
+                if let Some(audio) = self.audio.as_mut() {
+                    audio.play_alert();
+                }
+                Vec::new()
+            }
             UiRequest::BarberLocalEffect(script) => {
                 if let Some(mut scene) = self.present.scene_mut(self.world.as_mut()) {
                     scene.replace_player_particle_script(script);

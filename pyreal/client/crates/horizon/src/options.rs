@@ -1,8 +1,8 @@
 //! The Horizon interface's own settings: the interface scale, the camera's movement scheme and
 //! pointer directions, whether bodies are drawn between their animations' keyframes and between
-//! their physics ticks, and the log window's tab names, opacities and where its tabs stand popped
-//! out. They are kept in a small file of their own
-//! (`horizon.txt`) beside the preferences, and System Configuration changes them live.
+//! their physics ticks, and the log's tabs and windows ([`crate::chat_tabs`]). They are kept in a
+//! small file of their own (`horizon.txt`) beside the preferences, and System Configuration
+//! changes them live.
 //!
 //! [`HorizonOptions`] also carries what a test or a scripted run starts the interface with: the first
 //! screen, windows to open, an automatic log-in and steps to take once in the world.
@@ -56,8 +56,24 @@ pub struct HorizonOptions {
     pub minimap_rotates: bool,
     /// Resting the pointer on an item asks the game to assess it.
     pub assess_on_hover: bool,
+    /// Items that reach the packs, and an opened corpse's contents, are assessed one by one.
+    pub assess_looted: bool,
+    /// A spell bar slot dims when its spell lacks a component or its target is out of range.
+    pub spell_dimming: bool,
+    /// The ammunition slot shows over the stance button in the missile stance.
+    pub combat_ammo: bool,
+    /// The Experience Tracker shows on the HUD, and the rows hidden from it, by key, comma
+    /// separated.
+    pub experience_tracker: bool,
+    pub experience_tracker_hidden: String,
+    /// A notice comes for every quest timer that is ready, not only pinned ones.
+    pub quest_notices_all: bool,
     /// Item details show what is worn in the same place without Shift held.
     pub compare_worn: bool,
+    /// Item Counts shows on the HUD.
+    pub item_counts: bool,
+    /// New loot goes into the packs its rules name.
+    pub sort_loot: bool,
     /// How long before its end an effect shows on the HUD with a notice; or never.
     pub effects_ending: crate::ui::hud::effects_ending::EndingSoon,
     /// Which damage and healing numbers rise over bodies in the world.
@@ -72,22 +88,23 @@ pub struct HorizonOptions {
     pub status_style: crate::ui::hud::StatusStyle,
     /// Where the way to a waypoint is shown.
     pub waypoint_style: crate::ui::waypoint::WaypointStyle,
+    /// The radar's rings, markers and land.
+    pub awareness: crate::ui::awareness::Settings,
     /// How the chat input line works: Modern or the original game's Classic.
     pub chat_style: crate::ui::chat::ChatStyle,
-    /// The log window's tab names, one for each of the game's chat windows.
-    pub chat_tabs: TabNames,
-    /// How opaque the log window's ground is, docked and popped out.
-    pub chat_opacity: ChatOpacity,
-    /// Where each tab popped out was last put: its top-left, in layout units (screen pixels
-    /// at scale 1). The main tab never pops out; its entry is how far the docked window was moved
-    /// from its own place by a top or left corner.
-    pub chat_popped: [Option<(f32, f32)>; 5],
-    /// How large the player made each log window, in layout units: the docked window's (by the
-    /// main tab), then each tab's popped out.
-    pub chat_sizes: [Option<(f32, f32)>; 5],
-    /// Which tabs show how many lines came since they were last shown: the game's five
-    /// windows.
-    pub chat_unread: [bool; 5],
+    /// The interface's colours.
+    pub colour_scheme: crate::ui::scheme::ColourScheme,
+    /// The keys the interface plays with; `None` until a new player has been asked.
+    pub key_layout: Option<KeyLayout>,
+    /// The log's tabs, the windows that hold them and the windows' places and opacities.
+    pub chat: crate::chat_tabs::ChatTabs,
+    /// How the log reads: its text size, timestamps, highlights and file.
+    pub chat_look: crate::chat_settings::ChatSettings,
+    /// The chat rules, in the order they run.
+    pub chat_rules: crate::chat_rules::ChatRules,
+    /// The channels the player left with `/leave`, whose lines are hidden; the client still
+    /// hears them.
+    pub chat_left: std::collections::BTreeSet<crate::ui::channels::Channel>,
 }
 
 impl Default for HorizonOptions {
@@ -110,7 +127,15 @@ impl Default for HorizonOptions {
             pad: crate::pad::PadSettings::default(),
             minimap_rotates: false,
             assess_on_hover: true,
+            assess_looted: true,
+            spell_dimming: true,
+            combat_ammo: true,
+            experience_tracker: false,
+            experience_tracker_hidden: String::new(),
+            quest_notices_all: false,
             compare_worn: false,
+            item_counts: false,
+            sort_loot: false,
             effects_ending: crate::ui::hud::effects_ending::EndingSoon::OneMinute,
             combat_numbers: crate::ui::combat_numbers::Switches::default(),
             low_health: crate::ui::low_health::LowHealthAt::default(),
@@ -118,17 +143,26 @@ impl Default for HorizonOptions {
             spell_rows: 1,
             status_style: crate::ui::hud::StatusStyle::default(),
             waypoint_style: crate::ui::waypoint::WaypointStyle::default(),
+            awareness: crate::ui::awareness::Settings::default(),
             chat_style: crate::ui::chat::ChatStyle::default(),
-            chat_tabs: TabNames::default(),
-            chat_opacity: ChatOpacity::default(),
-            chat_popped: [None; 5],
-            chat_sizes: [None; 5],
-            chat_unread: [true; 5],
+            colour_scheme: crate::ui::scheme::ColourScheme::default(),
+            key_layout: Some(KeyLayout::Modern),
+            chat: crate::chat_tabs::ChatTabs::default(),
+            chat_look: crate::chat_settings::ChatSettings::default(),
+            chat_rules: crate::chat_rules::ChatRules::default(),
+            chat_left: std::collections::BTreeSet::new(),
         }
     }
 }
 
 impl HorizonOptions {
+    /// Whether a new player is still to be asked for a key layout: not in a scripted or
+    /// captured run, which plays with Modern.
+    #[must_use]
+    pub fn asks_key_layout(&self) -> bool {
+        self.key_layout.is_none() && self.script.is_empty() && !self.immediate_entry
+    }
+
     /// The camera's settings in effect: the pad's movement scheme in gamepad mode, the
     /// keyboard's otherwise.
     #[must_use]
@@ -141,43 +175,44 @@ impl HorizonOptions {
     }
 }
 
-/// The settings file's key for how large log window `slot` was made: the docked window's for
-/// the main tab, else that tab's popped out.
-#[must_use]
-pub fn size_key(slot: usize) -> String {
-    format!("chat-tab-{}-size", slot + 1)
+/// The keys the interface plays with: Pyreal's own, or the original game's.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum KeyLayout {
+    #[default]
+    Modern,
+    Classic,
 }
 
-/// The log window a settings file key for a size names.
-#[must_use]
-pub fn size_slot(key: &str) -> Option<usize> {
-    (0..5).find(|slot| size_key(*slot) == key)
-}
+impl KeyLayout {
+    /// Every layout, in the order Settings lists them.
+    pub const ALL: [Self; 2] = [Self::Modern, Self::Classic];
 
-/// The settings file's key for where tab `slot` stands popped out, or for the main tab how far
-/// the docked window was moved from its own place.
-#[must_use]
-pub fn popped_key(slot: usize) -> String {
-    format!("chat-tab-{}-at", slot + 1)
-}
+    /// The settings file's word for a layout not yet chosen.
+    pub const ASK: &'static str = "ask";
 
-/// The tab a settings file key for a log window's place names.
-#[must_use]
-pub fn popped_slot(key: &str) -> Option<usize> {
-    (0..5).find(|slot| popped_key(*slot) == key)
-}
+    /// Its name in Settings.
+    #[must_use]
+    pub const fn name(self) -> &'static str {
+        match self {
+            Self::Modern => "Modern",
+            Self::Classic => "Classic",
+        }
+    }
 
-/// The settings file's key for whether tab `slot` shows its unread count: one of the game's five
-/// windows.
-#[must_use]
-pub fn unread_key(slot: usize) -> String {
-    format!("chat-tab-{}-unread", slot + 1)
-}
+    /// Its word in the settings file.
+    #[must_use]
+    pub const fn word(self) -> &'static str {
+        match self {
+            Self::Modern => "modern",
+            Self::Classic => "classic",
+        }
+    }
 
-/// The tab a settings file key for an unread count names.
-#[must_use]
-pub fn unread_slot(key: &str) -> Option<usize> {
-    (0..5).find(|slot| unread_key(*slot) == key)
+    /// The layout a settings file's word names.
+    #[must_use]
+    pub fn from_word(word: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|s| s.word() == word.trim())
+    }
 }
 
 /// A place as the settings file writes it, `x,y`.
@@ -188,152 +223,30 @@ pub fn parse_point(value: &str) -> Option<(f32, f32)> {
     (x.is_finite() && y.is_finite()).then_some((x, y))
 }
 
-/// How opaque a log window's ground is until the player sets it, active or not: the docked
-/// window's first ground.
-pub const DEFAULT_CHAT_OPACITY: f32 = 144.0 / 255.0;
-
-/// How opaque the log window's ground is, while it is active (the pointer over it, or its line
-/// being typed) and while it is not: the docked window's, and each tab's when popped out.
-#[derive(Debug, Clone, Copy, PartialEq)]
-pub struct ChatOpacity {
-    /// The docked window's: active, then inactive.
-    pub docked: [f32; 2],
-    /// Each tab's popped out, by tab: active, then inactive. The main tab never pops out.
-    pub undocked: [[f32; 2]; 5],
-}
-
-impl Default for ChatOpacity {
-    fn default() -> Self {
-        Self {
-            docked: [DEFAULT_CHAT_OPACITY; 2],
-            undocked: [[DEFAULT_CHAT_OPACITY; 2]; 5],
-        }
-    }
-}
-
-impl ChatOpacity {
-    /// The settings file's key for an opacity: the docked window's (`slot` `None`) or a tab's
-    /// popped out, active or inactive.
-    #[must_use]
-    pub fn key(slot: Option<usize>, active: bool) -> String {
-        let which = if active { "active" } else { "inactive" };
-        match slot {
-            None => format!("chat-opacity-{which}"),
-            Some(slot) => format!("chat-tab-{}-opacity-{which}", slot + 1),
-        }
-    }
-
-    /// The opacity a settings file key names.
-    #[must_use]
-    pub fn get(&self, slot: Option<usize>, active: bool) -> f32 {
-        let i = usize::from(!active);
-        match slot {
-            None => self.docked[i],
-            Some(slot) => self
-                .undocked
-                .get(slot)
-                .map_or(DEFAULT_CHAT_OPACITY, |o| o[i]),
-        }
-    }
-
-    /// Set the opacity the settings file's `key` names to `value`, held between 0 and 1;
-    /// `false` when the key is not one of these.
-    pub fn set_by_key(&mut self, key: &str, value: f32) -> bool {
-        if !value.is_finite() {
-            return false;
-        }
-        let value = value.clamp(0.0, 1.0);
-        for active in [true, false] {
-            let i = usize::from(!active);
-            if key == Self::key(None, active) {
-                self.docked[i] = value;
-                return true;
-            }
-            for slot in 1..self.undocked.len() {
-                if key == Self::key(Some(slot), active) {
-                    self.undocked[slot][i] = value;
-                    return true;
-                }
-            }
-        }
-        false
-    }
-
-    /// Every key and value, as the settings file writes them.
-    fn entries(&self) -> Vec<(String, f32)> {
-        let mut out = Vec::new();
-        for slot in std::iter::once(None).chain((1..self.undocked.len()).map(Some)) {
-            for active in [true, false] {
-                out.push((Self::key(slot, active), self.get(slot, active)));
-            }
-        }
-        out
-    }
-}
-
-/// The longest name a log window tab keeps, in characters.
-pub const TAB_NAME_MAX: usize = 32;
-
-/// The log window's tab names until the player renames them: the main chat window's, then the
-/// four floating ones'.
-pub const DEFAULT_TAB_NAMES: [&str; 5] = ["Main", "Combat", "Allegiance", "Fellowship", "Global"];
-
-/// The log window's tab names, the main chat window's first, as the player typed them.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct TabNames(pub [String; 5]);
-
-impl Default for TabNames {
-    fn default() -> Self {
-        Self(DEFAULT_TAB_NAMES.map(str::to_owned))
-    }
-}
-
-impl TabNames {
-    /// The name tab `slot` shows: the one typed, else its default when nothing but spaces was.
-    #[must_use]
-    pub fn name(&self, slot: usize) -> &str {
-        match self.0.get(slot).map(|n| n.trim()) {
-            Some(n) if !n.is_empty() => n,
-            _ => DEFAULT_TAB_NAMES.get(slot).copied().unwrap_or(""),
-        }
-    }
-
-    /// Tab `slot` renamed `name`, cut to [`TAB_NAME_MAX`] characters.
-    pub fn set(&mut self, slot: usize, name: &str) {
-        if let Some(n) = self.0.get_mut(slot) {
-            *n = name.chars().take(TAB_NAME_MAX).collect();
-        }
-    }
-
-    /// The settings file's key for tab `slot`'s name.
-    #[must_use]
-    pub fn key(slot: usize) -> String {
-        format!("chat-tab-{}", slot + 1)
-    }
-
-    /// The tab a settings file key names.
-    #[must_use]
-    pub fn slot_of(key: &str) -> Option<usize> {
-        key.strip_prefix("chat-tab-")?
-            .parse::<usize>()
-            .ok()
-            .and_then(|n| n.checked_sub(1))
-            .filter(|n| *n < DEFAULT_TAB_NAMES.len())
-    }
-}
-
 impl HorizonOptions {
     /// The settings a settings file holds; a line it cannot read is left out, and its setting
     /// keeps its default.
     #[must_use]
     pub fn parse(text: &str) -> Self {
         let mut o = Self::default();
+        // A file from before tabs had an order of their own names only the game's five.
+        let mut ordered = false;
+        let mut version = 0;
+        // A file from before the layouts were offered is an existing player's: Modern.
+        let mut layout_named = false;
         for line in text.lines() {
             let Some((key, value)) = line.split_once('=') else {
                 continue;
             };
+            // A chat rule's text keeps its spaces.
+            if key.trim().starts_with("chat-rule-") {
+                o.chat_rules
+                    .set(key.trim(), value.trim_end_matches(['\r', '\n']));
+                continue;
+            }
             let value = value.trim();
             match key.trim().to_ascii_lowercase().as_str() {
+                VERSION_KEY => version = value.parse().unwrap_or(0),
                 "scale" => o.scale = parse_scale(value),
                 "movement" => {
                     if let Some(m) = parse_movement(value) {
@@ -367,13 +280,26 @@ impl HorizonOptions {
                 "camera-recentre" => parse_number(value, &mut o.orbit.recentre),
                 "minimap-rotates" => o.minimap_rotates = parse_switch(value),
                 "assess-on-hover" => o.assess_on_hover = parse_switch(value),
+                "assess-looted" => o.assess_looted = parse_switch(value),
+                "spell-dimming" => o.spell_dimming = parse_switch(value),
+                "combat-ammo" => o.combat_ammo = parse_switch(value),
+                crate::ui::panels::xp_tracker::ON_KEY => o.experience_tracker = parse_switch(value),
+                crate::ui::panels::xp_tracker::HIDDEN_KEY => {
+                    o.experience_tracker_hidden = value.trim().to_owned();
+                }
+                crate::ui::panels::tracker::NOTICES_ALL_KEY => {
+                    o.quest_notices_all = parse_switch(value);
+                }
                 "compare-worn" => o.compare_worn = parse_switch(value),
+                "item-counts" => o.item_counts = parse_switch(value),
+                "sort-loot" => o.sort_loot = parse_switch(value),
                 "effects-ending" => {
                     if let Some(s) = crate::ui::hud::effects_ending::EndingSoon::from_word(value) {
                         o.effects_ending = s;
                     }
                 }
                 key if o.combat_numbers.set(key, value) => {}
+                key if o.awareness.set(key, value) => {}
                 "low-health" => {
                     if let Some(at) = crate::ui::low_health::LowHealthAt::from_word(value) {
                         o.low_health = at;
@@ -400,29 +326,46 @@ impl HorizonOptions {
                         o.chat_style = s;
                     }
                 }
+                "colour-scheme" => {
+                    if let Some(s) = crate::ui::scheme::ColourScheme::from_word(value) {
+                        o.colour_scheme = s;
+                    }
+                }
+                "key-layout" => {
+                    layout_named = true;
+                    o.key_layout = if value == KeyLayout::ASK {
+                        None
+                    } else {
+                        KeyLayout::from_word(value).or(Some(KeyLayout::Modern))
+                    };
+                }
+                "chat-left" => o.chat_left = crate::ui::channels::parse(value),
                 // Bodies are always drawn smoothly: an older file's switches are read as nothing.
                 "smooth-animation" | "smooth-movement" => {}
+                // The Monsters tab is always kept.
+                "monsters-journal" => {}
+                // The chat no longer flashes the taskbar or bounces the Dock icon.
+                "chat-alert-window" => {}
                 other => {
-                    if let Some(slot) = TabNames::slot_of(other) {
-                        let name = if value.is_empty() {
-                            DEFAULT_TAB_NAMES[slot]
-                        } else {
-                            value
-                        };
-                        o.chat_tabs.set(slot, name);
-                    } else if let Some(slot) = popped_slot(other) {
-                        o.chat_popped[slot] = parse_point(value);
-                    } else if let Some(slot) = size_slot(other) {
-                        o.chat_sizes[slot] = parse_point(value);
-                    } else if let Some(slot) = unread_slot(other) {
-                        o.chat_unread[slot] = parse_switch(value);
-                    } else if let Ok(v) = value.parse::<f32>() {
-                        o.chat_opacity.set_by_key(other, v);
+                    ordered |= other == "chat-tab-order";
+                    if !o.chat_look.set(other, value) && !o.chat_rules.set(other, value) {
+                        o.chat.set(other, value);
                     }
                 }
             }
         }
+        if version < VERSION {
+            o.take_new_defaults();
+        }
+        if !layout_named {
+            o.key_layout = Some(KeyLayout::Modern);
+        }
         o.orbit = o.orbit.held_to_ranges();
+        if !ordered {
+            o.chat.tabs.retain(|t| (1..=5).contains(&t.id));
+            o.chat.tabs.sort_by_key(|t| t.id);
+        }
+        o.chat.fix();
         o
     }
 
@@ -448,7 +391,15 @@ camera-height={}
 camera-recentre={}
 minimap-rotates={}
 assess-on-hover={}
+assess-looted={}
+spell-dimming={}
+combat-ammo={}
+experience-tracker={}
+experience-tracker-hidden={}
+quest-notices-all={}
 compare-worn={}
+item-counts={}
+sort-loot={}
 effects-ending={}
 low-health={}
 death-recap-opens={}
@@ -456,6 +407,8 @@ spell-rows={}
 status-bar-style={}
 waypoints={}
 chat-input={}
+colour-scheme={}
+key-layout={}
 ",
             scale_word(self.scale),
             movement_word(self.orbit.movement),
@@ -474,7 +427,15 @@ chat-input={}
             self.orbit.recentre,
             self.minimap_rotates,
             self.assess_on_hover,
+            self.assess_looted,
+            self.spell_dimming,
+            self.combat_ammo,
+            self.experience_tracker,
+            self.experience_tracker_hidden,
+            self.quest_notices_all,
             self.compare_worn,
+            self.item_counts,
+            self.sort_loot,
             self.effects_ending.word(),
             self.low_health.word(),
             self.death_recap_opens,
@@ -482,41 +443,41 @@ chat-input={}
             self.status_style.word(),
             self.waypoint_style.word(),
             self.chat_style.word(),
+            self.colour_scheme.word(),
+            self.key_layout.map_or(KeyLayout::ASK, KeyLayout::word),
         );
         text.push_str(&self.combat_numbers.to_text());
-        for slot in 0..DEFAULT_TAB_NAMES.len() {
-            let _ = writeln!(
-                text,
-                "{}={}",
-                TabNames::key(slot),
-                self.chat_tabs.name(slot)
-            );
-        }
-        for (slot, on) in self.chat_unread.iter().enumerate() {
-            let _ = writeln!(text, "{}={on}", unread_key(slot));
-        }
-        for (key, value) in self.chat_opacity.entries() {
+        text.push_str(&self.awareness.to_text());
+        let _ = writeln!(text, "{VERSION_KEY}={VERSION}");
+        for (key, value) in self.chat_look.entries() {
             let _ = writeln!(text, "{key}={value}");
         }
-        for (slot, at) in self.chat_popped.iter().enumerate() {
-            if let Some((x, y)) = at {
-                let _ = writeln!(text, "{}={x},{y}", popped_key(slot));
-            }
+        for (key, value) in self.chat_rules.entries() {
+            let _ = writeln!(text, "{key}={value}");
         }
-        for (slot, size) in self.chat_sizes.iter().enumerate() {
-            if let Some((w, h)) = size {
-                let _ = writeln!(text, "{}={w},{h}", size_key(slot));
+        let _ = writeln!(
+            text,
+            "chat-left={}",
+            crate::ui::channels::word(&self.chat_left)
+        );
+        for (key, value) in self.chat.entries() {
+            if !value.is_empty() {
+                let _ = writeln!(text, "{key}={value}");
             }
         }
         text
     }
 
-    /// The settings in the file at `path`; the defaults when there is none.
+    /// The settings in the file at `path`; the defaults when there is none, with the key layout
+    /// still to ask a new player.
     #[must_use]
     pub fn load(path: &std::path::Path) -> Self {
         pyreal_client_runtime::platform::files::read_to_string(path)
             .map(|t| Self::parse(&t))
-            .unwrap_or_default()
+            .unwrap_or_else(|_| Self {
+                key_layout: None,
+                ..Self::default()
+            })
     }
 
     /// The Interface tab's own settings at their defaults, as the settings file writes them: what
@@ -528,10 +489,38 @@ chat-input={}
             .lines()
             .filter_map(|line| line.split_once('='))
             .filter(|(key, _)| {
-                INTERFACE_KEYS.contains(key) || crate::ui::combat_numbers::KEYS.contains(key)
+                INTERFACE_KEYS.contains(key)
+                    || crate::ui::combat_numbers::KEYS.contains(key)
+                    || crate::ui::awareness::KEYS.contains(key)
             })
             .map(|(key, value)| (key.to_owned(), value.to_owned()))
             .collect()
+    }
+
+    /// An older file wrote every setting: those still at a default that changed in version 2
+    /// take the new one, and the ones a player chose are kept.
+    fn take_new_defaults(&mut self) {
+        use crate::ui::awareness::{MiniMap, RadarMarkers};
+        use crate::ui::waypoint::WaypointStyle;
+        let new = Self::default();
+        if self.experience_tracker {
+            self.experience_tracker = new.experience_tracker;
+        }
+        if self.item_counts {
+            self.item_counts = new.item_counts;
+        }
+        if self.sort_loot {
+            self.sort_loot = new.sort_loot;
+        }
+        if self.waypoint_style == WaypointStyle::Radar {
+            self.waypoint_style = new.waypoint_style;
+        }
+        if self.awareness.radar_markers == RadarMarkers::Game {
+            self.awareness.radar_markers = new.awareness.radar_markers;
+        }
+        if self.awareness.mini_map == MiniMap::Off {
+            self.awareness.mini_map = new.awareness.mini_map;
+        }
     }
 
     /// Write the settings to `path`.
@@ -543,14 +532,26 @@ chat-input={}
     }
 }
 
+/// The settings file's version, which says which defaults it was written with.
+pub const VERSION_KEY: &str = "settings-version";
+pub const VERSION: u32 = 2;
+
 /// The settings file's keys the Interface tab shows, but the combat numbers'
-/// ([`crate::ui::combat_numbers::KEYS`]).
-pub const INTERFACE_KEYS: [&str; 8] = [
+/// ([`crate::ui::combat_numbers::KEYS`]) and the radar's ([`crate::ui::awareness::KEYS`]).
+pub const INTERFACE_KEYS: [&str; 16] = [
     "scale",
+    "colour-scheme",
     "assess-on-hover",
+    "assess-looted",
+    crate::ui::panels::xp_tracker::ON_KEY,
+    crate::ui::panels::xp_tracker::HIDDEN_KEY,
     "compare-worn",
+    "item-counts",
+    "sort-loot",
     "effects-ending",
     "low-health",
+    "spell-dimming",
+    "combat-ammo",
     crate::ui::death_recap::OPENS_KEY,
     "status-bar-style",
     "waypoints",
@@ -648,6 +649,32 @@ mod tests {
     }
 
     #[test]
+    fn an_older_file_s_old_defaults_take_the_new_ones_and_its_choices_stay() {
+        use crate::ui::awareness::{MiniMap, RadarMarkers};
+        use crate::ui::waypoint::WaypointStyle;
+        let new = HorizonOptions::default();
+        assert!(!new.experience_tracker && !new.item_counts && !new.sort_loot);
+        assert_eq!(new.waypoint_style, WaypointStyle::Both);
+        assert_eq!(new.awareness.radar_markers, RadarMarkers::Shapes);
+        assert_eq!(new.awareness.mini_map, MiniMap::Dungeons);
+        let old = "experience-tracker=true\nitem-counts=true\nsort-loot=true\nwaypoints=radar\n\
+                   radar-markers=game\nmini-map=off\nmonsters-journal=false\n";
+        assert_eq!(HorizonOptions::parse(old), HorizonOptions::parse(""));
+        let chosen = HorizonOptions::parse("waypoints=character\nmini-map=outdoors\n");
+        assert_eq!(chosen.waypoint_style, WaypointStyle::OnCharacter);
+        assert_eq!(chosen.awareness.mini_map, MiniMap::Outdoors);
+        let kept = HorizonOptions {
+            experience_tracker: true,
+            item_counts: true,
+            waypoint_style: WaypointStyle::Radar,
+            ..HorizonOptions::default()
+        };
+        let read = HorizonOptions::parse(&kept.to_text());
+        assert!(read.experience_tracker && read.item_counts && !read.sort_loot);
+        assert_eq!(read.waypoint_style, WaypointStyle::Radar);
+    }
+
+    #[test]
     fn the_keyboard_defaults_to_character_based_movement_the_pad_to_camera_based_and_both_read_back(
     ) {
         use pyreal_client_runtime::orbit::{MovementMode, OrbitSettings};
@@ -727,6 +754,28 @@ camera-height=lots",
     }
 
     #[test]
+    fn a_new_player_is_asked_for_a_key_layout_and_an_existing_one_keeps_modern() {
+        let missing =
+            std::env::temp_dir().join(format!("pyreal-no-horizon-{}.txt", std::process::id()));
+        assert_eq!(HorizonOptions::load(&missing).key_layout, None);
+        assert_eq!(
+            HorizonOptions::parse("scale=1.5").key_layout,
+            Some(KeyLayout::Modern)
+        );
+        for layout in [None, Some(KeyLayout::Modern), Some(KeyLayout::Classic)] {
+            let o = HorizonOptions {
+                key_layout: layout,
+                ..HorizonOptions::default()
+            };
+            assert_eq!(HorizonOptions::parse(&o.to_text()).key_layout, layout);
+        }
+        assert_eq!(
+            HorizonOptions::parse("key-layout=sideways").key_layout,
+            Some(KeyLayout::Modern)
+        );
+    }
+
+    #[test]
     fn the_settings_file_reads_back_what_it_was_written_with() {
         let o = HorizonOptions {
             scale: Some(1.5),
@@ -764,6 +813,24 @@ camera-height=lots",
     }
 
     #[test]
+    fn the_colour_scheme_is_horizon_until_one_is_chosen_and_each_reads_back() {
+        use crate::ui::scheme::ColourScheme;
+        let mut o = HorizonOptions::default();
+        assert_eq!(o.colour_scheme, ColourScheme::Horizon);
+        for scheme in ColourScheme::ALL {
+            o.colour_scheme = scheme;
+            let text = o.to_text();
+            assert!(text.contains(&format!("colour-scheme={}\n", scheme.word())));
+            assert_eq!(HorizonOptions::parse(&text).colour_scheme, scheme);
+        }
+        assert_eq!(
+            HorizonOptions::parse("colour-scheme=plaid").colour_scheme,
+            ColourScheme::Horizon,
+            "an unknown word keeps the default"
+        );
+    }
+
+    #[test]
     fn the_chat_input_is_modern_until_classic_is_chosen_and_reads_back() {
         use crate::ui::chat::ChatStyle;
         let mut o = HorizonOptions::default();
@@ -780,104 +847,78 @@ camera-height=lots",
     }
 
     #[test]
-    fn a_renamed_tab_reads_back_and_one_left_blank_keeps_its_default_name() {
+    fn the_log_s_tabs_and_windows_read_back_from_the_file() {
         let mut o = HorizonOptions::default();
-        assert_eq!(o.chat_tabs.name(1), "Combat");
-        o.chat_tabs.set(1, "Fights");
-        o.chat_tabs.set(4, "   ");
-        let back = HorizonOptions::parse(&o.to_text());
-        assert_eq!(back.chat_tabs.name(1), "Fights");
-        assert_eq!(back.chat_tabs.name(4), "Global");
-        assert_eq!(back.chat_tabs.name(0), "Main");
-        assert_eq!(
-            HorizonOptions::parse(
-                "chat-tab-3=Monarchy
-chat-tab-9=Nothing
-chat-tab-0=x"
-            )
-            .chat_tabs
-            .0,
-            ["Main", "Combat", "Monarchy", "Fellowship", "Global"].map(str::to_owned),
-            "only the five tabs have names"
-        );
-        let long = "x".repeat(50);
-        o.chat_tabs.set(0, &long);
-        assert_eq!(o.chat_tabs.name(0).len(), TAB_NAME_MAX);
+        let loot = o.chat.add(Some(2), 0);
+        o.chat.rename(loot, "Loot");
+        o.chat.set_channels(loot, 0x40);
+        o.chat.move_to(loot, None);
+        o.chat.place_mut(0).opacity = [1.0, 0.25];
+        assert_eq!(HorizonOptions::parse(&o.to_text()), o);
     }
 
     #[test]
-    fn the_log_window_s_opacities_read_back_and_start_as_its_first_ground() {
-        let mut o = HorizonOptions::default();
-        assert_eq!(o.chat_opacity.get(None, true), DEFAULT_CHAT_OPACITY);
-        assert_eq!(o.chat_opacity.get(Some(3), false), DEFAULT_CHAT_OPACITY);
-        assert!(o.chat_opacity.set_by_key("chat-opacity-inactive", 0.25));
-        assert!(o.chat_opacity.set_by_key("chat-tab-2-opacity-active", 1.5));
-        assert!(
-            !o.chat_opacity.set_by_key("chat-tab-1-opacity-active", 0.5),
-            "the main tab is never popped out"
-        );
-        let back = HorizonOptions::parse(&o.to_text()).chat_opacity;
-        assert_eq!(back.get(None, false), 0.25);
-        assert_eq!(back.get(None, true), DEFAULT_CHAT_OPACITY);
-        assert_eq!(back.get(Some(1), true), 1.0, "held to fully opaque");
-        assert_eq!(back.get(Some(1), false), DEFAULT_CHAT_OPACITY);
-    }
-
-    #[test]
-    fn where_a_popped_out_tab_was_put_reads_back() {
+    fn the_channels_left_read_back_from_the_file() {
+        use crate::ui::channels::Channel;
         let o = HorizonOptions {
-            chat_popped: [
-                Some((-15.0, -30.0)),
-                Some((12.5, 40.0)),
-                None,
-                None,
-                Some((0.0, 3.0)),
-            ],
+            chat_left: [Channel::General, Channel::Society].into(),
             ..HorizonOptions::default()
         };
-        assert_eq!(
-            HorizonOptions::parse(&o.to_text()).chat_popped,
-            o.chat_popped
-        );
-        let o = HorizonOptions {
-            chat_sizes: [Some((520.0, 300.0)), None, Some((260.0, 140.0)), None, None],
-            ..HorizonOptions::default()
-        };
-        assert_eq!(HorizonOptions::parse(&o.to_text()).chat_sizes, o.chat_sizes);
-        assert_eq!(
-            HorizonOptions::parse("chat-tab-1-at=5,5\nchat-tab-3-at=oops").chat_popped,
-            [Some((5.0, 5.0)), None, None, None, None],
-            "the main tab's is how far the docked window was moved, and an unreadable one is none"
-        );
+        assert_eq!(HorizonOptions::parse(&o.to_text()), o);
     }
 
     #[test]
-    fn each_tab_s_unread_count_reads_back_and_starts_on() {
+    fn the_chat_rules_read_back_from_the_file() {
+        use crate::chat_rules::{Find, Rule, Then};
         let mut o = HorizonOptions::default();
-        assert!(o.chat_unread.iter().all(|on| *on));
-        o.chat_unread[1] = false;
-        let back = HorizonOptions::parse(&o.to_text());
-        assert_eq!(back.chat_unread, [true, false, true, true, true]);
-        assert_eq!(
-            HorizonOptions::parse("chat-tells-tab=false\nchat-tab-6-unread=false"),
-            HorizonOptions::default(),
-            "an older file's Tells tab is left out"
-        );
+        o.chat_rules.add(Rule {
+            find: Find::Pattern,
+            text: r" ^You obtain \d+ granite ".into(),
+            within: Some("Gameplay".into()),
+            then: Then::MoveTo,
+            tab: Some(2),
+            ..Rule::new(0)
+        });
+        assert_eq!(HorizonOptions::parse(&o.to_text()), o);
     }
 
     #[test]
-    fn a_tab_past_the_fifth_is_left_out_and_not_written_back() {
+    fn how_the_log_reads_reads_back_from_the_file() {
+        let mut o = HorizonOptions::default();
+        o.chat_look.text_size = 18.0;
+        o.chat_look.also_highlight = "Kael, buffs".into();
+        o.chat_look.timestamps = crate::chat_settings::Timestamps::Seconds;
+        assert_eq!(HorizonOptions::parse(&o.to_text()), o);
+    }
+
+    #[test]
+    fn an_older_file_keeps_the_game_s_five_tabs_and_leaves_out_tabs_past_them() {
         let o = HorizonOptions::parse(
-            "chat-tab-6=Sir Fenn
+            "chat-tab-3=Monarchy
+chat-tab-6=Sir Fenn
 chat-tab-6-at=5,5
-chat-tab-6-size=300,200
-chat-tab-7-opacity-active=0.5",
+chat-tab-7-opacity-active=0.5
+chat-tells-tab=false
+chat-tab-2-unread=false
+chat-tab-1-at=5,5",
         );
-        assert_eq!(o, HorizonOptions::default());
-        let text = o.to_text();
-        for key in ["chat-tab-6=", "chat-tab-6-at", "chat-tab-6-size"] {
-            assert!(!text.contains(key), "{key}");
-        }
+        let names: Vec<String> = o
+            .chat
+            .tabs
+            .iter()
+            .map(crate::chat_tabs::Tab::title)
+            .collect();
+        assert_eq!(
+            names,
+            ["Main", "Combat", "Monarchy", "Fellowship", "Global"]
+        );
+        assert!(!o.chat.tabs[1].unread);
+        assert_eq!(
+            o.chat.place(0).at,
+            Some((5.0, 5.0)),
+            "the docked window's place"
+        );
+        assert!(!o.to_text().contains("chat-tab-6"));
     }
 
     #[test]

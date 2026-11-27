@@ -11,6 +11,9 @@
 //! sound): an on/off and a volume for the synthesized rain, wind and thunder, read and written
 //! after the eight. The on/off reads naturally, `Sound.WeatherSound=True` is on.
 //!
+//! **And the chat alert's.** [`CHAT_ALERT_KEYS`] are the chat alert chime's on/off and volume
+//! ([`crate::alert`]), read and written after the rest; `Sound.ChatAlert=True` is on.
+//!
 //! **And its third.** [`STYLE_KEY`] chooses the original sound engine or this client's enhanced
 //! one ([`SoundStyle`]). A profile without it gets the enhanced one, while [`Prefs::default`]
 //! stays the original's registration table.
@@ -113,6 +116,12 @@ pub struct Prefs {
     pub weather_volume: f32,
     /// `Sound.SoundStyle` -> which engine plays the sounds, this client's own.
     pub style: SoundStyle,
+    /// `Sound.ChatAlert` -> the chat alert chime's enable, this client's own. `True` == on;
+    /// off by default.
+    pub alert_enabled: bool,
+    /// `Sound.ChatAlertVolume` -> the chat alert chime's volume, this client's own. Default 1.0,
+    /// 0.0..1.0.
+    pub alert_volume: f32,
 }
 
 impl Default for Prefs {
@@ -130,6 +139,8 @@ impl Default for Prefs {
             weather_enabled: true,
             weather_volume: 1.0,
             style: SoundStyle::Original,
+            alert_enabled: false,
+            alert_volume: 1.0,
         }
     }
 }
@@ -148,6 +159,9 @@ pub const SOUND_KEYS: [&str; 8] = [
 
 /// This client's own two `Sound.*` keys, the weather sound's on/off and volume; not retail's.
 pub const WEATHER_SOUND_KEYS: [&str; 2] = ["Sound.WeatherSound", "Sound.WeatherSoundVolume"];
+
+/// This client's chat alert chime's on/off and volume; not retail's.
+pub const CHAT_ALERT_KEYS: [&str; 2] = ["Sound.ChatAlert", "Sound.ChatAlertVolume"];
 
 /// This client's sound engine choice ([`SoundStyle`]); not retail's.
 pub const STYLE_KEY: &str = "Sound.SoundStyle";
@@ -260,6 +274,10 @@ impl Prefs {
             put!(weather_enabled, boolean)
         } else if name.eq_ignore_ascii_case(WEATHER_SOUND_KEYS[1]) {
             put!(weather_volume, float)
+        } else if name.eq_ignore_ascii_case(CHAT_ALERT_KEYS[0]) {
+            put!(alert_enabled, boolean)
+        } else if name.eq_ignore_ascii_case(CHAT_ALERT_KEYS[1]) {
+            put!(alert_volume, float)
         } else if name.eq_ignore_ascii_case(STYLE_KEY) {
             match value {
                 PrefScalar::Int(0) => {
@@ -352,6 +370,12 @@ impl Prefs {
         if let Some(v) = get("Sound.WeatherSoundVolume").and_then(parse_f32) {
             p.weather_volume = v;
         }
+        if let Some(v) = get(CHAT_ALERT_KEYS[0]).and_then(parse_bool) {
+            p.alert_enabled = v;
+        }
+        if let Some(v) = get(CHAT_ALERT_KEYS[1]).and_then(parse_f32) {
+            p.alert_volume = v;
+        }
         // A profile that never chose gets the enhanced engine.
         p.style = get(STYLE_KEY)
             .and_then(SoundStyle::parse)
@@ -360,7 +384,7 @@ impl Prefs {
     }
 
     /// Serialize the eight Sound preferences in registration order under `[Sound]`, then this
-    /// client's two weather sound keys.
+    /// client's two weather sound keys, its engine and its two chat alert keys.
     /// Booleans use `True`/`False`, and volumes use the `f32` display format.
     /// The preference-name prefix is omitted from each key.
     #[must_use]
@@ -375,7 +399,8 @@ impl Prefs {
             "[Sound]\nSoundVolume={}\nAmbientSoundVolume={}\nInterfaceSoundVolume={}\n\
              SoundFeatures={}\nSoundDisabled={}\nAmbientSoundDisabled={}\n\
              InterfaceSoundDisabled={}\nPlaySoundOnlyWhenActive={}\n\
-             WeatherSound={}\nWeatherSoundVolume={}\nSoundStyle={}\n",
+             WeatherSound={}\nWeatherSoundVolume={}\nSoundStyle={}\n\
+             ChatAlert={}\nChatAlertVolume={}\n",
             f(self.effect_volume),
             f(self.ambient_volume),
             f(self.interface_volume),
@@ -387,6 +412,8 @@ impl Prefs {
             b(self.weather_enabled),
             f(self.weather_volume),
             self.style.word(),
+            b(self.alert_enabled),
+            f(self.alert_volume),
         )
     }
 }
@@ -790,7 +817,7 @@ mod tests {
             .expect("the weather on/off");
         assert!(weather > last_retail, "{section}");
         assert!(
-            section.ends_with("WeatherSoundVolume=0.25\nSoundStyle=Enhanced\n"),
+            section.contains("WeatherSoundVolume=0.25\nSoundStyle=Enhanced\n"),
             "{section}"
         );
         assert_eq!(Prefs::from_ini(&section), p);
@@ -854,6 +881,49 @@ mod tests {
             PrefWrite::WrongType
         );
         assert_eq!(p, Prefs::default());
+    }
+
+    /// The chat alert's keys default to off at full volume, write their own fields, round-trip at
+    /// the end of the section and keep their defaults in a file without them.
+    #[test]
+    fn the_chat_alert_keys_write_their_own_fields_and_round_trip() {
+        let d = Prefs::default();
+        assert!(!d.alert_enabled);
+        assert_eq!(d.alert_volume, 1.0);
+        for k in CHAT_ALERT_KEYS {
+            assert!(!SOUND_KEYS.contains(&k) && !WEATHER_SOUND_KEYS.contains(&k));
+        }
+        let mut p = Prefs::default();
+        assert_eq!(
+            p.set_named("sound.chatalert", PrefScalar::Bool(true)),
+            PrefWrite::Applied
+        );
+        assert_eq!(
+            p.set_named(CHAT_ALERT_KEYS[1], PrefScalar::Float(0.25)),
+            PrefWrite::Applied
+        );
+        assert_eq!(
+            p,
+            Prefs {
+                alert_enabled: true,
+                alert_volume: 0.25,
+                ..Prefs::default()
+            }
+        );
+        assert_eq!(
+            p.set_named(CHAT_ALERT_KEYS[0], PrefScalar::Float(1.0)),
+            PrefWrite::WrongType
+        );
+        let section = p.to_ini_section();
+        assert!(
+            section.ends_with("ChatAlert=True\nChatAlertVolume=0.25\n"),
+            "{section}"
+        );
+        let back = Prefs::from_ini(&section);
+        assert_eq!((back.alert_enabled, back.alert_volume), (true, 0.25));
+        let old = Prefs::from_ini("[Sound]\nSoundVolume=0.5\n");
+        assert!(!old.alert_enabled);
+        assert_eq!(old.alert_volume, 1.0);
     }
 
     #[test]

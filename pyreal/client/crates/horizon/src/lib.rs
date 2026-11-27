@@ -9,8 +9,8 @@
 //! **Depends on** the shared crates: `pyreal-primitives`, `pyreal-client-contract`,
 //! `pyreal-client-runtime`, `pyreal-client-model`, `pyreal-dat`, `pyreal-assets`, `pyreal-chargen`,
 //! `pyreal-rules`, `pyreal-animation`, `pyreal-presentation`, `pyreal-client-net`, `pyreal-input`,
-//! `pyreal-navigation` (the map's place store) and `pyreal-plugin-api` (the plugins' declared
-//! windows); the client's `pyreal-ui-kit` (the widget kit it is drawn with),
+//! `pyreal-navigation` (the map's place store), `pyreal-world-data` (the dungeon map's cell
+//! floors) and `pyreal-plugin-api` (the plugins' declared windows); the client's `pyreal-ui-kit` (the widget kit it is drawn with),
 //! `pyreal-plugin-ui` (the plugins' windows, drawn with the same kit), `pyreal-scene` (the game's
 //! icons), `pyreal-text` (the game's text) and `pyreal-ui-logic` (the game's words, tables and
 //! rules it reads). **Used by** the client shell (`pyreal-client-shell`), which shows it.
@@ -26,10 +26,14 @@
 
 pub mod art;
 pub mod art_packs;
+pub mod chat_rules;
+pub mod chat_settings;
+pub mod chat_tabs;
 pub mod dialogs;
 pub mod draw;
 pub mod font;
 pub mod front_door;
+pub mod interchange;
 pub mod looks;
 pub mod options;
 pub mod pad;

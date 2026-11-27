@@ -44,10 +44,12 @@
 
 #![doc(html_no_source)]
 
+pub mod alert;
 pub mod ambient;
 pub mod atten;
 pub mod cache;
 pub mod error;
+pub mod falls;
 pub mod focus;
 pub mod mixer;
 pub mod output;
@@ -74,13 +76,14 @@ pub use ambient::{Ambient, AmbientPlay};
 pub use atten::{attenuation, pan, VOL_MIN_DB, VOL_MIN_DIST, VOL_MIN_DIST_SQ};
 pub use cache::{SoundBufRef, SoundCache, SoundData};
 pub use error::AudioError;
+pub use falls::FallSound;
 pub use focus::Focus;
 pub use mixer::{StartOutcome, Voice, VoicePool, NUM_VOICES};
 pub use prefs::{
     Category, PrefScalar, PrefWrite, Prefs, SoundFeatures, SoundStyle, VOLUME_SLIDER_RANGE,
 };
 pub use rain::{WeatherBed, WeatherSound};
-pub use stage::{Class, Emitter, Room, Stage, StageStats};
+pub use stage::{Class, Emitter, Kind, Room, Stage, StageStats};
 pub use trigger::{SoundHook, UiSoundRef};
 pub use wave::{Sample, MIX_RATE};
 
@@ -140,6 +143,9 @@ pub struct Listener {
 /// The weather's sounds at a full Weather Sounds slider: by ear, half what they were first made
 /// at sat right beside the game's own sounds.
 pub const WEATHER_LEVEL: f32 = 0.5;
+/// The terrain type of a waterfall's face (retail's FauxWaterRunning), whose ambient sound is
+/// the sea's wave wash.
+pub const FALL_TERRAIN: u32 = 22;
 
 /// The whole subsystem.
 ///
@@ -166,12 +172,19 @@ pub struct AudioSystem {
     stage: Stage,
     /// What makes the next sound played, for the enhanced sound; taken by that play.
     emitter: Emitter,
+    /// The sound table type the next sound played was picked for; taken by that play.
+    kind: Option<Kind>,
     /// The clock at the last [`Self::use_time`], for the enhanced sound's fades.
     last_tick: Option<f64>,
     /// Sounds the sixteen-voice pool dropped because every voice was busy.
     pool_dropped: u64,
     /// Sounds the sixteen-voice pool started.
     pool_started: u64,
+    /// The chat alert's own voice at the device's rate, heard in the background too, and its
+    /// chime once made.
+    alert: voices::Mixer,
+    chime: Option<voices::Source>,
+    alert_scratch: Vec<f32>,
 }
 
 /// The rate the enhanced sound mixes at until the device names its own.
@@ -199,9 +212,13 @@ impl AudioSystem {
             muted,
             stage: Stage::new(STAGE_RATE),
             emitter: Emitter::default(),
+            kind: None,
             last_tick: None,
             pool_dropped: 0,
             pool_started: 0,
+            alert: voices::Mixer::new(STAGE_RATE, 1),
+            chime: None,
+            alert_scratch: Vec::new(),
         }
     }
 
@@ -210,6 +227,51 @@ impl AudioSystem {
         if rate != self.stage.rate() {
             self.stage = Stage::new(rate);
         }
+        if rate != self.alert.rate() {
+            self.alert = voices::Mixer::new(rate, 1);
+            self.chime = None;
+        }
+    }
+
+    /// Play the chat alert's chime ([`alert`]) at its own volume (`Sound.ChatAlert*`), starting
+    /// it again if it is still playing. **Not retail.** It sounds while the window is in the
+    /// background too; whether it started.
+    pub fn play_alert(&mut self) -> bool {
+        let volume = self.prefs.alert_volume.clamp(0.0, 1.0);
+        if !self.prefs.alert_enabled || volume <= 0.0 {
+            return false;
+        }
+        let rate = self.alert.rate();
+        let chime = self
+            .chime
+            .get_or_insert_with(|| voices::Source::mono(alert::render(rate).into(), rate))
+            .clone();
+        self.alert.stop_all();
+        let settings = voices::VoiceSettings {
+            gains: [volume, volume],
+            ..voices::VoiceSettings::of(&chime)
+        };
+        self.alert.start(chime, settings).is_some()
+    }
+
+    /// The rate the alert's chime is to be made at while it has not been made: so a caller can
+    /// make it away from the lock ([`alert::render`]) and hand it over with [`Self::give_chime`].
+    #[must_use]
+    pub fn chime_wanted(&self) -> Option<u32> {
+        self.chime.is_none().then(|| self.alert.rate())
+    }
+
+    /// The alert's chime, made at `rate`; kept only while that is still the device's rate.
+    pub fn give_chime(&mut self, samples: Vec<f32>, rate: u32) {
+        if rate == self.alert.rate() {
+            self.chime = Some(voices::Source::mono(samples.into(), rate));
+        }
+    }
+
+    /// Whether the chat alert's chime is playing.
+    #[must_use]
+    pub fn alert_playing(&self) -> bool {
+        self.alert.active() > 0
     }
 
     /// The engine in force.
@@ -292,10 +354,27 @@ impl AudioSystem {
     }
 
     /// Add the enhanced sound into a device block of `channels` interleaved channels, at the rate
-    /// [`Self::set_output_rate`] named.
+    /// [`Self::set_output_rate`] named, and the chat alert's chime, which the mute leaves alone.
     pub fn mix_device(&mut self, out: &mut [f32], channels: usize) {
         let muted = self.muted.load(std::sync::atomic::Ordering::Relaxed);
         self.stage.mix(out, channels, muted);
+        if self.alert.active() == 0 {
+            return;
+        }
+        let channels = channels.max(1);
+        let frames = out.len() / channels;
+        self.alert_scratch.clear();
+        self.alert_scratch.resize(frames * 2, 0.0);
+        self.alert.mix(&mut self.alert_scratch);
+        for f in 0..frames {
+            let (l, r) = (self.alert_scratch[2 * f], self.alert_scratch[2 * f + 1]);
+            if channels == 1 {
+                out[f] += (l + r) * 0.5;
+            } else {
+                out[f * channels] += l;
+                out[f * channels + 1] += r;
+            }
+        }
     }
 
     /// Put a wave decoded away from the lock ([`cache::decode`]) in the cache.
@@ -403,6 +482,24 @@ impl AudioSystem {
         }
     }
 
+    /// How loud the waterfalls' own sound plays ([`falls`]): the Ambient Sounds volume under
+    /// the enhanced sound, nothing under the original (which keeps retail's), while ambient
+    /// sounds are off, the output is muted, or the window is inactive and sound plays only while
+    /// it is active.
+    #[must_use]
+    pub fn falls_gain(&self) -> f32 {
+        let muted = self.muted.load(std::sync::atomic::Ordering::Relaxed);
+        if muted
+            || !self.enhanced()
+            || !self.prefs.category_enabled(Category::Ambient)
+            || !self.focus.may_start(self.prefs.only_when_active)
+        {
+            0.0
+        } else {
+            self.prefs.ambient_volume
+        }
+    }
+
     /// Play a sound type from `table_id` for the weather, from the centre at `volume` of the
     /// Weather Sounds volume. **Not retail**: the storm's thunder, which no category of
     /// retail's carries. No probability roll: a peal always sounds.
@@ -429,6 +526,7 @@ impl AudioSystem {
                 class: Class::Weather,
                 emitter: None,
                 loop_key: None,
+                kind: None,
             };
             self.stage_play(row.sound_id, play);
             return;
@@ -509,6 +607,7 @@ impl AudioSystem {
     /// takes.
     fn play_positioned(&mut self, id: DataId, at: Vec3, volume: f32, cat: Category) {
         let emitter = std::mem::take(&mut self.emitter);
+        let kind = self.kind.take();
         if !self.focus.may_start(self.prefs.only_when_active) {
             return;
         }
@@ -526,6 +625,7 @@ impl AudioSystem {
                 class,
                 emitter: emitter.object,
                 loop_key: None,
+                kind,
             };
             self.stage_play(id, play);
             return;
@@ -562,6 +662,10 @@ impl AudioSystem {
         else {
             return false;
         };
+        let play = stage::Play {
+            kind: play.kind.or(Some(Kind::Wave(id))),
+            ..play
+        };
         self.stage.play(&source, play, &self.prefs)
     }
 
@@ -569,6 +673,7 @@ impl AudioSystem {
     /// Entries 6, 7 and 8.
     fn play_from_center(&mut self, id: DataId, volume: f32, cat: Category) {
         let emitter = std::mem::take(&mut self.emitter);
+        let kind = self.kind.take();
         if self.enhanced() {
             let class = match cat {
                 Category::Interface => Class::Interface,
@@ -583,6 +688,7 @@ impl AudioSystem {
                 class,
                 emitter: None,
                 loop_key: None,
+                kind,
             };
             self.stage_play(id, play);
             return;
@@ -668,6 +774,7 @@ impl AudioSystem {
         if !table::play_probability(self.crt.next_u16(), row.probability) {
             return;
         }
+        self.kind = Some(Kind::Type(table_id, stype));
         self.play_positioned(row.sound_id, at, volume, Category::Effect);
     }
 
@@ -689,6 +796,7 @@ impl AudioSystem {
         if !table::play_probability(self.crt.next_u16(), row.probability) {
             return;
         }
+        self.kind = Some(Kind::Type(table_id, stype));
         self.play_positioned(row.sound_id, at, row.volume, Category::Effect);
     }
 
@@ -724,6 +832,7 @@ impl AudioSystem {
             return;
         }
         // Application two is inside `attenuation` for Category::Ambient.
+        self.kind = Some(Kind::Type(table_id, stype));
         self.play_positioned(row.sound_id, pos, v, Category::Ambient);
     }
 
@@ -750,6 +859,7 @@ impl AudioSystem {
         if !table::play_probability(self.crt.next_u16(), row.probability) {
             return;
         }
+        self.kind = Some(Kind::Type(table_id, stype));
         self.play_from_center(row.sound_id, v, Category::Ambient);
     }
 
@@ -779,6 +889,7 @@ impl AudioSystem {
                 if !table::play_probability(self.crt.next_u16(), row.probability) {
                     return;
                 }
+                self.kind = Some(Kind::Type(table_id, stype));
                 self.play_from_center(row.sound_id, row.volume, Category::Interface);
             }
         }
@@ -825,6 +936,7 @@ impl AudioSystem {
             },
             emitter: None,
             loop_key: None,
+            kind: Some(Kind::Type(p.stb_id, p.stype)),
         };
         let play = stage::Play {
             loop_key: (play.class == Class::Loop).then_some(key),
@@ -859,6 +971,22 @@ impl AudioSystem {
         assets: &dyn AudioAssets,
     ) {
         let loaded = |id: DataId| assets.sound_table(id).is_some();
+        // The enhanced sound makes the waterfalls' own ([`falls`]) in place of retail's.
+        let dry;
+        let cells = if self.enhanced() {
+            dry = TerrainNeighbourhood {
+                outdoors: cells.outdoors,
+                cells: cells
+                    .cells
+                    .iter()
+                    .filter(|c| c.terrain_type() != FALL_TERRAIN)
+                    .copied()
+                    .collect(),
+            };
+            &dry
+        } else {
+            cells
+        };
         let plays = self.ambient.on_position_changed(
             region,
             self.listener.pos,
@@ -1230,7 +1358,8 @@ mod tests {
     }
 
     /// The original plays in the sixteen-voice pool and counts the seventeenth sound it drops;
-    /// the enhanced sound plays on the stage, where seventeen fit.
+    /// the enhanced sound plays on the stage, where seventeen different sounds fit and one sound
+    /// plays in at most four.
     #[test]
     fn each_style_plays_in_its_own_engine_and_drops_are_counted() {
         let (mut s, _a) = system(Prefs::default());
@@ -1245,12 +1374,21 @@ mod tests {
             style: SoundStyle::Enhanced,
             ..Prefs::default()
         });
-        for _ in 0..17 {
-            s.play_wave(WAVE, Vec3::ZERO);
+        let mut assets = StubAssets::new();
+        for n in 0..17 {
+            let id = DataId(0x0A00_0100 + n);
+            assets.add_tone(id, 1000);
+            s.create_sound(id, &assets).expect("decodes");
+            s.play_wave(id, Vec3::ZERO);
         }
         assert_eq!(s.pool().active(), 0);
         assert_eq!(s.stage().active(), 17);
         assert_eq!(s.active_voices(), 17);
+        for n in 0..17u16 {
+            s.play_wave(WAVE, Vec3::new(2.0 * f32::from(n), 0.0, 0.0));
+        }
+        assert_eq!(s.stage().active(), 17 + stage::SAME_KIND);
+        assert_eq!(s.stage().stats.crowded, 17 - stage::SAME_KIND as u64);
     }
 
     /// Changing the style stops both engines and keeps the cache's samples to the engine in force.
@@ -1302,5 +1440,52 @@ mod tests {
             ..prefs
         });
         assert_eq!(s.weather_gain(), 0.0);
+    }
+
+    /// The chat alert's chime plays at its own volume, is heard with the window in the
+    /// background, and is silent with its own switch off, whatever the interface sounds' are.
+    #[test]
+    fn the_alert_follows_its_own_volume_and_sounds_in_the_background() {
+        let loudest = |s: &mut AudioSystem| {
+            let mut out = vec![0.0f32; 48_000];
+            s.mix_device(&mut out, 2);
+            out.iter().fold(0.0f32, |m, v| m.max(v.abs()))
+        };
+        let on = Prefs {
+            alert_enabled: true,
+            ..Prefs::default()
+        };
+        assert!(
+            !AudioSystem::new(Prefs::default(), 1, 1).play_alert(),
+            "off by default"
+        );
+        let mut s = AudioSystem::new(on, 1, 1);
+        s.set_output_rate(48_000);
+        s.set_focus(false);
+        assert_eq!(s.chime_wanted(), Some(48_000));
+        s.give_chime(alert::render(48_000), 48_000);
+        assert_eq!(s.chime_wanted(), None);
+        assert!(s.play_alert());
+        assert!(
+            (loudest(&mut s) - alert::PEAK).abs() < 1e-3,
+            "muted in the background"
+        );
+        s.set_prefs(Prefs {
+            alert_volume: 0.5,
+            interface_enabled: false,
+            interface_volume: 0.1,
+            ..on
+        });
+        assert!(s.play_alert());
+        assert!((loudest(&mut s) - alert::PEAK * 0.5).abs() < 1e-3);
+        s.set_prefs(Prefs::default());
+        assert!(!s.play_alert());
+        let mut s = AudioSystem::new(Prefs::default(), 1, 1);
+        s.give_chime(alert::render(44_100), 44_100);
+        assert_eq!(
+            s.chime_wanted(),
+            Some(48_000),
+            "made at a rate no longer the device's"
+        );
     }
 }

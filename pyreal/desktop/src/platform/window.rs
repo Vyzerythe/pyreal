@@ -1568,9 +1568,15 @@ fn route_window_event(
         coalesce_resized(queue, width, height);
         return;
     }
-    command_key::let_go(&event, queue);
+    let mut released = Vec::new();
+    command_key::let_go(&event, &mut released);
+    held_keys::pass(released, queue);
+    held_keys::modifiers_seen(&event, queue);
     let scale = window.scale_factor();
-    queue.extend(host_event(&event).map(|e| units.host_event(e, scale)));
+    held_keys::pass(
+        host_event(&event).map(|e| units.host_event(e, scale)),
+        queue,
+    );
 }
 
 /// What the client has been told of the window being the active one once it reads `drained`,
@@ -1946,7 +1952,7 @@ impl WindowHost for WinitWindow {
             let focused = self.shared.window.has_focus();
             let (told, tell) = focus_to_tell(told, &queue, focused);
             self.focused.set(told);
-            queue.extend(tell.map(HostEvent::Focused));
+            held_keys::pass(tell.map(HostEvent::Focused), &mut queue);
         }
         if cfg!(target_os = "macos") {
             let full = self.shared.window.fullscreen().is_some();
@@ -2070,16 +2076,18 @@ mod command_key {
         left || right
     }
 
-    /// Command let go of out of the window's sight (Command-Tab away): the modifiers say so though
-    /// no key does, so the key's release is queued here.
+    /// Command let go of out of the window's sight (Command-Tab away): the modifiers or the focus
+    /// loss say so though no key does, so the key's release is queued here.
     pub(super) fn let_go(event: &winit::event::WindowEvent, queue: &mut Vec<HostEvent>) {
-        let winit::event::WindowEvent::ModifiersChanged(mods) = event else {
-            return;
+        use winit::event::WindowEvent;
+        let lifted = match event {
+            WindowEvent::ModifiersChanged(mods) => !mods
+                .state()
+                .contains(winit::keyboard::ModifiersState::SUPER),
+            WindowEvent::Focused(false) => true,
+            _ => false,
         };
-        if !mods
-            .state()
-            .contains(winit::keyboard::ModifiersState::SUPER)
-        {
+        if lifted {
             released(queue);
         }
     }
@@ -2132,6 +2140,134 @@ mod command_key {
                 "off a Mac"
             );
             assert!(!held());
+        }
+    }
+}
+
+/// The keys the client has been told are down, and the releases and presses the window system
+/// leaves unsaid: a focus loss lets every held key go, and on a Mac the modifiers it reports
+/// are taken as the truth about Control, Shift and Alt.
+mod held_keys {
+    use pyreal_input::held::{HeldKeys, Modifier, Modifiers};
+    use pyreal_input::host::HostEvent;
+    use std::cell::RefCell;
+    use winit::keyboard::{KeyCode as K, ModifiersState as M};
+
+    thread_local! {
+        static HELD: RefCell<HeldKeys> = RefCell::new(HeldKeys::default());
+    }
+
+    /// `events` onto `queue`, noting the keys they press and let go of.
+    pub(super) fn pass(events: impl IntoIterator<Item = HostEvent>, queue: &mut Vec<HostEvent>) {
+        HELD.with_borrow_mut(|held| {
+            for e in events {
+                held.pass(e, queue);
+            }
+        });
+    }
+
+    /// A Mac's modifiers changing: a modifier let go of or pressed out of the window's sight
+    /// becomes the key event the window never sent.
+    pub(super) fn modifiers_seen(event: &winit::event::WindowEvent, queue: &mut Vec<HostEvent>) {
+        let winit::event::WindowEvent::ModifiersChanged(mods) = event else {
+            return;
+        };
+        if cfg!(target_os = "macos") {
+            HELD.with_borrow_mut(|held| reconcile(mods.state(), held, queue));
+        }
+    }
+
+    /// The releases and presses that bring `held` to `mods`. Only a Mac's window system reports
+    /// the modifiers after the key that changed them, so only there is a difference unsaid.
+    fn reconcile(mods: M, held: &mut HeldKeys, queue: &mut Vec<HostEvent>) {
+        let now = Modifiers {
+            // Command is the client's Control.
+            control: mods.intersects(M::CONTROL | M::SUPER),
+            shift: mods.contains(M::SHIFT),
+            alt: mods.contains(M::ALT),
+        };
+        queue.extend(held.release_lifted(now));
+        let unseen = [
+            (Modifier::Shift, K::ShiftLeft),
+            (Modifier::Alt, K::AltLeft),
+            (
+                Modifier::Control,
+                if mods.contains(M::SUPER) {
+                    K::SuperLeft
+                } else {
+                    K::ControlLeft
+                },
+            ),
+        ];
+        for (m, code) in unseen {
+            if now.holds(m) && !held.holds(m) {
+                let key = super::key_from_key_code(super::command_key::as_control(code, true));
+                if let Some(key) = key {
+                    let press = HostEvent::KeyboardInput {
+                        key,
+                        pressed: true,
+                        text: None,
+                    };
+                    held.pass(press, queue);
+                }
+            }
+        }
+    }
+
+    #[cfg(test)]
+    mod tests {
+        use super::*;
+        use pyreal_input::keys::Key;
+
+        fn key(code: K, pressed: bool) -> HostEvent {
+            HostEvent::KeyboardInput {
+                key: super::super::key_from_key_code(code).unwrap(),
+                pressed,
+                text: None,
+            }
+        }
+
+        #[test]
+        fn modifiers_let_go_away_are_released_and_ones_pressed_away_are_pressed() {
+            let mut held = HeldKeys::default();
+            let mut queue = Vec::new();
+            for e in [key(K::ControlLeft, true), key(K::ShiftRight, true)] {
+                held.pass(e, &mut queue);
+            }
+            queue.clear();
+            // Back with Shift let go of and Alt pressed while away.
+            reconcile(M::CONTROL | M::ALT, &mut held, &mut queue);
+            assert_eq!(queue, [key(K::ShiftRight, false), key(K::AltLeft, true)]);
+            queue.clear();
+            // What the window already said changes nothing.
+            reconcile(M::CONTROL | M::ALT, &mut held, &mut queue);
+            assert!(queue.is_empty());
+            reconcile(M::empty(), &mut held, &mut queue);
+            assert_eq!(queue, [key(K::ControlLeft, false), key(K::AltLeft, false)]);
+            assert!(held.is_empty());
+        }
+
+        #[test]
+        fn a_focus_loss_with_control_held_releases_it_before_the_focus_goes() {
+            let mut queue = Vec::new();
+            pass([key(K::ControlLeft, true), key(K::KeyW, true)], &mut queue);
+            queue.clear();
+            pass([HostEvent::Focused(false)], &mut queue);
+            assert_eq!(
+                queue,
+                [
+                    key(K::KeyW, false),
+                    HostEvent::KeyboardInput {
+                        key: Key::CONTROL_LEFT,
+                        pressed: false,
+                        text: None,
+                    },
+                    HostEvent::Focused(false),
+                ]
+            );
+            queue.clear();
+            pass([HostEvent::Focused(true)], &mut queue);
+            assert_eq!(queue, [HostEvent::Focused(true)], "nothing held on return");
         }
     }
 }

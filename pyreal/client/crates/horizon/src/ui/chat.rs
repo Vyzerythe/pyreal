@@ -1,15 +1,13 @@
-//! The log window: the game's chat windows as its tabs, and the input line.
+//! The log window: its tabs, the windows that hold them, and the input line.
 //!
-//! Each tab is one of the game's chat windows (the main one and the four floating ones), showing
-//! what that window's filter lets through, by the shared routing rule; a tab can be popped out
-//! into a window that looks as the docked one does, moved by dragging its tab, and docked again;
-//! its filter is set from its menu. A tab's filter is the game's filter for its window, the same
-//! one the Chat page of Settings sets; until the character has set one for a window, the tab has
-//! this interface's own (see [`default_filter`]). The tabs' names and the windows' opacities are
-//! this interface's settings. The input line
-//! speaks to the game's talk-focus destination, chosen from the game's own list of destinations
-//! the player may use now; what is typed is the game's chat entry, so its draft, recalled lines,
-//! replies and tells are the game's, the same in every interface.
+//! The tabs are this interface's own ([`crate::chat_tabs`]): any number of them, each showing
+//! the chat types its channels let through, by the shared routing rule's mask. Every tab stands in
+//! a window: the docked one, with the input line, or one of its own, for reading. A tab is moved
+//! along its row, to another window's row or away to a window of its own by dragging it, and its
+//! menu sets its name, channels, unread count and window. The input line speaks to the game's
+//! talk-focus destination, chosen from the game's own list of destinations the player may use now;
+//! what is typed is the game's chat entry, so its draft, recalled lines, replies and tells are the
+//! game's, the same in every interface.
 
 use pyreal_client_contract::chat::entry::{EntryAction, ReplyTarget};
 use pyreal_client_contract::chat::interface::{route, window, Routed};
@@ -20,7 +18,11 @@ use pyreal_client_model::chat_entry::{
 
 use crate::art::Family;
 use crate::draw::{Argb, Rect};
-use crate::options::{ChatOpacity, TabNames};
+use std::collections::BTreeMap;
+
+use crate::chat_rules::{ChatRules, Compiled, Verdict};
+use crate::chat_settings::ChatSettings;
+use crate::chat_tabs::{ChatTabs, Tab};
 use crate::ui::colours::{chat_colour, line_colour};
 use crate::ui::game::{BlipKind, ChatLine, ChatWindow, GameState, Relation};
 use crate::ui::hud::{chat_links, Link, LinkTarget};
@@ -79,11 +81,34 @@ impl Corner {
     }
 }
 
-/// How many chat lines the log keeps.
-const CHAT_HISTORY: usize = 400;
-
 /// The longest line the input takes.
 const MAX_LINE: usize = 250;
+
+/// An item's line typed at the caret over any selection, a space from the words either side and
+/// cut to the room `text` has.
+fn type_item(
+    input: &mut pyreal_ui_kit::input::InputFrame,
+    text: &str,
+    line: &crate::ui::paste_item::Line,
+) {
+    let chars: Vec<char> = text.chars().collect();
+    let sel = input.edit.selection();
+    let (start, end) = (sel.start.min(chars.len()), sel.end.min(chars.len()));
+    let lead = start > 0 && chars[start - 1] != ' ';
+    let trail = chars.get(end).is_some_and(|c| *c != ' ');
+    let kept = chars.len() - (end - start) + input.chars.len();
+    let room = MAX_LINE.saturating_sub(kept + usize::from(lead) + usize::from(trail));
+    let item = line.fit(room);
+    if item.is_empty() {
+        return;
+    }
+    let typed = format!(
+        "{}{item}{}",
+        if lead { " " } else { "" },
+        if trail { " " } else { "" }
+    );
+    input.chars.splice(0..0, typed.chars());
+}
 
 /// The game's chat windows, in the order the log window's tabs list them.
 pub const WINDOWS: [u32; 5] = [
@@ -359,13 +384,21 @@ fn is_command(text: &str) -> bool {
     text.starts_with(['/', '@'])
 }
 
-/// What a log tab shows: one of the game's chat windows, by its filter.
-#[derive(Debug, Clone)]
-struct View(ChatWindow);
+/// What a log tab shows: the chat types its channels let through and, in the docked window's
+/// first tab, the lines the game addressed to one of its own windows.
+#[derive(Debug, Clone, Copy)]
+struct View {
+    tab: u32,
+    channels: u64,
+    addressed: bool,
+}
 
 impl View {
     fn shows(&self, line: &ChatLine) -> bool {
-        shows_in(&self.0, line)
+        pyreal_client_contract::chat::interface::type_is_active(
+            self.channels,
+            u32::from(line.chat_type),
+        ) || (self.addressed && line.window != 0)
     }
 }
 
@@ -374,6 +407,8 @@ impl View {
 struct Unread {
     count: usize,
     tell: bool,
+    /// A line among them mentions the player.
+    mention: bool,
 }
 
 /// An unread count as a tab shows it.
@@ -428,8 +463,8 @@ pub fn default_filter(id: u32) -> u64 {
 
 /// Chat window `id`'s filter: the one the game keeps for the character, else this interface's
 /// [`default_filter`]. A kept filter that is the game's own starting filter for that window is
-/// one the game wrote back for itself, not one the player chose, and counts as none. The log
-/// window's tabs and the Chat page of Settings both show and edit this one filter.
+/// one the game wrote back for itself, not one the player chose, and counts as none. Read once,
+/// for a tab of the first five whose channels were never set.
 #[must_use]
 pub fn window_filter(state: &GameState, id: u32) -> u64 {
     state
@@ -441,31 +476,151 @@ pub fn window_filter(state: &GameState, id: u32) -> u64 {
         .map_or_else(|| default_filter(id), |(_, f)| *f)
 }
 
+/// The channels tab `id` takes while it has none of its own: one of the first five the filter
+/// the character keeps for its game window, any other nothing.
+#[must_use]
+pub fn kept_channels(state: &GameState, id: u32) -> u64 {
+    usize::try_from(id)
+        .ok()
+        .and_then(|i| i.checked_sub(1))
+        .and_then(|i| WINDOWS.get(i))
+        .map_or(0, |w| window_filter(state, *w))
+}
+
+/// The settings each tab's channels and the starting five's names come back to with Defaults:
+/// the game's five windows, docked, with this interface's filters.
+#[must_use]
+pub fn default_tabs() -> ChatTabs {
+    let mut tabs = ChatTabs::default();
+    for (t, w) in tabs.tabs.iter_mut().zip(WINDOWS) {
+        t.channels = Some(default_filter(w));
+    }
+    tabs
+}
+
+/// The character's options that choose which channels the world sends: Pyreal asks for all of
+/// them and sorts the lines into its own tabs.
+pub const LISTENING: [pyreal_client_contract::view::PlayerOption; 8] = {
+    use pyreal_client_contract::view::PlayerOption as O;
+    [
+        O::HearAllegianceChat,
+        O::HearGeneralChat,
+        O::HearTradeChat,
+        O::HearLFGChat,
+        O::HearRoleplayChat,
+        O::HearSocietyChat,
+        O::HearPKDeaths,
+        O::DisplayAllegianceLogonNotifications,
+    ]
+};
+
+/// How long a listening option asked back on waits before it is asked again, in seconds: the
+/// game's answer to the first ask takes a moment.
+const LISTEN_AGAIN: f64 = 5.0;
+
+/// The listening options that are off and that the world's era has, each to be turned on.
+#[must_use]
+pub fn listening_off(state: &GameState) -> Vec<pyreal_client_contract::view::PlayerOption> {
+    use pyreal_client_contract::options::sheet::{rows_for, PageId, Value};
+    if state.wire_1999 {
+        return Vec::new();
+    }
+    rows_for(PageId::Character)
+        .filter(|r| r.needs.met(state.era.as_ref()))
+        .filter_map(|r| match r.value {
+            Value::Option(o) if LISTENING.contains(&o) && !state.option(o) => Some(o),
+            _ => None,
+        })
+        .collect()
+}
+
 /// The menu open over the log window.
 #[derive(Debug, Clone, PartialEq)]
 enum Menu {
     /// The talk-focus destinations, and in Modern the recent tells.
     Focus,
-    /// What can be done with a name clicked in the lines, opened at the pointer.
-    /// `at` is where the window the name is in drew it: the docked one before the HUD layout
-    /// placed it.
-    Name {
-        name: String,
+    /// What can be done with line number `line` (counted from the first the log kept), and with
+    /// `name` when it was opened on a name in it, opened at the pointer. `at` is where the window
+    /// the line is in drew it: the docked one before the HUD layout placed it. `open` is the row
+    /// whose list shows under it.
+    Line {
+        name: Option<String>,
+        line: usize,
         at: (f32, f32),
         docked: bool,
+        open: Option<u8>,
     },
-    /// A tab's menu, opened over `at` (its tab bar, or its popped-out window's header): pop it
-    /// out or dock it, and its filter. A docked tab's bar is where the docked window drew it,
-    /// before the HUD layout placed the window.
-    Tab { slot: usize, at: Rect, docked: bool },
+    /// Tab `tab`'s menu, opened over `at` (its window's tab bar): its name, channels, unread count
+    /// and window, and Remove Tab. A docked tab's bar is where the docked window drew it, before
+    /// the HUD layout placed the window. `windows` is its list of windows, opened.
+    Tab {
+        tab: u32,
+        at: Rect,
+        docked: bool,
+        windows: bool,
+    },
+    /// The tabs window `window`'s row has no room for, over `at` as [`Menu::Tab`]'s.
+    More { window: u32, at: Rect, docked: bool },
 }
+
+/// A row of the menu over a line.
+#[derive(Debug, Clone)]
+enum LineItem {
+    /// A row that does something: its caption, whether it can be chosen, its colour, and what.
+    Act(String, bool, Argb, LineAct),
+    /// Words that only say something.
+    Caption(String),
+    /// The text a rule made from the line would look for.
+    Pattern(String),
+    /// A rule between the rows.
+    Gap,
+}
+
+/// What a row of the menu over a line does.
+#[derive(Debug, Clone, PartialEq)]
+enum LineAct {
+    Tell,
+    Select(Option<pyreal_primitives::ObjectId>),
+    AddFriend,
+    Squelch,
+    CopyName,
+    CopyLine,
+    Waypoint(String),
+    /// Shows or hides the list under row 1 (Move Them To), 2 (Also Show Them In) or 3 (Colour
+    /// Them).
+    Expand(u8),
+    /// A rule for lines like it, moving them to a tab or also showing them in one; a new tab for
+    /// `None`.
+    MoveTo(Option<u32>),
+    Also(Option<u32>),
+    Hide,
+    Colour(crate::chat_rules::Swatch),
+}
+
+/// A tab held by the pointer: dragged along its row, to another window's row or away from every
+/// window, or, the only tab of a window of its own, moving that window.
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct TabDrag {
+    tab: u32,
+    /// The window it was in.
+    from: u32,
+    /// Where it was pressed, on the screen.
+    press: (f32, f32),
+    /// It has moved far enough from the press to be a drag.
+    started: bool,
+    /// It moves its window, as the window's only tab.
+    moves_window: bool,
+}
+
+/// The id of the tab menu's name box.
+const NAME_FIELD: u32 = 0x0C4A_7100;
 
 /// A stretch of the log selected with the pointer, from where the press was to where the pointer
 /// went: each end a line, counted from the first line the log ever kept, and a character in it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 struct LogSelection {
-    /// The window it is in, as [`windows_of`] lists them.
-    slot: usize,
+    /// The tab it is in.
+    tab: u32,
     anchor: (usize, usize),
     end: (usize, usize),
     /// The press is still being dragged.
@@ -483,27 +638,87 @@ impl LogSelection {
     }
 }
 
-/// One wrapped row of a log window: its colour, its text and links, the line it is from and
-/// where in that line it starts.
-type Row = (Argb, String, Vec<Link>, usize, usize);
+/// One wrapped row of a log window.
+#[derive(Debug, Clone)]
+struct Row {
+    colour: Argb,
+    text: String,
+    links: Vec<Link>,
+    /// The line it is from, counted from the first line the log ever kept, and where in that
+    /// line's shown text it starts.
+    at: usize,
+    from: usize,
+    /// Stretches drawn in a colour of their own: the timestamp and the words that mention the
+    /// player.
+    marks: Vec<(usize, usize, Argb)>,
+    /// A band of this colour is drawn behind it.
+    band: Option<Argb>,
+}
+
+/// A line as the log shows it: its time before it, its links, and its marks.
+struct Shown {
+    text: String,
+    links: Vec<Link>,
+    marks: Vec<(usize, usize, Argb)>,
+    /// A rule's colour for the whole line.
+    colour: Option<Argb>,
+    /// The band behind it: a rule's, or the highlight of a line that mentions the player.
+    band: Option<Argb>,
+}
+
+/// The colour a line's timestamp is drawn in.
+const STAMP_COLOUR: Argb = 0xFF8A_9499;
+
+/// Whether a line of chat type `ty` is a player speaking, whose words may mention the player:
+/// a Dereth Network channel's (8) too.
+const fn is_speech(ty: u8) -> bool {
+    matches!(ty, 2 | 3 | 8 | 10 | 11 | 18 | 19 | 27..=32)
+}
+
+/// A window's tab bar as drawn, on the screen: its window, the bar, and each tab's number and
+/// rect.
+type Bar = (u32, Rect, Vec<(u32, Rect)>);
+
+/// Where each window was moved and how large it was made this session, by window number.
+type Places = (BTreeMap<u32, (f32, f32)>, BTreeMap<u32, (f32, f32)>);
 
 /// The log window's state across frames.
 #[derive(Debug, Default)]
 pub struct ChatLog {
     lines: Vec<ChatLine>,
-    /// The tab shown in the docked window.
-    tab: usize,
-    /// Each tab's scroll, in lines from the newest: the game's five windows.
-    scroll: Vec<usize>,
+    /// The tab each window shows, by window number.
+    shown: BTreeMap<u32, u32>,
+    /// Each tab's scroll, in lines from the newest.
+    scroll: BTreeMap<u32, usize>,
     /// The newest line each tab has shown, counted from the first line the log kept.
-    seen: Vec<usize>,
+    seen: BTreeMap<u32, usize>,
     /// How the input line works, from this interface's settings.
     pub style: ChatStyle,
+    /// How the log reads, from this interface's settings.
+    pub look: ChatSettings,
+    /// How it reads this frame: as the settings say, or as before them where the world turns
+    /// them off.
+    reads: ChatSettings,
+    /// When each line came, in seconds of local time, beside the lines.
+    times: Vec<i64>,
+    /// The settings folder, under which the chat is saved when the settings say so.
+    pub settings_dir: Option<std::path::PathBuf>,
+    /// The language filter last told to the game.
+    language_told: Option<bool>,
+    /// The chat rules, from this interface's settings.
+    pub rules: ChatRules,
+    /// The world lets the rules run.
+    rules_on: bool,
+    /// The rules made ready, and the rules, tabs and switch they were made from.
+    compiled: Compiled,
+    judged_from: Option<(ChatRules, ChatTabs, bool)>,
+    /// What the rules did with each line, beside the lines.
+    verdicts: Vec<Verdict>,
+    /// How many of the lines kept each rule was the first to act on, by its number.
+    pub rule_counts: BTreeMap<u32, usize>,
     /// In Modern, the person the input line tells, kept after sending until another channel is
     /// chosen.
     tell: Option<String>,
-    /// Which tabs show their unread count, from this interface's settings.
-    pub unread_shown: [bool; 5],
     /// A recalled line is on its way from the game, which takes its tell or leaves it.
     recalling: bool,
     /// A name filled by Tab is on its way from the game.
@@ -511,8 +726,8 @@ pub struct ChatLog {
     /// The tell line Tab last filled, before it became the chip: Tab on the chip with nothing
     /// typed goes on through the same names.
     cycle_from: Option<String>,
-    /// The windows popped out of the dock, each a window of its own.
-    floating: [kit::WindowState; 5],
+    /// The windows other than the docked one, by number: where each stands and whether it is held.
+    floating: BTreeMap<u32, kit::WindowState>,
     /// The input line, while it is open, and its text as last told to the game.
     typing: Option<String>,
     told: String,
@@ -520,9 +735,13 @@ pub struct ChatLog {
     me: String,
     /// The line was opened by the `/` key, whose own typed `/` is still to come and is dropped.
     slash_typed: bool,
+    /// An item's line to type at the caret next frame (Paste to Chat).
+    inserting: Option<crate::ui::paste_item::Line>,
     menu: Option<Menu>,
     /// The menu was opened by a press not yet let go.
     menu_fresh: bool,
+    /// The tab menu's name box has the keys while this holds its id.
+    name_focus: u32,
     /// Where the docked window is on screen, after the HUD layout has placed it.
     pub dock: Rect,
     /// Where the input line's text was drawn.
@@ -531,18 +750,20 @@ pub struct ChatLog {
     dropped: usize,
     /// The text selected in a window's lines.
     selection: Option<LogSelection>,
-    /// The tabs' names, from this interface's settings.
-    pub tab_names: TabNames,
-    /// How opaque the windows' grounds are, from this interface's settings.
-    pub opacity: ChatOpacity,
-    /// Where each tab popped out was last put, in layout units, from this interface's settings;
-    /// the main tab's is how far the docked window stands from its own place.
-    pub popped_saved: [Option<(f32, f32)>; 5],
-    /// Where each popped-out tab stands while it is out, in layout units, once it is moved; the
-    /// main tab's is how far the docked window stands from its own place.
-    placed: [Option<(f32, f32)>; 5],
-    /// Where each popped-out tab's window was drawn last.
-    popped_rects: [Option<Rect>; 5],
+    /// The tabs and the windows holding them, from this interface's settings, with what this
+    /// session changed in them.
+    pub tabs: ChatTabs,
+    /// The world lets the tabs stand in windows of their own; without it every tab is docked.
+    windows_on: bool,
+    /// Where each window other than the docked one stands while this session moved it, in layout
+    /// units; the docked window's (0) is how far it stands from its own place.
+    placed: BTreeMap<u32, (f32, f32)>,
+    /// Where each window other than the docked one was drawn last.
+    popped_rects: BTreeMap<u32, Rect>,
+    /// Each window's tab bar and its tabs as drawn this frame, on the screen, and as drawn the
+    /// frame before.
+    bars: Vec<Bar>,
+    last_bars: Vec<Bar>,
     /// Where the open menu was drawn last.
     menu_rect: Option<Rect>,
     /// HUD Layout's Reset put the windows back where they start: the places and sizes kept in
@@ -554,17 +775,16 @@ pub struct ChatLog {
     places_unsaved: bool,
     /// HUD Layout's Save: the places and sizes are to be kept in the settings.
     write_places: bool,
-    /// How large the player made each log window, in layout units, from this interface's
-    /// settings: the docked window's (by the main tab), then each tab's popped out.
-    pub sizes_saved: [Option<(f32, f32)>; 5],
     /// How large each log window is made while this session resizes it, in layout units.
-    sizes: [Option<(f32, f32)>; 5],
+    sizes: BTreeMap<u32, (f32, f32)>,
     /// The log window being resized, the corner it is held by, and how far the pointer is from
     /// that corner.
-    resizing: Option<(usize, Corner, (f32, f32))>,
-    /// The HUD Layout window is open: the popped-out tabs are moved and sized as its elements.
+    resizing: Option<(u32, Corner, (f32, f32))>,
+    /// A tab held by the pointer.
+    drag: Option<TabDrag>,
+    /// The HUD Layout window is open: the other windows are moved and sized as its elements.
     pub editing: bool,
-    /// Where the docked window would stand with no HUD layout: what the popped-out tabs' column
+    /// Where the docked window would stand with no HUD layout: what the other windows' column
     /// stands over.
     home: Rect,
     /// Where the docked window's lines are, as it drew them before the HUD layout placed it.
@@ -572,29 +792,86 @@ pub struct ChatLog {
     /// Where the tabs, the open menu's controls and the web links were drawn this frame, by their
     /// captions (a link's is its address): what a scripted run or a test clicks.
     controls: Vec<(String, Rect)>,
+    /// The first five tabs that had no channels took the character's kept filters.
+    carried: bool,
+    /// When each listening option was last asked back on, by its place in [`LISTENING`].
+    asked_on: [Option<f64>; 8],
+    /// The channels the player left, from this interface's settings: their lines are hidden.
+    pub left: std::collections::BTreeSet<crate::ui::channels::Channel>,
+    /// When the chat last called for an alert, in seconds of the interface's clock.
+    alerted: Option<f64>,
 }
 
-/// Where each popped-out tab stands and how large each log window is, as this session moved them.
-type Places = ([Option<(f32, f32)>; 5], [Option<(f32, f32)>; 5]);
+/// The least time between two chat alerts, in seconds.
+pub const ALERT_GAP: f64 = 3.0;
+
+/// Whether `line` is a tell another player sent the player, an admin's too. The game writes the
+/// sender as a clickable `<Tell:IIDString:id:name>` name only when its id is in the players' range
+/// ([`CLICKABLE_PLAYER_IDS`](pyreal_client_model::chat::composition::CLICKABLE_PLAYER_IDS)), as
+/// retail does, so an NPC's tell, the player's own and a tell in a language they can't read are
+/// not one.
+#[must_use]
+pub fn is_player_tell(line: &ChatLine) -> bool {
+    use pyreal_client_model::chat::composition::CLICKABLE_PLAYER_IDS;
+    use pyreal_client_model::chat::text_type::{ADMIN_TELL, SPEECH_DIRECT};
+    let ty = u32::from(line.chat_type);
+    (ty == SPEECH_DIRECT || ty == ADMIN_TELL)
+        && line
+            .text
+            .trim_start()
+            .strip_prefix("<Tell:IIDString:")
+            .and_then(|rest| rest.split_once(':'))
+            .and_then(|(id, _)| id.parse::<u32>().ok())
+            .is_some_and(|id| CLICKABLE_PLAYER_IDS.contains(&id))
+}
 
 impl ChatLog {
-    /// Take this frame's lines, the game's `@clear`, and what the game did to the entry.
-    pub fn take(&mut self, state: &GameState, keep: impl Fn(&ChatLine) -> bool) {
+    /// Take this frame's lines, the game's `@clear`, and what the game did to the entry; and the
+    /// alert they call for at `time`, in seconds ([`Self::alert`]).
+    pub fn take(
+        &mut self,
+        state: &GameState,
+        time: f64,
+        keep: impl Fn(&ChatLine) -> bool,
+    ) -> Option<UiRequest> {
         if state.chat_cleared {
             self.dropped += self.lines.len();
             self.lines.clear();
-            self.scroll.iter_mut().for_each(|s| *s = 0);
+            self.times.clear();
+            self.verdicts.clear();
+            self.rule_counts.clear();
+            self.scroll.values_mut().for_each(|s| *s = 0);
             self.selection = None;
         }
+        let now = i64::try_from(state.wall).unwrap_or(0) + i64::from(state.utc_offset);
+        self.save_lines(state, now);
+        let from = self.lines.len();
         self.lines
             .extend(state.new_chat.iter().filter(|l| keep(l)).cloned());
+        self.times.resize(self.lines.len(), now);
+        let added = self.lines.len() - from;
+        for i in from..self.lines.len() {
+            let v = self.judge(&self.lines[i]);
+            if let Some(by) = v.by {
+                *self.rule_counts.entry(by).or_insert(0) += 1;
+            }
+            self.verdicts.push(v);
+        }
         self.fit_slots();
-        if self.lines.len() > CHAT_HISTORY {
-            let extra = self.lines.len() - CHAT_HISTORY;
+        let kept = self.reads.lines_kept.max(1);
+        if self.lines.len() > kept {
+            let extra = self.lines.len() - kept;
             self.lines.drain(..extra);
+            self.times.drain(..extra.min(self.times.len()));
+            for v in self.verdicts.drain(..extra.min(self.verdicts.len())) {
+                if let Some(n) = v.by.and_then(|by| self.rule_counts.get_mut(&by)) {
+                    *n = n.saturating_sub(1);
+                }
+            }
             self.dropped += extra;
         }
         self.me.clone_from(&state.name);
+        let alert = self.alert(self.lines.len().saturating_sub(added), time);
         for update in &state.chat_entry {
             if update.window != window::MAIN {
                 continue;
@@ -616,17 +893,222 @@ impl ChatLog {
                 self.completing = false;
                 self.typing = Some(text);
                 self.told.clone_from(&update.text);
+                self.name_focus = 0;
             }
         }
+        alert
+    }
+
+    /// Whether the lines from `from` call for the alert's chime, as the settings ask. A tell
+    /// another player sends calls ([`is_player_tell`]), and a line
+    /// that mentions the player; any other tell, or a line hidden by a channel left or a rule,
+    /// does not. Never sooner than [`ALERT_GAP`] after the last.
+    fn alert(&mut self, from: usize, now: f64) -> Option<UiRequest> {
+        let words = self.reads.mention_words(&self.me);
+        let (mut tell, mut mention) = (false, false);
+        for (i, line) in self.lines.iter().enumerate().skip(from) {
+            if crate::ui::channels::hidden(&self.left, line.chat_type)
+                || self.verdicts.get(i).is_some_and(|v| v.hidden)
+            {
+                continue;
+            }
+            // An NPC's tell never calls, even one that names the player.
+            let tell_type = matches!(u32::from(line.chat_type), 3 | 0x1F);
+            if tell_type && !is_player_tell(line) {
+                continue;
+            }
+            tell |= tell_type;
+            mention |= self.mentions(line, &words);
+        }
+        if !self.look.alert_sound.calls(tell, mention)
+            || self.alerted.is_some_and(|t| now - t < ALERT_GAP)
+        {
+            return None;
+        }
+        self.alerted = Some(now);
+        Some(UiRequest::ChatAlert)
     }
 
     /// Gives every tab a scroll and a mark of the lines it has shown, a new tab having seen them
-    /// all.
+    /// all, and lets a removed tab's go.
     fn fit_slots(&mut self) {
-        let n = WINDOWS.len();
         let end = self.dropped + self.lines.len();
-        self.scroll.resize(n, 0);
-        self.seen.resize(n, end);
+        let ids: Vec<u32> = self.tabs.tabs.iter().map(|t| t.id).collect();
+        self.scroll.retain(|id, _| ids.contains(id));
+        self.seen.retain(|id, _| ids.contains(id));
+        for id in ids {
+            self.scroll.entry(id).or_insert(0);
+            self.seen.entry(id).or_insert(end);
+        }
+    }
+
+    /// This frame's lines written to the day's chat file, when the settings say to save them:
+    /// every line, a hidden one too, its time before it. Under the settings folder, in
+    /// `logs/chat/<world>/<character>/<date>.txt`.
+    fn save_lines(&self, state: &GameState, now: i64) {
+        use std::io::Write as _;
+        if !self.reads.save_log || state.new_chat.is_empty() || !state.in_world {
+            return;
+        }
+        let Some(dir) = &self.settings_dir else {
+            return;
+        };
+        let world = state.world.as_deref().unwrap_or(&state.address);
+        let (y, m, d) = crate::chat_settings::civil_date(now.div_euclid(86_400));
+        let dir = dir
+            .join("logs")
+            .join("chat")
+            .join(crate::chat_settings::folder_name(world))
+            .join(crate::chat_settings::folder_name(&state.name));
+        if std::fs::create_dir_all(&dir).is_err() {
+            return;
+        }
+        let Ok(mut file) = std::fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(dir.join(format!("{y:04}-{m:02}-{d:02}.txt")))
+        else {
+            return;
+        };
+        let stamp = crate::chat_settings::Timestamps::Seconds
+            .write(now)
+            .unwrap_or_default();
+        for line in &state.new_chat {
+            let _ = writeln!(file, "[{stamp}] {}", chat_links(&line.text).0);
+        }
+    }
+
+    /// The folder the chat is saved in, under the settings folder `dir`.
+    #[must_use]
+    pub fn log_folder(dir: &std::path::Path) -> std::path::PathBuf {
+        dir.join("logs").join("chat")
+    }
+
+    /// Line `i` of the log as it shows: its time before it when timestamps are on, its links,
+    /// and the words of `words` that mention the player in `mention`'s colour.
+    fn shown(&self, i: usize, line: &ChatLine, words: &[String], mention: Argb) -> Shown {
+        let (mut text, mut links) = line_links(line);
+        let mut marks: Vec<(usize, usize, Argb)> = Vec::new();
+        if is_speech(line.chat_type)
+            && !crate::ui::colours::is_own_line(line.chat_type, &line.text, &self.me)
+        {
+            for w in words {
+                for (s, e) in crate::chat_settings::find_word(&text, w) {
+                    marks.push((s, e, mention));
+                }
+            }
+        }
+        let is_mention = !marks.is_empty();
+        let verdict = self.verdicts.get(i);
+        if let Some(v) = verdict {
+            for f in &v.found {
+                if !marks.iter().any(|(a, b, _)| *a < f.1 && f.0 < *b) {
+                    marks.push(*f);
+                }
+            }
+        }
+        if let Some(stamp) = self
+            .times
+            .get(i)
+            .and_then(|t| self.reads.timestamps.write(*t))
+        {
+            let n = stamp.chars().count() + 1;
+            text = format!("{stamp} {text}");
+            for l in &mut links {
+                l.0 += n;
+                l.1 += n;
+            }
+            for m in &mut marks {
+                m.0 += n;
+                m.1 += n;
+            }
+            marks.insert(0, (0, n - 1, STAMP_COLOUR));
+        }
+        marks.sort_by_key(|m| m.0);
+        let rule_band = verdict.and_then(|v| v.band);
+        Shown {
+            text,
+            links,
+            marks,
+            colour: verdict.and_then(|v| v.line),
+            band: rule_band.or_else(|| is_mention.then(|| crate::draw::with_alpha(mention, 0.2))),
+        }
+    }
+
+    /// Whether `line` is another player's that mentions the player.
+    fn mentions(&self, line: &ChatLine, words: &[String]) -> bool {
+        is_speech(line.chat_type)
+            && !crate::ui::colours::is_own_line(line.chat_type, &line.text, &self.me)
+            && words
+                .iter()
+                .any(|w| !crate::chat_settings::find_word(&chat_links(&line.text).0, w).is_empty())
+    }
+
+    /// What the rules do with `line`, judged on its text without the game's tags.
+    fn judge(&self, line: &ChatLine) -> Verdict {
+        if self.compiled.is_empty() {
+            return Verdict::default();
+        }
+        self.compiled
+            .judge(line.chat_type, &chat_links(&line.text).0)
+    }
+
+    /// When the rules, the tabs or the world's word on rules changed, the rules are made ready
+    /// again and every kept line is judged again: a new rule sorts what the log already holds.
+    fn rejudge(&mut self) {
+        let from = (self.rules.clone(), self.tabs.clone(), self.rules_on);
+        if self.judged_from.as_ref() == Some(&from) {
+            return;
+        }
+        self.compiled = if self.rules_on {
+            Compiled::new(&self.rules, &self.tabs)
+        } else {
+            Compiled::default()
+        };
+        self.judged_from = Some(from);
+        self.rule_counts.clear();
+        let verdicts: Vec<Verdict> = self.lines.iter().map(|l| self.judge(l)).collect();
+        for v in &verdicts {
+            if let Some(by) = v.by {
+                *self.rule_counts.entry(by).or_insert(0) += 1;
+            }
+        }
+        self.verdicts = verdicts;
+    }
+
+    /// Whether line `i`, `line`, shows in the tab `view` is of: as the rules sent it, else as the
+    /// tab's channels take it.
+    fn shows(&self, view: View, i: usize, line: &ChatLine) -> bool {
+        if crate::ui::channels::hidden(&self.left, line.chat_type) {
+            return false;
+        }
+        let channels = view.shows(line);
+        self.verdicts
+            .get(i)
+            .map_or(channels, |v| v.shows_in(view.tab, channels))
+    }
+
+    /// A `/join` or `/leave` typed: the channel's lines shown or hidden in every tab, kept in the
+    /// settings, and said in the chat. Nothing is sent to the world.
+    fn join_or_leave(&mut self, listen: crate::ui::channels::Listen, out: &mut Outcome) {
+        use crate::ui::channels::Listen;
+        match listen {
+            Listen::Join(c) => self.left.remove(&c),
+            Listen::Leave(c) => self.left.insert(c),
+        };
+        out.settings
+            .push(("chat-left".into(), crate::ui::channels::word(&self.left)));
+        out.requests.push(UiRequest::DisplayChatText {
+            feedback: pyreal_client_contract::feedback::Feedback::LOCAL,
+            channel: pyreal_client_model::chat::text_type::DEFAULT,
+            text: crate::ui::channels::said(listen),
+        });
+    }
+
+    /// Add `rule` after the others and keep the rules.
+    fn add_rule(&mut self, rule: crate::chat_rules::Rule, out: &mut Outcome) {
+        self.rules.add(rule);
+        out.settings.extend(self.rules.entries());
     }
 
     /// The line as the game keeps it: in a tell, the `@tell` line with the person in front.
@@ -648,6 +1130,7 @@ impl ChatLog {
             }
         }
         self.typing = Some(text);
+        self.name_focus = 0;
     }
 
     /// Put `text` on the input line after what is typed, opening the line on the game's `draft`
@@ -671,14 +1154,39 @@ impl ChatLog {
         }
     }
 
+    /// Put an item's line on the input line at the caret, opening the line on the game's `draft`
+    /// with the line after it if it is closed. Nothing is sent.
+    pub fn paste_item(&mut self, line: crate::ui::paste_item::Line, draft: &str) {
+        if self.typing.is_some() {
+            self.inserting = Some(line);
+            return;
+        }
+        let mut text = draft.to_owned();
+        let space = !text.is_empty() && !text.ends_with(' ');
+        let item = line.fit(MAX_LINE.saturating_sub(text.chars().count() + usize::from(space)));
+        if space && !item.is_empty() {
+            text.push(' ');
+        }
+        text.push_str(&item);
+        self.open(text);
+        // The game is told the new line as a draft next frame.
+        self.told.clear();
+    }
+
     /// Whether the input line is open.
     #[must_use]
     pub fn typing(&self) -> bool {
         self.typing.is_some()
     }
 
-    /// Where the control captioned `label` was drawn this frame: a docked tab by its name, a
-    /// check box or the button of the open tab menu, or a web link in the lines by its address.
+    /// Whether the keys are the log's: its input line is open or a tab's name is being typed.
+    #[must_use]
+    pub fn has_text_focus(&self) -> bool {
+        self.typing.is_some() || self.name_focus != 0
+    }
+
+    /// Where the control captioned `label` was drawn this frame: a tab by its name, a check box
+    /// or the button of the open tab menu, or a web link in the lines by its address.
     #[must_use]
     pub fn control(&self, label: &str) -> Option<Rect> {
         self.controls
@@ -687,28 +1195,25 @@ impl ChatLog {
             .map(|(_, r)| *r)
     }
 
-    /// Where popped-out tab `slot`'s window is: its tab bar's top-left, once drawn.
+    /// Where window `window` (not the docked one) is: its tab bar's top-left, once drawn.
     #[must_use]
-    pub fn popped_at(&self, slot: usize) -> Option<(f32, f32)> {
-        self.floating
-            .get(slot)
-            .filter(|w| w.open)
-            .and_then(|w| w.pos)
+    pub fn popped_at(&self, window: u32) -> Option<(f32, f32)> {
+        self.floating.get(&window).and_then(|w| w.pos)
     }
 
-    /// Put every popped-out tab back in its own place in the column over the docked window, the
-    /// docked window back in its own place, and every log window back to its first size, until
-    /// HUD Layout is saved or put back.
+    /// Put every window back in its own place in the column over the docked window, the docked
+    /// window back in its own place, and every log window back to its first size, until HUD
+    /// Layout is saved or put back.
     pub fn reset_places(&mut self) {
-        self.placed = [None; 5];
-        self.sizes = [None; 5];
+        self.placed.clear();
+        self.sizes.clear();
         self.forgotten = true;
         self.places_unsaved = true;
     }
 
     /// The HUD Layout window opened: what it changes can be put back to this.
     pub fn begin_layout(&mut self) {
-        self.layout_from = Some((self.placed, self.sizes));
+        self.layout_from = Some((self.placed.clone(), self.sizes.clone()));
         self.places_unsaved = false;
     }
 
@@ -722,7 +1227,7 @@ impl ChatLog {
     pub fn save_places(&mut self) {
         self.write_places = true;
         self.places_unsaved = false;
-        self.layout_from = Some((self.placed, self.sizes));
+        self.layout_from = Some((self.placed.clone(), self.sizes.clone()));
     }
 
     /// Put back the places and sizes as they stood when HUD Layout opened or last saved.
@@ -735,37 +1240,38 @@ impl ChatLog {
         self.places_unsaved = false;
     }
 
-    /// Where popped-out tab `slot` was last put, as the settings keep it, unless HUD Layout's
-    /// Reset is waiting to be saved.
-    fn kept_place(&self, slot: usize) -> Option<(f32, f32)> {
-        self.popped_saved[slot].filter(|_| !self.forgotten)
+    /// Where window `window` was last put, as the settings keep it, unless HUD Layout's Reset is
+    /// waiting to be saved.
+    fn kept_place(&self, window: u32) -> Option<(f32, f32)> {
+        self.tabs.place(window).at.filter(|_| !self.forgotten)
     }
 
-    /// How large log window `slot` was last made, as the settings keep it, unless HUD Layout's
+    /// How large window `window` was last made, as the settings keep it, unless HUD Layout's
     /// Reset is waiting to be saved.
-    fn kept_size(&self, slot: usize) -> Option<(f32, f32)> {
-        self.sizes_saved[slot].filter(|_| !self.forgotten)
+    fn kept_size(&self, window: u32) -> Option<(f32, f32)> {
+        self.tabs.place(window).size.filter(|_| !self.forgotten)
     }
 
-    /// How large log window `slot` is now, in screen pixels at scale `k`: the docked window's
-    /// (by the main tab) or a tab's popped out, its tab included.
+    /// How large log window `window` is now, in screen pixels at scale `k`, its tabs included.
     #[must_use]
-    pub fn window_size(&self, slot: usize, k: f32) -> (f32, f32) {
-        self.sizes[slot]
-            .or(self.kept_size(slot))
-            .map_or_else(|| self.default_size(slot, k), |(w, h)| (w * k, h * k))
+    pub fn window_size(&self, window: u32, k: f32) -> (f32, f32) {
+        self.sizes
+            .get(&window)
+            .copied()
+            .or(self.kept_size(window))
+            .map_or_else(|| self.default_size(window, k), |(w, h)| (w * k, h * k))
     }
 
-    /// How large log window `slot` starts: the docked window as it stands, a popped-out tab as
-    /// the docked window's lines and a tab over them.
-    fn default_size(&self, slot: usize, k: f32) -> (f32, f32) {
-        let h = if slot == 0 { 230.0 } else { 24.0 + 180.0 };
+    /// How large log window `window` starts: the docked window as it stands, another as the
+    /// docked window's lines and a tab over them.
+    fn default_size(&self, window: u32, k: f32) -> (f32, f32) {
+        let h = if window == 0 { 230.0 } else { 24.0 + 180.0 };
         (self.home.w, h * k)
     }
 
     /// The smallest a log window may be made, in screen pixels at scale `k`.
-    fn smallest(slot: usize, k: f32) -> (f32, f32) {
-        (200.0 * k, if slot == 0 { 120.0 } else { 100.0 } * k)
+    fn smallest(window: u32, k: f32) -> (f32, f32) {
+        (200.0 * k, if window == 0 { 120.0 } else { 100.0 } * k)
     }
 
     /// The open menu, as it was last drawn: what is under it does not have the pointer.
@@ -774,41 +1280,86 @@ impl ChatLog {
         self.menu.as_ref().and(self.menu_rect)
     }
 
-    /// The popped-out tabs' windows as they were last drawn: what is under them does not
-    /// have the pointer.
+    /// The windows other than the docked one as they were last drawn: what is under them does
+    /// not have the pointer.
     #[must_use]
     pub fn popped_rects(&self) -> Vec<Rect> {
-        (0..5)
-            .filter(|i| self.floating[*i].open)
-            .filter_map(|i| self.popped_rects[i])
+        self.windows()
+            .iter()
+            .filter_map(|w| self.popped_rects.get(w).copied())
             .collect()
     }
 
-    /// Where tab `slot` stands popped out until it is put elsewhere: in a column over the docked
-    /// window at its left edge, the second tab at the top and the fifth just above the docked
-    /// window, each a window's height and a small gap apart; in screen pixels at scale `k`.
+    /// Where window `window` stands until it is put elsewhere: in a column over the docked
+    /// window at its left edge, the first just above it and each next one above that, a window's
+    /// height and a small gap apart; in screen pixels at scale `k`.
     #[must_use]
-    pub fn popped_default(&self, slot: usize, k: f32) -> (f32, f32) {
+    pub fn popped_default(&self, window: u32, k: f32) -> (f32, f32) {
         let d = self.home;
         let whole = self.default_size(1, k).1;
         #[allow(clippy::cast_precision_loss)]
-        let above = (5 - slot.clamp(1, 4)) as f32;
+        let above = window.clamp(1, 8) as f32;
         (d.x, d.y - above * (whole + 8.0 * k))
     }
 
-    /// The tab the docked window shows, as the log window's tabs number them.
+    /// The tab the docked window shows.
     #[must_use]
-    pub fn shown_tab(&self) -> usize {
-        self.tab
+    pub fn shown_tab(&self) -> u32 {
+        self.shown_in(0)
+    }
+
+    /// The window tab `tab` stands in as drawn: its own, or the docked one while the world keeps
+    /// every tab docked.
+    #[must_use]
+    pub fn window_of(&self, tab: u32) -> Option<u32> {
+        let t = self.tabs.tab(tab)?;
+        Some(if self.windows_on { t.window } else { 0 })
+    }
+
+    /// The windows drawn, the docked one first.
+    #[must_use]
+    pub fn windows(&self) -> Vec<u32> {
+        if self.windows_on {
+            self.tabs.windows()
+        } else {
+            vec![0]
+        }
+    }
+
+    /// The tabs window `window` holds as drawn, in order.
+    fn tabs_in(&self, window: u32) -> Vec<u32> {
+        self.tabs
+            .tabs
+            .iter()
+            .filter(|t| self.window_of(t.id) == Some(window))
+            .map(|t| t.id)
+            .collect()
+    }
+
+    /// The tab window `window` shows: the one last chosen there, else its first.
+    fn shown_in(&self, window: u32) -> u32 {
+        let ids = self.tabs_in(window);
+        self.shown
+            .get(&window)
+            .copied()
+            .filter(|t| ids.contains(t))
+            .or_else(|| ids.first().copied())
+            .unwrap_or(0)
+    }
+
+    /// The tabs as they now stand, to be kept in the settings.
+    fn save(&self, out: &mut Outcome) {
+        out.settings.extend(self.tabs.entries());
     }
 
     /// Open `menu`, from a press not yet let go.
     fn open_menu(&mut self, menu: Menu) {
         self.menu = Some(menu);
         self.menu_fresh = true;
+        self.name_focus = 0;
     }
 
-    /// Whether a tab's menu is open, titled Filters.
+    /// Whether a tab's menu is open.
     #[must_use]
     pub fn filters_open(&self) -> bool {
         matches!(self.menu, Some(Menu::Tab { .. }))
@@ -832,22 +1383,101 @@ impl ChatLog {
         &self.lines
     }
 
-    /// Which windows are popped out.
-    #[must_use]
-    pub fn floating(&self) -> [bool; 5] {
-        self.floating.map(|w| w.open)
+    /// Put tab `tab` in window `to`, or a new window for `None`, as its menu's Window list does;
+    /// the docked window's only tab stays. The window it went to.
+    pub fn move_tab(&mut self, tab: u32, to: Option<u32>, out: &mut Outcome) -> Option<u32> {
+        if to != Some(0) && !self.windows_on {
+            return None;
+        }
+        let w = self.tabs.move_to(tab, to)?;
+        self.shown.insert(w, tab);
+        self.save(out);
+        Some(w)
     }
 
-    /// Pop tab `slot` out of the dock (`open`) or dock it again, as its menu's button does. The
-    /// main tab stays docked.
-    pub fn pop_out(&mut self, slot: usize, open: bool, time: f64) {
-        let Some(float) = self.floating.get_mut(slot).filter(|_| slot > 0) else {
+    /// The windows that came or went since the last frame: a new one starts in its own place and
+    /// size, and a window let go forgets where this session put it.
+    fn follow_windows(&mut self, time: f64) {
+        let now = self.windows();
+        let gone: Vec<u32> = self
+            .floating
+            .keys()
+            .copied()
+            .filter(|w| !now.contains(w))
+            .collect();
+        for w in gone {
+            self.floating.remove(&w);
+            self.placed.remove(&w);
+            self.sizes.remove(&w);
+            self.popped_rects.remove(&w);
+        }
+        for w in now.into_iter().filter(|w| *w != 0) {
+            self.floating.entry(w).or_insert_with(|| kit::WindowState {
+                open: true,
+                opened_at: time,
+                ..kit::WindowState::default()
+            });
+        }
+    }
+
+    /// The first five tabs that never had channels of their own take the ones the character keeps
+    /// for their game windows, once the character is in the world; kept from then on.
+    fn carry_over(&mut self, state: &GameState, out: &mut Outcome) {
+        if self.carried || !state.in_world {
             return;
-        };
-        if float.open != open {
-            float.open = open;
-            float.opened_at = time;
-            self.placed[slot] = None;
+        }
+        self.carried = true;
+        let unset: Vec<u32> = self
+            .tabs
+            .tabs
+            .iter()
+            .filter(|t| t.channels.is_none())
+            .map(|t| t.id)
+            .collect();
+        if unset.is_empty() {
+            return;
+        }
+        for id in unset {
+            self.tabs.set_channels(id, kept_channels(state, id));
+        }
+        self.save(out);
+    }
+
+    /// While the character is in the world, every channel the world sends only to characters
+    /// listening stays subscribed: an option found off (a `/leave` the game ran, another client
+    /// on the account, the server's own options) is asked back on, each at most once in
+    /// [`LISTEN_AGAIN`] seconds. The tabs, and the channels the player left here, choose what shows.
+    /// What the log asks of the world each frame, drawn or not: the language filter as this
+    /// interface's setting says, not the character's option, and every channel listened to.
+    pub fn follow_world(&mut self, state: &GameState, now: f64, out: &mut Outcome) {
+        if !state.in_world {
+            self.language_told = None;
+        } else if state.options_known && self.language_told != Some(self.look.hide_bad_language) {
+            self.language_told = Some(self.look.hide_bad_language);
+            out.requests
+                .push(UiRequest::SetLanguageFilter(self.look.hide_bad_language));
+        }
+        self.listen(state, now, out);
+    }
+
+    fn listen(&mut self, state: &GameState, now: f64, out: &mut Outcome) {
+        if !state.in_world {
+            self.asked_on = [None; 8];
+            return;
+        }
+        // Until the world sends the character's options, every one reads off.
+        if !state.options_known {
+            return;
+        }
+        for o in listening_off(state) {
+            let Some(i) = LISTENING.iter().position(|l| *l == o) else {
+                continue;
+            };
+            if self.asked_on[i].is_some_and(|at| now - at < LISTEN_AGAIN) {
+                continue;
+            }
+            self.asked_on[i] = Some(now);
+            out.requests.push(UiRequest::SetPlayerOption(o, true));
         }
     }
 
@@ -910,18 +1540,29 @@ impl ChatLog {
         let k = p.scale;
         let (sw, sh) = p.screen;
         self.controls.clear();
+        self.last_bars = std::mem::take(&mut self.bars);
+        self.windows_on = state.allows_feature("chat_windows");
+        self.rules_on = state.allows_feature("chat_rules");
+        self.rejudge();
+        self.reads = if state.allows_feature("chat_settings") {
+            self.look.clone()
+        } else {
+            self.look.before()
+        };
+        self.tabs.fix();
+        self.follow_windows(ctx.time);
+        self.carry_over(state, out);
         if std::mem::take(&mut self.write_places) {
-            let value =
-                |v: Option<(f32, f32)>| v.map_or_else(String::new, |(x, y)| format!("{x},{y}"));
-            for slot in 0..5 {
-                let at = self.placed[slot].or(self.kept_place(slot));
-                out.settings
-                    .push((crate::options::popped_key(slot), value(at)));
-            }
-            for slot in 0..5 {
-                let size = self.sizes[slot].or(self.kept_size(slot));
-                out.settings
-                    .push((crate::options::size_key(slot), value(size)));
+            for w in self.tabs.windows() {
+                let at = self.placed.get(&w).copied().or(self.kept_place(w));
+                let size = self.sizes.get(&w).copied().or(self.kept_size(w));
+                let place = self.tabs.place_mut(w);
+                place.at = at;
+                place.size = size;
+                for (what, v) in [("at", at), ("size", size)] {
+                    out.settings
+                        .push((crate::chat_tabs::place_key(w, what), point_word(v)));
+                }
             }
             self.forgotten = false;
         }
@@ -940,7 +1581,10 @@ impl ChatLog {
         );
         // Where it starts, unless a top or left corner moved it, held on the screen.
         let least = Self::smallest(0, k);
-        let (dx, dy) = self.placed[0]
+        let (dx, dy) = self
+            .placed
+            .get(&0)
+            .copied()
             .or(self.kept_place(0))
             .map_or((0.0, 0.0), |(dx, dy)| (dx * k, dy * k));
         let x = (self.home.x + dx).clamp(0.0, (sw - least.0).max(0.0));
@@ -956,49 +1600,23 @@ impl ChatLog {
             crate::ui::nav::PanelKind::Chat,
         );
         let showing = Rect::new(x, y, w, h);
-        let windows = windows_of(state);
         if self.style == ChatStyle::Classic {
             self.tell = None;
         }
         self.fit_slots();
         let tab_bar = Rect::new(x, y, w, 24.0 * k);
-        let (docked, titles, marks, counted) = self.tab_row(&windows);
         self.resize_grip(p, ctx, 0, showing, out);
         // Active while the pointer is over it or its line is being typed.
         let active = self.typing.is_some() || ctx.input.hover(&showing);
-        let opacity = self.opacity.get(None, active);
+        let opacity = self.tabs.place(0).opacity(active);
         if opacity > 0.05 {
             p.backdrop(r);
         }
-        p.fill(r, ground(opacity));
-        let labels: Vec<&str> = counted.iter().map(String::as_str).collect();
-        let mut shown = docked.iter().position(|i| *i == self.tab).unwrap_or(0);
-        if !labels.is_empty() {
-            for (n, tr) in kit::tab_rects_for(p, tab_bar, &labels, shown)
-                .into_iter()
-                .enumerate()
-            {
-                self.controls.push((titles[n].clone(), tr));
-                // A right click shows the tab as well as opening its menu.
-                if ctx.input.right_clicked(&tr) {
-                    self.open_menu(Menu::Tab {
-                        slot: docked[n],
-                        at: tab_bar,
-                        docked: true,
-                    });
-                    if shown != n {
-                        shown = n;
-                        self.scroll[docked[n]] = 0;
-                    }
-                }
-            }
-            if kit::tabs(p, ctx, tab_bar, &labels, &mut shown) {
-                self.scroll[docked[shown]] = 0;
-            }
-            self.tab = docked[shown];
-            self.tab_marks(p, tab_bar, &labels, &marks, &docked);
-        }
-        let body = TextStyle::new(Family::Body, 12.0, 0xFFFF_FFFF).edge(0xFF00_0000);
+        let g = ground(p.art.scheme(), opacity);
+        p.fill_as_is(r, g);
+        self.tab_row(p, ctx, state, 0, tab_bar, true, out);
+        let body = self.body();
+        let line_style = TextStyle::new(Family::Body, 12.0, 0xFFFF_FFFF).edge(0xFF00_0000);
         // The lines end above the corner the window is sized by.
         let text_area = Rect::new(
             r.x + 8.0 * k,
@@ -1006,21 +1624,17 @@ impl ChatLog {
             r.w - 16.0 * k,
             r.h - (INPUT_H + 14.0 + GRIP) * k + 4.0 * k,
         );
-        if !docked.is_empty() {
-            let tab = self.tab;
-            if let Some(view) = self.view(&windows, tab) {
-                self.draw_lines(p, ctx, &view, tab, text_area, &body, out);
-            }
+        let tab = self.shown_in(0);
+        if let Some(view) = self.view(state, tab) {
+            self.draw_lines(p, ctx, view, tab, text_area, &body, out);
         }
-        // What the docked tab and the popped-out windows show now is seen.
+        // What each window shows now is seen.
         let end = self.dropped + self.lines.len();
-        let tab = self.tab;
-        for (slot, seen) in self.seen.iter_mut().enumerate() {
-            if slot == tab || self.floating[slot].open {
-                *seen = end;
-            }
+        for w in self.windows() {
+            let tab = self.shown_in(w);
+            self.seen.insert(tab, end);
         }
-        self.input_line(p, ctx, state, r, &body, out);
+        self.input_line(p, ctx, state, r, &line_style, out);
         // The pad's focus rests on the input line, where CONFIRM opens it.
         {
             let bar = (INPUT_H + 2.0) * k;
@@ -1040,34 +1654,66 @@ impl ChatLog {
         self.dock_drawn = r;
     }
 
-    /// The docked tabs (the windows not popped out), keeping the tab shown
-    /// among them: each tab's slot, name, unread lines and caption.
+    /// The style the lines are drawn in, at the text size the log reads at.
+    fn body(&self) -> TextStyle {
+        TextStyle::new(Family::Body, self.reads.text_size, 0xFFFF_FFFF).edge(0xFF00_0000)
+    }
+
+    /// A rect the docked window drew, where the HUD layout placed it on the screen.
+    fn docked_to_screen(&self, at: Rect) -> Rect {
+        let (d, s) = (self.dock, self.dock_drawn);
+        let f = if s.w > 0.0 { d.w / s.w } else { 1.0 };
+        Rect::new(
+            d.x + (at.x - s.x) * f,
+            d.y + (at.y - s.y) * f,
+            at.w * f,
+            at.h * f,
+        )
+    }
+
+    /// A point the docked window drew, where the HUD layout placed it on the screen.
+    fn docked_point(&self, at: (f32, f32)) -> (f32, f32) {
+        let r = self.docked_to_screen(Rect::new(at.0, at.1, 0.0, 0.0));
+        (r.x, r.y)
+    }
+
+    /// Window `window`'s row of tabs over `bar`: as many as fit, the one shown among them, with
+    /// `»` for the rest and `+` for a new tab. A click shows a tab, a right click opens its menu,
+    /// and a press on one begins dragging it. `docked`: the docked window, drawn before the HUD
+    /// layout placed it.
+    #[allow(clippy::too_many_arguments, clippy::too_many_lines)]
     fn tab_row(
         &mut self,
-        windows: &[ChatWindow],
-    ) -> (Vec<usize>, Vec<String>, Vec<Unread>, Vec<String>) {
-        let docked: Vec<usize> = (0..windows.len())
-            .filter(|i| !self.floating[*i].open)
-            .collect();
-        if !docked.contains(&self.tab) {
-            self.tab = docked.first().copied().unwrap_or(0);
+        p: &mut Painter<'_>,
+        ctx: &mut Ctx<'_>,
+        state: &GameState,
+        window: u32,
+        bar: Rect,
+        docked: bool,
+        out: &mut Outcome,
+    ) {
+        let k = p.scale;
+        let ids = self.tabs_in(window);
+        if ids.is_empty() {
+            return;
         }
-        let titles: Vec<String> = docked.iter().map(|i| self.tab_title(*i)).collect();
-        let marks: Vec<Unread> = docked
+        let shown_id = self.shown_in(window);
+        let pal = *p.art.palette();
+        let style = TextStyle::new(Family::Body, 12.0, pal.label).edge(pal.edge);
+        let marks: Vec<Unread> = ids
             .iter()
-            .map(|i| {
-                if *i == self.tab {
+            .map(|id| {
+                if *id == shown_id || !self.tabs.tab(*id).is_some_and(|t| t.unread) {
                     return Unread::default();
                 }
-                let mut unread = self
-                    .view(windows, *i)
-                    .map(|v| self.unread(&v, *i))
-                    .unwrap_or_default();
-                if !self.unread_shown.get(*i).copied().unwrap_or(true) {
-                    unread.count = 0;
-                }
-                unread
+                self.view(state, *id)
+                    .map(|v| self.unread(v, *id))
+                    .unwrap_or_default()
             })
+            .collect();
+        let titles: Vec<String> = ids
+            .iter()
+            .map(|id| self.tabs.tab(*id).map(Tab::title).unwrap_or_default())
             .collect();
         // A tab with lines it has not shown carries their count after its name.
         let counted: Vec<String> = titles
@@ -1081,51 +1727,169 @@ impl ChatLog {
                 }
             })
             .collect();
-        (docked, titles, marks, counted)
+        // Room for `+`, and for `»` when not every tab fits at its own width.
+        let button = 30.0 * k;
+        let natural = |label: &str| (p.measure(&style, label) + 34.0 * k).max(70.0 * k) - 4.0 * k;
+        let mut room = bar.w - button - 4.0 * k;
+        let whole: f32 = counted.iter().map(|l| natural(l)).sum();
+        let overflow = whole > room;
+        if overflow {
+            room -= button;
+        }
+        let at = ids.iter().position(|i| *i == shown_id).unwrap_or(0);
+        let mut fit: Vec<usize> = Vec::new();
+        let mut used = natural(&counted[at]);
+        fit.push(at);
+        for i in (0..ids.len()).filter(|i| *i != at) {
+            let w = natural(&counted[i]);
+            if used + w > room {
+                break;
+            }
+            used += w;
+            fit.push(i);
+        }
+        fit.sort_unstable();
+        let labels: Vec<&str> = fit.iter().map(|i| counted[*i].as_str()).collect();
+        let mut shown = fit.iter().position(|i| *i == at).unwrap_or(0);
+        let row = Rect::new(bar.x, bar.y, used + 4.0 * k, bar.h);
+        let rects = kit::tab_rects_for(p, row, &labels, shown);
+        let mut on_screen = Vec::new();
+        for (n, tr) in rects.iter().enumerate() {
+            let id = ids[fit[n]];
+            self.controls.push((titles[fit[n]].clone(), *tr));
+            let screen_tr = if docked {
+                self.docked_to_screen(*tr)
+            } else {
+                *tr
+            };
+            on_screen.push((id, screen_tr));
+            // A right click shows the tab as well as opening its menu.
+            if ctx.input.right_clicked(tr) {
+                self.open_menu(Menu::Tab {
+                    tab: id,
+                    at: bar,
+                    docked,
+                    windows: false,
+                });
+                if shown != n {
+                    shown = n;
+                    self.scroll.insert(id, 0);
+                }
+            }
+            // A press takes hold of the tab, a drag once it moves: the only tab of a window of
+            // its own moves its window.
+            if ctx.input.pressed[0] && ctx.over_quiet(tr) && !self.editing {
+                let press = if docked {
+                    self.docked_point(ctx.input.mouse)
+                } else {
+                    ctx.input.mouse
+                };
+                let moves_window = window != 0 && ids.len() == 1;
+                self.drag = Some(TabDrag {
+                    tab: id,
+                    from: window,
+                    press,
+                    started: moves_window,
+                    moves_window,
+                });
+            }
+        }
+        if kit::tabs(p, ctx, row, &labels, &mut shown) {
+            self.scroll.insert(ids[fit[shown]], 0);
+        }
+        let shown_id = ids[fit[shown]];
+        self.shown.insert(window, shown_id);
+        let fit_marks: Vec<Unread> = fit.iter().map(|i| marks[*i]).collect();
+        self.tab_marks(
+            p,
+            &rects,
+            &labels,
+            &fit_marks,
+            &fit.iter().map(|i| ids[*i]).collect::<Vec<_>>(),
+        );
+        let screen_bar = if docked {
+            self.docked_to_screen(bar)
+        } else {
+            bar
+        };
+        self.bars.push((window, screen_bar, on_screen));
+        // `»` lists the tabs with no room, `+` adds a tab after them.
+        let mut x = rects.last().map_or(bar.x, |r| r.right() + 2.0 * k);
+        if overflow {
+            let more = Rect::new(x, bar.y, button, bar.h);
+            self.controls.push(("More Tabs".to_owned(), more));
+            let mut pick = 1;
+            if kit::tabs_filling(p, ctx, more, &["\u{bb}"], &mut pick) {
+                self.open_menu(Menu::More {
+                    window,
+                    at: bar,
+                    docked,
+                });
+            }
+            x += button - 2.0 * k;
+        }
+        let add = Rect::new(x, bar.y, button, bar.h);
+        self.controls.push(("Add Tab".to_owned(), add));
+        let mut pick = 1;
+        if kit::tabs_filling(p, ctx, add, &["+"], &mut pick) {
+            let last = ids.last().copied();
+            let id = self.tabs.add(last, window);
+            self.shown.insert(window, id);
+            self.save(out);
+            self.open_menu(Menu::Tab {
+                tab: id,
+                at: bar,
+                docked,
+                windows: false,
+            });
+            self.name_focus = NAME_FIELD;
+            self.typing = None;
+        }
     }
 
-    /// A tab's name: the game window's tab name.
-    fn tab_title(&self, slot: usize) -> String {
-        self.tab_names.name(slot).to_owned()
+    /// What tab `id` shows: its channels, or while it has none the character's kept filter;
+    /// the docked window's first tab also takes the lines the game addressed to a window.
+    fn view(&self, state: &GameState, id: u32) -> Option<View> {
+        let t = self.tabs.tab(id)?;
+        Some(View {
+            tab: id,
+            channels: t.channels.unwrap_or_else(|| kept_channels(state, id)),
+            addressed: self.tabs_in(0).first() == Some(&id),
+        })
     }
 
-    /// What tab `slot` shows: a game window.
-    fn view(&self, windows: &[ChatWindow], slot: usize) -> Option<View> {
-        windows.get(slot).cloned().map(View)
-    }
-
-    /// The lines tab `slot` shows that came since it was last shown, but the player's own.
-    fn unread(&self, view: &View, slot: usize) -> Unread {
-        let from = self.seen.get(slot).copied().unwrap_or(0);
+    /// The lines tab `id` shows that came since it was last shown, but the player's own.
+    fn unread(&self, view: View, id: u32) -> Unread {
+        let from = self.seen.get(&id).copied().unwrap_or(0);
+        let words = self.reads.mention_words(&self.me);
         let mut unread = Unread::default();
         for (i, line) in self.lines.iter().enumerate() {
             if self.dropped + i < from
                 || crate::ui::colours::is_own_line(line.chat_type, &line.text, &self.me)
-                || !view.shows(line)
+                || !self.shows(view, i, line)
             {
                 continue;
             }
             unread.count += 1;
             unread.tell |= line.chat_type == 3;
+            unread.mention |= !words.is_empty() && self.mentions(line, &words);
         }
         unread
     }
 
-    /// Over the docked tabs as `tabs` drew them: each unread count in a badge, a line in tell
+    /// Over the tabs as `tabs` drew them in `rects`: each unread count in a badge, a line in tell
     /// colour under a tab with an unread tell.
     fn tab_marks(
         &mut self,
         p: &mut Painter<'_>,
-        bar: Rect,
+        rects: &[Rect],
         labels: &[&str],
         marks: &[Unread],
-        docked: &[usize],
+        ids: &[u32],
     ) {
         let k = p.scale;
-        let shown = docked.iter().position(|i| *i == self.tab).unwrap_or(0);
         let pal = *p.art.palette();
         let style = TextStyle::new(Family::Body, 12.0, pal.label).edge(pal.edge);
-        let rects = kit::tab_rects_for(p, bar, labels, shown);
         for (n, ((tr, label), mark)) in rects.iter().zip(labels).zip(marks).enumerate() {
             // The count in a round badge over where the tab's name left room for it, in smaller
             // figures.
@@ -1142,9 +1906,20 @@ impl ChatLog {
                     w,
                     d,
                 );
-                kit::pill(p, badge, if mark.tell { 0xFF8A_3F8A } else { 0xFF5A_5040 });
-                p.text_in(&small, badge, Align::Centre, &count);
-                let title = self.tab_title(docked[n]);
+                let (ground, figures) = if mark.mention {
+                    (self.reads.highlight.argb(), 0xFF1D_1606)
+                } else if mark.tell {
+                    (0xFF8A_3F8A, 0xFFFF_FFFF)
+                } else {
+                    (0xFF5A_5040, 0xFFFF_FFFF)
+                };
+                kit::pill(p, badge, ground);
+                p.text_in(&small.colour(figures), badge, Align::Centre, &count);
+                let title = ids
+                    .get(n)
+                    .and_then(|id| self.tabs.tab(*id))
+                    .map(Tab::title)
+                    .unwrap_or_default();
                 self.controls.push((format!("Unread {title}"), badge));
             }
             if mark.tell {
@@ -1169,7 +1944,7 @@ impl ChatLog {
         &mut self,
         p: &Painter<'_>,
         ctx: &mut Ctx<'_>,
-        slot: usize,
+        window: u32,
         shown: Rect,
         out: &mut Outcome,
     ) {
@@ -1183,10 +1958,10 @@ impl ChatLog {
                 self.menu = None;
                 let cx = if c.left() { shown.x } else { shown.right() };
                 let cy = if c.top() { shown.y } else { shown.bottom() };
-                self.resizing = Some((slot, *c, (cx - mx, cy - my)));
+                self.resizing = Some((window, *c, (cx - mx, cy - my)));
             }
         }
-        if let Some((s, c, (ox, oy))) = self.resizing.filter(|(s, _, _)| *s == slot) {
+        if let Some((s, c, (ox, oy))) = self.resizing.filter(|(s, _, _)| *s == window) {
             let least = Self::smallest(s, k);
             let (sw, sh) = p.screen;
             // Where the held corner is to be; the opposite edges stay where they are.
@@ -1206,7 +1981,7 @@ impl ChatLog {
                 let h = (cy - shown.y).clamp(least.1, (sh - shown.y).max(least.1));
                 (shown.y, h)
             };
-            self.sizes[s] = Some((w / k, h / k));
+            self.sizes.insert(s, (w / k, h / k));
             // The docked window's place is kept as how far it stands from its own.
             let place = if s == 0 {
                 ((x - self.home.x) / k, (y - self.home.y) / k)
@@ -1215,37 +1990,42 @@ impl ChatLog {
             };
             let moves = c.left() || c.top();
             if moves {
-                self.placed[s] = Some(place);
+                self.placed.insert(s, place);
             }
             ctx.input.captured = true;
             if !ctx.input.down[0] {
                 self.resizing = None;
-                out.settings
-                    .push((crate::options::size_key(s), format!("{},{}", w / k, h / k)));
+                let kept = self.tabs.place_mut(s);
+                kept.size = Some((w / k, h / k));
+                out.settings.push((
+                    crate::chat_tabs::place_key(s, "size"),
+                    point_word(Some((w / k, h / k))),
+                ));
                 if moves {
+                    kept.at = Some(place);
                     out.settings.push((
-                        crate::options::popped_key(s),
-                        format!("{},{}", place.0, place.1),
+                        crate::chat_tabs::place_key(s, "at"),
+                        point_word(Some(place)),
                     ));
                 }
             }
         }
         for (c, r) in &grips {
-            self.controls.push((c.caption(slot), *r));
+            self.controls.push((c.caption(window as usize), *r));
         }
     }
 
     /// The marks of a log window's corners it is sized by: each a fine bronze angle, lit under
     /// the pointer or while it is held. The foot's corners always show theirs; the top's, over
     /// the tabs, show only lit. `shown` is the window as it shows.
-    fn grip_mark(&self, p: &mut Painter<'_>, ctx: &Ctx<'_>, slot: usize, shown: Rect) {
+    fn grip_mark(&self, p: &mut Painter<'_>, ctx: &Ctx<'_>, window: u32, shown: Rect) {
         let k = p.scale;
         let t = 2.0 * k;
         for (c, grip) in &corners(shown, k) {
             let lit = ctx.input.hover(grip)
                 || self
                     .resizing
-                    .is_some_and(|(s, held, _)| s == slot && held == *c);
+                    .is_some_and(|(s, held, _)| s == window && held == *c);
             if c.top() && !lit {
                 continue;
             }
@@ -1265,7 +2045,8 @@ impl ChatLog {
         }
     }
 
-    /// The popped-out windows and the menus, over the HUD, with [`Self::dock`] placed.
+    /// The other windows, a tab being dragged, and the menus, over the HUD, with [`Self::dock`]
+    /// placed.
     pub fn overlays(
         &mut self,
         p: &mut Painter<'_>,
@@ -1273,55 +2054,135 @@ impl ChatLog {
         state: &GameState,
         out: &mut Outcome,
     ) {
-        let windows = windows_of(state);
-        let body = TextStyle::new(Family::Body, 12.0, 0xFFFF_FFFF).edge(0xFF00_0000);
+        let body = self.body();
         let r = self.dock;
-        // The open menu is over the popped-out windows: they do not have the pointer under it.
+        // The open menu is over the other windows: they do not have the pointer under it.
         let occluders = ctx.input.occluders.len();
         if let Some(r) = self.menu_rect() {
             ctx.input.occluders.push(r);
         }
-        for (i, window) in windows.iter().enumerate() {
-            if self.floating[i].open {
-                self.popped(p, ctx, window, i, &body, out);
-            }
+        for w in self.windows().into_iter().filter(|w| *w != 0) {
+            self.popped(p, ctx, state, w, &body, out);
         }
         ctx.input.occluders.truncate(occluders);
-        self.menus(p, ctx, state, &windows, r, out);
+        self.drag_tab(p, ctx, out);
+        self.menus(p, ctx, state, r, out);
         // Control-C (or Control-Insert) copies what is selected in the lines, when no text being
         // edited took the key for its own selection.
         if let Some(sel) = self.selection.filter(|s| s.anchor != s.end) {
             if ctx.input.ctrl && (ctx.input.take_key(0x43) || ctx.input.take_key(0x2D)) {
-                if let Some(view) = self.view(&windows, sel.slot) {
-                    ctx.input.copied = Some(self.selected_text(&view, sel));
+                if let Some(view) = self.view(state, sel.tab) {
+                    ctx.input.copied = Some(self.selected_text(view, sel));
                 }
             }
         }
     }
 
-    /// Tab `slot` popped out of the dock: a window as the docked one looks without its input
-    /// line, its one tab over its lines, moved by dragging the tab.
+    /// A tab held by the pointer: once it moves it is a drag, drawn at the pointer; let go over
+    /// a window's tab row it goes there before the tab under the pointer, and away from every
+    /// window it takes a window of its own there. The only tab of a window of its own moves that
+    /// window as it goes, and joins another window let go over its row.
+    fn drag_tab(&mut self, p: &mut Painter<'_>, ctx: &mut Ctx<'_>, out: &mut Outcome) {
+        let Some(mut d) = self.drag else {
+            return;
+        };
+        let k = p.scale;
+        let (mx, my) = ctx.input.mouse;
+        if !ctx.input.down[0] {
+            self.drag = None;
+            if d.started {
+                self.drop_tab(d, (mx, my), k, out);
+            }
+            return;
+        }
+        if !d.started {
+            let (dx, dy) = (mx - d.press.0, my - d.press.1);
+            if dx * dx + dy * dy < (8.0 * k) * (8.0 * k) {
+                return;
+            }
+            d.started = true;
+            self.menu = None;
+        }
+        self.drag = Some(d);
+        ctx.input.captured = true;
+        if d.moves_window {
+            return;
+        }
+        // The tab's name at the pointer.
+        let name = self.tabs.tab(d.tab).map(Tab::title).unwrap_or_default();
+        let r = Rect::new(mx - 10.0 * k, my - 12.0 * k, 120.0 * k, 24.0 * k);
+        let w = (p.measure(&TextStyle::new(Family::Body, 12.0, 0xFFFF_FFFF), &name) + 34.0 * k)
+            .max(70.0 * k);
+        kit::tabs(
+            p,
+            ctx,
+            Rect::new(r.x, r.y, w, r.h),
+            &[name.as_str()],
+            &mut 0,
+        );
+    }
+
+    /// Tab drag `d` let go at `at`, on the screen.
+    fn drop_tab(&mut self, d: TabDrag, at: (f32, f32), k: f32, out: &mut Outcome) {
+        let target = self
+            .bars
+            .iter()
+            .find(|(_, bar, _)| bar.contains(at.0, at.1))
+            .cloned();
+        match target {
+            Some((w, _, tabs)) if !(d.moves_window && w == d.from) => {
+                if w != d.from && !self.windows_on {
+                    return;
+                }
+                let before = tabs
+                    .iter()
+                    .find(|(_, r)| at.0 < r.x + r.w / 2.0)
+                    .map(|(id, _)| *id);
+                self.tabs.place_before(d.tab, before, w);
+                self.shown.insert(w, d.tab);
+                self.save(out);
+            }
+            Some(_) => {}
+            None if d.moves_window || !self.windows_on => {}
+            None => {
+                if let Some(w) = self.tabs.move_to(d.tab, None) {
+                    let place = (at.0 / k - 20.0, at.1 / k - 12.0);
+                    self.placed.insert(w, place);
+                    self.tabs.place_mut(w).at = Some(place);
+                    self.shown.insert(w, d.tab);
+                    self.save(out);
+                }
+            }
+        }
+    }
+
+    /// Window `window`, a window of its own: as the docked one looks without its input line, its
+    /// tabs over its lines, moved by the empty part of its tab row or by its only tab.
+    #[allow(clippy::too_many_lines)]
     fn popped(
         &mut self,
         p: &mut Painter<'_>,
         ctx: &mut Ctx<'_>,
-        window: &ChatWindow,
-        slot: usize,
+        state: &GameState,
+        window: u32,
         body: &TextStyle,
         out: &mut Outcome,
     ) {
         let k = p.scale;
         let (sw, sh) = p.screen;
         let tab_h = 24.0 * k;
-        let least = Self::smallest(slot, k);
-        let (w, whole_h) = self.window_size(slot, k);
+        let least = Self::smallest(window, k);
+        let (w, whole_h) = self.window_size(window, k);
         let (w, whole_h) = (w.min(sw).max(least.0), whole_h.min(sh).max(least.1));
         let h = whole_h - tab_h;
-        // Where it was moved to while out, else where it was last put, else its own place in
-        // the column over the docked window; kept in layout units, so a new scale keeps it.
-        let (mut x, mut y) = self.placed[slot]
-            .or(self.kept_place(slot))
-            .map_or_else(|| self.popped_default(slot, k), |(x, y)| (x * k, y * k));
+        // Where it was moved to, else where it was last put, else its own place in the column
+        // over the docked window; kept in layout units, so a new scale keeps it.
+        let (mut x, mut y) = self
+            .placed
+            .get(&window)
+            .copied()
+            .or(self.kept_place(window))
+            .map_or_else(|| self.popped_default(window, k), |(x, y)| (x * k, y * k));
         // Held on the screen.
         let hold = |x: f32, y: f32| {
             (
@@ -1330,32 +2191,39 @@ impl ChatLog {
             )
         };
         (x, y) = hold(x, y);
-        let name = self.tab_names.name(slot).to_owned();
+        let name = crate::chat_tabs::window_name(window);
         let (mx, my) = ctx.input.mouse;
         let editing = self.editing;
-        // Its corners take a press before its tab does.
+        // Its corners take a press before its tabs do.
         if !editing {
-            self.resize_grip(p, ctx, slot, Rect::new(x, y, w, whole_h), out);
+            self.resize_grip(p, ctx, window, Rect::new(x, y, w, whole_h), out);
         }
-        let float = &mut self.floating[slot];
-        let tab = |p: &Painter<'_>, x: f32, y: f32| {
-            kit::tab_rects_for(p, Rect::new(x, y, w, tab_h), &[name.as_str()], 0)[0]
-        };
-        // Moved by its tab; while the HUD Layout window is open, by anywhere on it, as the HUD's
-        // elements are.
+        let tab_bar = Rect::new(x, y, w, tab_h);
+        // Moved by the part of its tab row no tab is on, by its only tab, and while the HUD
+        // Layout window is open by anywhere on it, as the HUD's elements are.
+        let ids = self.tabs_in(window);
+        let on_tab = self
+            .last_bars
+            .iter()
+            .find(|(b, _, _)| *b == window)
+            .is_some_and(|(_, _, tabs)| tabs.iter().any(|(_, r)| r.contains(mx, my)));
         let handle = if editing {
             Rect::new(x, y, w, whole_h)
         } else {
-            tab(p, x, y)
+            tab_bar
         };
-        if ctx.input.pressed[0] && ctx.input.hover(&handle) {
-            ctx.input.pressed[0] = false;
-            ctx.input.captured = true;
+        let float = self.floating.entry(window).or_default();
+        let only_tab = ids.len() == 1;
+        if ctx.input.pressed[0] && ctx.input.hover(&handle) && (editing || only_tab || !on_tab) {
             float.grab = Some((mx - x, my - y));
-            // Taking hold of a window closes the Filters menu.
+            if editing || !on_tab {
+                ctx.input.pressed[0] = false;
+            }
+            ctx.input.captured = true;
+            // Taking hold of a window closes a tab's menu.
             self.menu = None;
         }
-        let float = &mut self.floating[slot];
+        let float = self.floating.entry(window).or_default();
         let mut let_go = false;
         if let Some((gx, gy)) = float.grab {
             if ctx.input.down[0] {
@@ -1368,58 +2236,51 @@ impl ChatLog {
         }
         (x, y) = hold(x, y);
         float.pos = Some((x, y));
-        if float.grab.is_some() || let_go {
-            self.placed[slot] = Some((x / k, y / k));
+        let dragging = float.grab.is_some();
+        if dragging || let_go {
+            self.placed.insert(window, (x / k, y / k));
         }
-        // Where it was let go is kept for the next time it pops out; while the HUD Layout window
-        // is open, once the layout is saved.
+        // Where it was let go is kept; while the HUD Layout window is open, once the layout is
+        // saved.
         if let_go && editing {
             self.places_unsaved = true;
         } else if let_go {
+            self.tabs.place_mut(window).at = Some((x / k, y / k));
             out.settings.push((
-                crate::options::popped_key(slot),
-                format!("{},{}", x / k, y / k),
+                crate::chat_tabs::place_key(window, "at"),
+                point_word(Some((x / k, y / k))),
             ));
         }
         let whole = Rect::new(x, y, w, whole_h);
         // While the HUD Layout window is open the wheel over it makes it larger or smaller, a
         // tenth of its first size a notch, kept once the layout is saved.
         if editing && ctx.input.wheel != 0.0 && ctx.input.hover(&whole) {
-            let first = self.default_size(slot, k);
+            let first = self.default_size(window, k);
             let step = if ctx.input.wheel > 0.0 { 0.1 } else { -0.1 };
             let size = (
                 (w + first.0 * step).clamp(least.0, sw.max(least.0)),
                 (whole_h + first.1 * step).clamp(least.1, sh.max(least.1)),
             );
-            self.sizes[slot] = Some((size.0 / k, size.1 / k));
+            self.sizes.insert(window, (size.0 / k, size.1 / k));
             self.places_unsaved = true;
             ctx.input.wheel = 0.0;
         }
-        let dragging = self.floating[slot].grab.is_some();
-        self.popped_rects[slot] = Some(whole);
+        self.popped_rects.insert(window, whole);
         let tab_bar = Rect::new(x, y, w, tab_h);
-        let tr = tab(p, x, y);
         let lines = Rect::new(x, y + tab_h, w, h);
         let active = dragging || ctx.input.hover(&whole);
-        let opacity = self.opacity.get(Some(slot), active);
+        let opacity = self.tabs.place(window).opacity(active);
         if opacity > 0.05 {
             p.backdrop(lines);
         }
-        p.fill(lines, ground(opacity));
-        self.controls.push((name.clone(), tr));
+        let g = ground(p.art.scheme(), opacity);
+        p.fill_as_is(lines, g);
         // While the HUD Layout window is open, what is in it has no pointer.
         let pointer = ctx.input.mouse;
         if editing {
             ctx.input.mouse = (-10_000.0, -10_000.0);
         }
-        if ctx.input.right_clicked(&tr) {
-            self.open_menu(Menu::Tab {
-                slot,
-                at: tab_bar,
-                docked: false,
-            });
-        }
-        kit::tabs(p, ctx, tab_bar, &[name.as_str()], &mut 0);
+        self.tab_row(p, ctx, state, window, tab_bar, false, out);
         // The lines end above the corner the window is sized by.
         let area = Rect::new(
             x + 8.0 * k,
@@ -1427,29 +2288,32 @@ impl ChatLog {
             w - 16.0 * k,
             h - (8.0 + GRIP) * k,
         );
-        self.draw_lines(p, ctx, &View(window.clone()), slot, area, body, out);
+        let tab = self.shown_in(window);
+        if let Some(view) = self.view(state, tab) {
+            self.draw_lines(p, ctx, view, tab, area, body, out);
+        }
         if editing {
             ctx.input.mouse = pointer;
             outline(p, whole, &name);
         }
         if !editing {
-            self.grip_mark(p, ctx, slot, whole);
+            self.grip_mark(p, ctx, window, whole);
         }
         if ctx.over_quiet(&whole) && (ctx.input.pressed[0] || ctx.input.pressed[1]) {
             ctx.input.captured = true;
         }
     }
 
-    /// The text of `sel` among the lines `window` shows, its lines on lines of their own.
-    fn selected_text(&self, view: &View, sel: LogSelection) -> String {
+    /// The text of `sel` among the lines `view` shows, its lines on lines of their own.
+    fn selected_text(&self, view: View, sel: LogSelection) -> String {
         let (a, b) = sel.ends();
         let mut out: Vec<String> = Vec::new();
         for (i, line) in self.lines.iter().enumerate() {
             let at = self.dropped + i;
-            if at < a.0 || at > b.0 || !view.shows(line) {
+            if at < a.0 || at > b.0 || !self.shows(view, i, line) {
                 continue;
             }
-            let chars: Vec<char> = chat_links(&line.text).0.chars().collect();
+            let chars: Vec<char> = self.shown(i, line, &[], 0).text.chars().collect();
             let from = if at == a.0 { a.1.min(chars.len()) } else { 0 };
             let to = if at == b.0 {
                 b.1.min(chars.len())
@@ -1469,8 +2333,8 @@ impl ChatLog {
         &mut self,
         p: &mut Painter<'_>,
         ctx: &mut Ctx<'_>,
-        view: &View,
-        slot: usize,
+        view: View,
+        tab: u32,
         area: Rect,
         body: &TextStyle,
         out: &mut Outcome,
@@ -1483,10 +2347,24 @@ impl ChatLog {
             None => area,
         };
         let mut lines: Vec<Row> = Vec::new();
-        for (i, line) in self.lines.iter().enumerate().filter(|(_, l)| view.shows(l)) {
+        let words = self.reads.mention_words(&self.me);
+        let mention = self.reads.highlight.argb();
+        for (i, line) in self
+            .lines
+            .iter()
+            .enumerate()
+            .filter(|(i, l)| self.shows(view, *i, l))
+        {
             let at = self.dropped + i;
-            let (text, links) = line_links(line);
-            let colour = line_colour(line.chat_type, &text, &self.me);
+            let Shown {
+                text,
+                links,
+                marks,
+                colour,
+                band,
+            } = self.shown(i, line, &words, mention);
+            let colour = colour
+                .unwrap_or_else(|| line_colour(line.chat_type, &line_links(line).0, &self.me));
             // Wrapped a paragraph at a time, so a blank line keeps its place.
             let mut paragraph_at = 0;
             for paragraph in text.split('\n') {
@@ -1508,7 +2386,20 @@ impl ChatLog {
                             (s.saturating_sub(start), (*e - start).min(len), n.clone())
                         })
                         .collect();
-                    lines.push((colour, wrapped, here, at, start));
+                    let marked: Vec<(usize, usize, Argb)> = marks
+                        .iter()
+                        .filter(|(s, e, _)| *s < start + len && *e > start)
+                        .map(|(s, e, c)| (s.saturating_sub(start), (*e - start).min(len), *c))
+                        .collect();
+                    lines.push(Row {
+                        colour,
+                        text: wrapped,
+                        links: here,
+                        at,
+                        from: start,
+                        marks: marked,
+                        band,
+                    });
                     from += len;
                 }
                 paragraph_at += chars.len() + 1;
@@ -1517,7 +2408,7 @@ impl ChatLog {
         #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
         let visible = (area.h / lh).floor().max(1.0) as usize;
         self.fit_slots();
-        let scroll = &mut self.scroll[slot];
+        let scroll = self.scroll.entry(tab).or_insert(0);
         if ctx.over_quiet(&area) && ctx.input.wheel != 0.0 {
             let max = lines.len().saturating_sub(visible);
             if ctx.input.wheel > 0.0 {
@@ -1598,9 +2489,24 @@ impl ChatLog {
         let mut ly = area.bottom() - lh * (end - start) as f32;
         let selected = self
             .selection
-            .filter(|s| s.slot == slot && s.anchor != s.end)
+            .filter(|s| s.tab == tab && s.anchor != s.end)
             .map(|s| s.ends());
-        for (colour, text, links, at, from) in &lines[start..end] {
+        for row in &lines[start..end] {
+            let Row {
+                colour,
+                text,
+                links,
+                at,
+                from,
+                marks,
+                band,
+            } = row;
+            // A line that mentions the player has a band of the highlight colour behind it.
+            if let Some(band) = band {
+                p.fill(Rect::new(area.x - 4.0 * k, ly, area.w + 8.0 * k, lh), *band);
+            }
+            let line_at = *at;
+            let mut on_name = false;
             // The selected part of the row, lit over its text.
             let lit = selected.and_then(|(a, b)| {
                 let len = text.chars().count();
@@ -1613,19 +2519,15 @@ impl ChatLog {
                     Rect::new(x0, ly, x1 - x0, lh)
                 })
             });
-            if links.is_empty() {
-                p.text(&body.colour(*colour), area.x, ly, text);
-            } else {
+            {
                 // The line in pieces: plain, a link, plain; a link is lit and can be clicked. A
-                // name begins a tell; a web address, underlined, asks to be opened.
+                // name begins a tell; a web address, underlined, asks to be opened. The plain
+                // pieces take their marks' colours.
                 let chars: Vec<char> = text.chars().collect();
                 let mut x = area.x;
                 let mut at = 0;
                 for (s, e, target) in links {
-                    let before: String = chars[at.min(chars.len())..(*s).min(chars.len())]
-                        .iter()
-                        .collect();
-                    x += p.text(&body.colour(*colour), x, ly, &before);
+                    x += plain(p, body, *colour, x, ly, &chars, at, *s, marks);
                     let shown: String = chars[(*s).min(chars.len())..(*e).min(chars.len())]
                         .iter()
                         .collect();
@@ -1651,11 +2553,14 @@ impl ChatLog {
                     if let LinkTarget::Name(name) = target {
                         self.controls.push((format!("Name: {name}"), r));
                         if over && ctx.input.right_clicked(&r) {
-                            let docked = !self.floating[slot].open;
-                            self.open_menu(Menu::Name {
-                                name: name.clone(),
+                            let docked = self.window_of(tab) == Some(0);
+                            on_name = true;
+                            self.open_menu(Menu::Line {
+                                name: Some(name.clone()),
+                                line: line_at,
                                 at: ctx.input.mouse,
                                 docked,
+                                open: None,
                             });
                         }
                     }
@@ -1685,16 +2590,26 @@ impl ChatLog {
                     x += w;
                     at = *e;
                 }
-                let after: String = chars[at.min(chars.len())..].iter().collect();
-                p.text(&body.colour(*colour), x, ly, &after);
+                plain(p, body, *colour, x, ly, &chars, at, chars.len(), marks);
             }
             if let Some(lit) = lit {
                 p.fill(lit, crate::ui::edit::SELECTION);
             }
+            // A right click on the line, not on a name, opens what can be done with lines like it.
+            let whole = Rect::new(area.x, ly, area.w, lh);
+            if !on_name && ctx.over(&whole) && ctx.input.right_clicked(&whole) {
+                self.open_menu(Menu::Line {
+                    name: None,
+                    line: line_at,
+                    at: ctx.input.mouse,
+                    docked: self.window_of(tab) == Some(0),
+                    open: None,
+                });
+            }
             ly += lh;
         }
         p.list.pop_clip();
-        self.select(p, ctx, slot, &lines, start..end, area, body);
+        self.select(p, ctx, tab, &lines, start..end, area, body);
     }
 
     /// The pointer selecting in a window's lines: a press on them (not on a name) starts a
@@ -1705,7 +2620,7 @@ impl ChatLog {
         &mut self,
         p: &Painter<'_>,
         ctx: &mut Ctx<'_>,
-        slot: usize,
+        tab: u32,
         lines: &[Row],
         shown: std::ops::Range<usize>,
         area: Rect,
@@ -1720,11 +2635,11 @@ impl ChatLog {
         let (mx, my) = ctx.input.mouse;
         let hit = |mx: f32, my: f32| -> (usize, usize) {
             if my < top {
-                return (lines[shown.start].3, lines[shown.start].4);
+                return (lines[shown.start].at, lines[shown.start].from);
             }
             #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
             let row = (shown.start + ((my - top) / lh) as usize).min(shown.end - 1);
-            let (_, text, _, at, from) = &lines[row];
+            let Row { text, at, from, .. } = &lines[row];
             let chars: Vec<char> = text.chars().collect();
             let col = if my > area.bottom() {
                 chars.len()
@@ -1738,7 +2653,7 @@ impl ChatLog {
             ctx.input.captured = true;
             let here = hit(mx, my);
             self.selection = Some(LogSelection {
-                slot,
+                tab,
                 anchor: here,
                 end: here,
                 dragging: true,
@@ -1748,14 +2663,14 @@ impl ChatLog {
         let Some(sel) = self
             .selection
             .as_mut()
-            .filter(|s| s.slot == slot && s.dragging)
+            .filter(|s| s.tab == tab && s.dragging)
         else {
             return;
         };
         if ctx.input.down[0] {
             sel.end = hit(mx, my);
             let max = lines.len().saturating_sub(shown.len());
-            let scroll = &mut self.scroll[slot];
+            let scroll = self.scroll.entry(tab).or_insert(0);
             if my < area.y {
                 *scroll = (*scroll + 1).min(max);
             } else if my > area.bottom() {
@@ -1844,6 +2759,9 @@ impl ChatLog {
                 }
             }
         }
+        if let Some(line) = self.inserting.take() {
+            type_item(ctx.input, &text, &line);
+        }
         if !ctx.input.chars.is_empty() {
             self.recalling = false;
             self.completing = false;
@@ -1859,9 +2777,11 @@ impl ChatLog {
         };
         // A channel's command at the start of the line switches the talk focus to it and is
         // taken off the line: the focus stays until another is chosen, as the line is retyped.
+        let mut focus_now = state.chat_focus.focus;
         if let Some((focus, rest)) = focus_command(&text) {
             if focus_usable(&state.chat_focus, focus) {
                 out.requests.push(UiRequest::SetTalkFocus { focus });
+                focus_now = focus;
                 text = rest.to_owned();
                 self.tell = None;
             }
@@ -1914,9 +2834,11 @@ impl ChatLog {
         }
         let send = ctx.input.take_key(vk::ENTER);
         // Escape, or a press anywhere off the log window, lets the keyboard go back to the game;
-        // the line is kept for the next opening, and in Modern so is the tell.
+        // the line is kept for the next opening, and in Modern so is the tell. An Alt-click (Paste
+        // to Chat) leaves the line open.
         let (mx, my) = ctx.input.mouse;
-        let pressed_away = (ctx.input.pressed[0] || ctx.input.pressed[1]) && !r.contains(mx, my);
+        let pressed_away =
+            (ctx.input.pressed[0] || ctx.input.pressed[1]) && !r.contains(mx, my) && !ctx.input.alt;
         // An open menu takes Escape first.
         let cancel = (self.menu.is_none() && ctx.input.take_key(vk::ESCAPE)) || pressed_away;
         p.fill(input, 0xE020_1C14);
@@ -1964,6 +2886,20 @@ impl ChatLog {
                 self.told = told;
                 self.typing = Some(String::new());
                 return;
+            } else if let Some(listen) = crate::ui::channels::command(&text) {
+                // Joining and leaving act here: the client stays subscribed to every channel.
+                self.join_or_leave(listen, out);
+            } else if let Some(channel) = crate::ui::channels::Channel::of_focus(focus_now)
+                .filter(|c| self.tell.is_none() && !is_command(&text) && self.left.contains(c))
+                .filter(|_| !text.trim().is_empty())
+            {
+                // Talk on a channel left is refused, as the original game refused talk on a
+                // channel not listened to.
+                out.requests.push(UiRequest::DisplayChatText {
+                    feedback: pyreal_client_contract::feedback::Feedback::LOCAL,
+                    channel: pyreal_client_model::chat::text_type::DEFAULT,
+                    text: crate::ui::channels::not_listening(channel),
+                });
             } else if !text.trim().is_empty() {
                 out.requests.push(UiRequest::ChatLine {
                     text: self.entry_text(&text),
@@ -1971,7 +2907,8 @@ impl ChatLog {
                 });
             }
             self.told.clear();
-            self.scroll[0] = 0;
+            let shown = self.shown_in(0);
+            self.scroll.insert(shown, 0);
             return;
         }
         let told = self.entry_text(&text);
@@ -2061,32 +2998,236 @@ impl ChatLog {
         }
     }
 
-    /// A tab's menu, titled Filters, with a button beside the title that pops the tab out or
-    /// docks it (not the main tab's, which stays docked), over its window's filter groups in columns of check boxes: two, or three when
-    /// two would not fit above `at`. It opens above `at`, its left edge on `at`'s, or below it
-    /// where there is no room above. The menu's rect, and whether the button was pressed.
+    /// What the menu over a line lists: a name's own rows when it was opened on a name, the
+    /// line's place and Copy Line, then, where the world lets rules run, a rule for lines like it.
+    /// `open` is the row whose list is shown under it: 1 Move Them To, 2 Also Show Them In,
+    /// 3 Colour Them.
+    fn line_items(
+        &self,
+        state: &GameState,
+        name: Option<&str>,
+        line: &ChatLine,
+        open: Option<u8>,
+    ) -> Vec<LineItem> {
+        let white = 0xFFFF_FFFF;
+        let act = |label: &str, act: LineAct| LineItem::Act(label.to_owned(), true, white, act);
+        let mut items = Vec::new();
+        if let Some(name) = name {
+            let in_view = state
+                .targets
+                .iter()
+                .find(|b| pyreal_client_model::chat::bare_name(&b.name).eq_ignore_ascii_case(name))
+                .map(|b| b.id);
+            items.push(LineItem::Act(
+                "Tell".to_owned(),
+                true,
+                chat_colour(3),
+                LineAct::Tell,
+            ));
+            items.push(LineItem::Act(
+                "Select".to_owned(),
+                in_view.is_some(),
+                white,
+                LineAct::Select(in_view),
+            ));
+            items.push(act("Add Friend", LineAct::AddFriend));
+            items.push(act("Squelch", LineAct::Squelch));
+            items.push(act("Copy Name", LineAct::CopyName));
+            items.push(LineItem::Gap);
+        }
+        let (plain, links) = chat_links(&line.text);
+        for (_, _, target) in &links {
+            if let LinkTarget::Place(place) = target {
+                items.push(act(
+                    &format!("Set Waypoint at {place}"),
+                    LineAct::Waypoint(place.clone()),
+                ));
+            }
+        }
+        items.push(act("Copy Line", LineAct::CopyLine));
+        if !self.rules_on {
+            return items;
+        }
+        let like = crate::chat_rules::like(line.chat_type, &plain);
+        items.push(LineItem::Gap);
+        items.push(LineItem::Caption("Lines like this:".to_owned()));
+        items.push(LineItem::Pattern(like.text));
+        let tabs: Vec<(u32, String)> = self.tabs.tabs.iter().map(|t| (t.id, t.title())).collect();
+        let list = |items: &mut Vec<LineItem>, to: fn(Option<u32>) -> LineAct| {
+            for (id, title) in &tabs {
+                items.push(LineItem::Act(
+                    format!("    {title}"),
+                    true,
+                    white,
+                    to(Some(*id)),
+                ));
+            }
+            items.push(LineItem::Act(
+                "    New Tab".to_owned(),
+                true,
+                0xFFCC_CCCC,
+                to(None),
+            ));
+        };
+        items.push(act("Move Them To", LineAct::Expand(1)));
+        if open == Some(1) {
+            list(&mut items, LineAct::MoveTo);
+        }
+        items.push(act("Also Show Them In", LineAct::Expand(2)));
+        if open == Some(2) {
+            list(&mut items, LineAct::Also);
+        }
+        items.push(act("Hide Them", LineAct::Hide));
+        items.push(act("Colour Them", LineAct::Expand(3)));
+        if open == Some(3) {
+            for s in crate::chat_rules::Swatch::ALL {
+                items.push(LineItem::Act(
+                    format!("    {}", s.name()),
+                    true,
+                    s.argb(),
+                    LineAct::Colour(*s),
+                ));
+            }
+        }
+        items
+    }
+
+    /// Row `act` of the menu over line number `at_line` chosen: whether the menu is done with.
     #[allow(clippy::too_many_arguments)]
-    fn filter_menu(
+    fn line_act(
+        &mut self,
+        ctx: &mut Ctx<'_>,
+        _state: &GameState,
+        act: LineAct,
+        name: Option<String>,
+        at_line: usize,
+        line: &ChatLine,
+        at: (f32, f32),
+        docked: bool,
+        open: Option<u8>,
+        out: &mut Outcome,
+    ) -> bool {
+        use crate::chat_rules::{Colouring, Then};
+        let name = name.unwrap_or_default();
+        let plain = chat_links(&line.text).0;
+        let like = || crate::chat_rules::like(line.chat_type, &plain);
+        match act {
+            LineAct::Tell => out.requests.push(UiRequest::ChatEntry {
+                window: window::MAIN,
+                text: self.typing.clone().unwrap_or_default(),
+                action: EntryAction::StartTell { name },
+            }),
+            LineAct::Select(id) => {
+                if let Some(id) = id {
+                    out.requests.push(UiRequest::Select(id));
+                }
+            }
+            LineAct::AddFriend => out.requests.push(UiRequest::AddFriend { name }),
+            LineAct::Squelch => out.requests.push(UiRequest::ChatLine {
+                text: format!("@squelch {name}"),
+                window: window::MAIN,
+            }),
+            LineAct::CopyName => ctx.input.copied = Some(name),
+            LineAct::CopyLine => ctx.input.copied = Some(plain.clone()),
+            LineAct::Waypoint(place) => {
+                out.waypoint_to =
+                    pyreal_client_model::cmd::waypoint::read_place(&place).map(|(to, _)| to);
+            }
+            LineAct::Expand(n) => {
+                self.menu = Some(Menu::Line {
+                    name: Some(name).filter(|n| !n.is_empty()),
+                    line: at_line,
+                    at,
+                    docked,
+                    open: (open != Some(n)).then_some(n),
+                });
+                return false;
+            }
+            LineAct::MoveTo(tab) | LineAct::Also(tab) => {
+                let then = if matches!(act, LineAct::MoveTo(_)) {
+                    Then::MoveTo
+                } else {
+                    Then::AlsoShowIn
+                };
+                let tab = tab.unwrap_or_else(|| {
+                    let last = self.tabs.in_window(0).last().copied();
+                    let id = self.tabs.add(last, 0);
+                    self.save(out);
+                    id
+                });
+                self.add_rule(
+                    crate::chat_rules::Rule {
+                        then,
+                        tab: Some(tab),
+                        ..like()
+                    },
+                    out,
+                );
+            }
+            LineAct::Hide => self.add_rule(
+                crate::chat_rules::Rule {
+                    then: Then::Hide,
+                    ..like()
+                },
+                out,
+            ),
+            LineAct::Colour(swatch) => self.add_rule(
+                crate::chat_rules::Rule {
+                    then: Then::ColourOnly,
+                    colouring: Colouring::WholeLine,
+                    swatch,
+                    ..like()
+                },
+                out,
+            ),
+        }
+        true
+    }
+
+    /// Tab `id`'s menu: its name in a box beside Remove Tab, its channels in columns of check
+    /// boxes (two, or three when two would not fit above `at`), then Unread Count and, where the
+    /// world lets tabs stand in windows of their own, the window it is in, a click on which lists
+    /// the windows. It opens above `at`, its left edge on `at`'s, or below it where there is no
+    /// room above. The menu's rect, and whether it is done with.
+    #[allow(clippy::too_many_arguments, clippy::too_many_lines)]
+    fn tab_menu(
         &mut self,
         p: &mut Painter<'_>,
         ctx: &mut Ctx<'_>,
-        w: &ChatWindow,
-        slot: usize,
+        id: u32,
         at: Rect,
+        listing: bool,
         era: Option<pyreal_primitives::EraFeatures>,
         out: &mut Outcome,
     ) -> (Rect, bool) {
         let k = p.scale;
         let (sw, sh) = p.screen;
         let text = TextStyle::new(Family::Body, 12.0, 0xFFFF_FFFF).edge(0xFF00_0000);
+        let dim = text.colour(0xFF80_8080);
         let heading =
             TextStyle::new(Family::Heading, 18.4, ctx.colours.heading()).edge(ctx.colours.edge());
-        let groups = filter_groups(w.id, era.as_ref());
+        let Some(tab) = self.tabs.tab(id).cloned() else {
+            return (Rect::default(), true);
+        };
+        // Every tab offers the thirteen groups a floating game window had.
+        let groups = filter_groups(window::FLOATY_1, era.as_ref());
+        let channels = tab.channels.unwrap_or(0);
         let (left, top, right, bottom) = kit::panel_inset(p);
         let row = 24.0 * k;
         let title_h = kit::TITLE_BAR * k;
         let button_w = 110.0 * k;
         let gap = 8.0 * k;
+        let windows: Vec<Option<u32>> = if self.windows_on {
+            self.tabs
+                .windows()
+                .into_iter()
+                .map(Some)
+                .chain(std::iter::once(None))
+                .collect()
+        } else {
+            Vec::new()
+        };
+        let list_rows = if listing { windows.len() } else { 0 } + usize::from(self.rules_on);
         // A column as wide as its longest caption beside its box, and a gap.
         let column = groups
             .iter()
@@ -2096,9 +3237,9 @@ impl ChatLog {
             + 16.0 * k;
         #[allow(clippy::cast_precision_loss)]
         let size = |columns: usize| {
-            let rows = groups.len().div_ceil(columns);
+            let rows = groups.len().div_ceil(columns) + 1 + list_rows;
             (
-                left + right + 2.0 * gap + column * columns as f32,
+                (left + right + 2.0 * gap + column * columns as f32).max(380.0 * k),
                 top + title_h + row * rows as f32 + gap + bottom,
             )
         };
@@ -2120,12 +3261,50 @@ impl ChatLog {
             area.w - left - right - 2.0 * gap,
             area.h - top - bottom,
         );
+        let mut done = false;
+        // The name, typed in place.
+        let label_w = p.measure(&heading, "Tab") + 10.0 * k;
         p.text_in(
             &heading,
-            Rect::new(inner.x, inner.y, inner.w - button_w, title_h),
+            Rect::new(inner.x, inner.y, label_w, title_h),
             Align::Left,
-            "Filters",
+            "Tab",
         );
+        let field = Rect::new(
+            inner.x + label_w,
+            inner.y + 4.0 * k,
+            (inner.w - label_w - button_w - gap).max(60.0 * k),
+            title_h - 8.0 * k,
+        );
+        self.controls.push(("Tab Name".to_owned(), field));
+        let before = tab.name.clone();
+        let mut name = before.clone();
+        let had = self.name_focus;
+        let entered = kit::text_box(p, ctx, field, &mut name, &mut self.name_focus, NAME_FIELD);
+        if self.name_focus == NAME_FIELD && had != NAME_FIELD {
+            // The keys are the box's: the input line closes and the game keeps its draft.
+            self.typing = None;
+        }
+        if entered {
+            self.name_focus = 0;
+        }
+        if name != before {
+            self.tabs.rename(id, &name);
+            self.save(out);
+        }
+        let remove = Rect::new(
+            inner.right() - button_w,
+            inner.y + 2.0 * k,
+            button_w,
+            title_h - 4.0 * k,
+        );
+        self.controls.push(("Remove Tab".to_owned(), remove));
+        if kit::button(p, ctx, remove, "Remove Tab", self.tabs.can_leave(id))
+            && self.tabs.remove(id)
+        {
+            self.save(out);
+            done = true;
+        }
         // Down the first column, then the next.
         for (n, (caption, mask)) in groups.iter().enumerate() {
             #[allow(clippy::cast_precision_loss)]
@@ -2135,50 +3314,119 @@ impl ChatLog {
                 column,
                 row,
             );
-            let on = w.filter & mask == *mask;
+            let on = channels & mask == *mask;
             self.controls
                 .push(((*caption).to_owned(), Rect::new(rr.x, rr.y, 20.0 * k, rr.h)));
             if let Some(now) = kit::check_row(p, ctx, rr, on, &text, caption) {
-                let filter = if now {
-                    w.filter | mask
+                let channels = if now {
+                    channels | mask
                 } else {
-                    w.filter & !mask
+                    channels & !mask
                 };
-                out.requests.push(UiRequest::SetChatWindowFilter {
-                    window: w.id,
-                    mask: filter,
-                });
+                self.tabs.set_channels(id, channels);
+                self.save(out);
             }
         }
-        // The main tab stays docked.
-        if slot == 0 {
-            return (area, false);
+        // Its unread count, and the window it is in.
+        #[allow(clippy::cast_precision_loss)]
+        let foot = inner.y + title_h + row * rows as f32;
+        let check = Rect::new(inner.x, foot, column, row);
+        self.controls.push((
+            "Unread Count".to_owned(),
+            Rect::new(check.x, check.y, 20.0 * k, row),
+        ));
+        if let Some(on) = kit::check_row(p, ctx, check, tab.unread, &text, "Unread Count") {
+            self.tabs.set_unread(id, on);
+            self.save(out);
         }
-        let float = &mut self.floating[slot];
-        let label = if float.open { "Dock" } else { "Undock" };
-        let button = Rect::new(
-            inner.right() - button_w,
-            inner.y + 2.0 * k,
-            button_w,
-            title_h - 4.0 * k,
-        );
-        self.controls.push((label.to_owned(), button));
-        let pressed = kit::button(p, ctx, button, label, true);
-        if pressed {
-            float.open = !float.open;
-            float.opened_at = ctx.time;
-            self.placed[slot] = None;
+        if !windows.is_empty() {
+            let shown = crate::chat_tabs::window_name(tab.window);
+            let caption_w = p.measure(&text, "Window") + 10.0 * k;
+            let pick = Rect::new(
+                inner.right() - button_w,
+                foot + 2.0 * k,
+                button_w,
+                row - 4.0 * k,
+            );
+            p.text_in(
+                &dim,
+                Rect::new(pick.x - caption_w, foot, caption_w, row),
+                Align::Left,
+                "Window",
+            );
+            self.controls.push(("Window".to_owned(), pick));
+            if kit::button(p, ctx, pick, &shown, true) {
+                self.menu = Some(Menu::Tab {
+                    tab: id,
+                    at,
+                    docked: matches!(self.menu, Some(Menu::Tab { docked: true, .. })),
+                    windows: !listing,
+                });
+            }
+            if listing {
+                for (n, w) in windows.iter().enumerate() {
+                    #[allow(clippy::cast_precision_loss)]
+                    let rr = Rect::new(pick.x, foot + row * (n + 1) as f32, button_w, row);
+                    let label =
+                        w.map_or_else(|| "New Window".to_owned(), crate::chat_tabs::window_name);
+                    let usable = *w == Some(tab.window) || *w == Some(0) || self.tabs.can_leave(id);
+                    if usable && ctx.over(&rr) {
+                        p.fill(rr, 0x40FF_FFFF);
+                    }
+                    p.text(
+                        if usable { &text } else { &dim },
+                        rr.x + 8.0 * k,
+                        rr.y + 3.0 * k,
+                        &label,
+                    );
+                    self.controls.push((label, rr));
+                    if usable && ctx.input.clicked(&rr) {
+                        if *w != Some(tab.window) {
+                            self.move_tab(id, *w, out);
+                        }
+                        done = true;
+                    }
+                }
+            }
         }
-        (area, pressed)
+        // The rules that send lines here, and Settings on the rules.
+        if self.rules_on {
+            let feeding = self.rules.feeding(id);
+            let words = match feeding {
+                0 => "No rule moves lines here.".to_owned(),
+                1 => "1 rule moves lines here.".to_owned(),
+                n => format!("{n} rules move lines here."),
+            };
+            #[allow(clippy::cast_precision_loss)]
+            let y = area.bottom() - bottom - gap - row;
+            p.text_in(
+                &dim,
+                Rect::new(inner.x, y, inner.w - button_w, row),
+                Align::Left,
+                &words,
+            );
+            let open = Rect::new(
+                inner.right() - button_w,
+                y + 2.0 * k,
+                button_w,
+                row - 4.0 * k,
+            );
+            self.controls.push(("Rules".to_owned(), open));
+            if kit::button(p, ctx, open, "Rules", true) {
+                out.open_chat_rules = true;
+                done = true;
+            }
+        }
+        (area, done)
     }
 
-    /// The menus over the log window: the destinations, or a tab's.
+    /// The menus over the log window: the destinations, a name's, a tab's, or the tabs a row has
+    /// no room for.
     fn menus(
         &mut self,
         p: &mut Painter<'_>,
         ctx: &mut Ctx<'_>,
         state: &GameState,
-        windows: &[ChatWindow],
         r: Rect,
         out: &mut Outcome,
     ) {
@@ -2291,31 +3539,43 @@ impl ChatLog {
                 }
                 area
             }
-            Menu::Name { name, at, docked } => {
-                // Where the name was, as the HUD layout placed the docked window.
-                let (x, y) = if docked {
-                    let (d, s) = (self.dock, self.dock_drawn);
-                    let f = if s.w > 0.0 { d.w / s.w } else { 1.0 };
-                    (d.x + (at.0 - s.x) * f, d.y + (at.1 - s.y) * f)
-                } else {
-                    at
+            Menu::Line {
+                name,
+                line,
+                at,
+                docked,
+                open,
+            } => {
+                // Where the press was, as the HUD layout placed the docked window.
+                let (x, y) = if docked { self.docked_point(at) } else { at };
+                let Some(the_line) = line
+                    .checked_sub(self.dropped)
+                    .and_then(|i| self.lines.get(i))
+                    .cloned()
+                else {
+                    self.menu = None;
+                    return;
                 };
-                let in_view = state
-                    .targets
-                    .iter()
-                    .find(|b| {
-                        pyreal_client_model::chat::bare_name(&b.name).eq_ignore_ascii_case(&name)
-                    })
-                    .map(|b| b.id);
-                let rows: [(&str, bool); 5] = [
-                    ("Tell", true),
-                    ("Select", in_view.is_some()),
-                    ("Add Friend", true),
-                    ("Squelch", true),
-                    ("Copy Name", true),
-                ];
+                let items = self.line_items(state, name.as_deref(), &the_line, open);
                 let (sw, sh) = p.screen;
-                let (w, h) = (140.0 * k, row * 5.0 + 20.0 * k);
+                let w = items
+                    .iter()
+                    .map(|i| match i {
+                        LineItem::Act(label, ..) | LineItem::Caption(label) => {
+                            p.measure(&text, label)
+                        }
+                        LineItem::Pattern(pattern) => {
+                            p.measure(&text, &pattern.chars().take(48).collect::<String>())
+                        }
+                        LineItem::Gap => 0.0,
+                    })
+                    .fold(140.0 * k, f32::max)
+                    + 34.0 * k;
+                let height = |i: &LineItem| match i {
+                    LineItem::Gap => 8.0 * k,
+                    _ => row,
+                };
+                let h: f32 = items.iter().map(height).sum::<f32>() + 20.0 * k;
                 let area = Rect::new(
                     x.min(sw - w).max(0.0),
                     (y - h).clamp(0.0, (sh - h).max(0.0)),
@@ -2323,63 +3583,104 @@ impl ChatLog {
                     h,
                 );
                 kit::panel(p, area, 0.95);
-                for (n, (label, usable)) in rows.iter().enumerate() {
-                    #[allow(clippy::cast_precision_loss)]
-                    let rr = Rect::new(area.x, area.y + 10.0 * k + row * n as f32, area.w, row);
-                    if *usable && ctx.over(&rr) {
-                        p.fill(rr, 0x40FF_FFFF);
-                    }
-                    let colour = if n == 0 { chat_colour(3) } else { 0xFFFF_FFFF };
-                    let style = if *usable { text.colour(colour) } else { dim };
-                    p.text(&style, rr.x + 10.0 * k, rr.y + 3.0 * k, label);
-                    self.controls.push(((*label).to_owned(), rr));
-                    if !(*usable && ctx.input.clicked(&rr)) {
-                        continue;
-                    }
-                    chosen = true;
-                    match n {
-                        0 => out.requests.push(UiRequest::ChatEntry {
-                            window: window::MAIN,
-                            text: self.typing.clone().unwrap_or_default(),
-                            action: EntryAction::StartTell { name: name.clone() },
-                        }),
-                        1 => {
-                            if let Some(id) = in_view {
-                                out.requests.push(UiRequest::Select(id));
+                let mut ry = area.y + 10.0 * k;
+                let mut picked = None;
+                for item in &items {
+                    let rr = Rect::new(area.x, ry, area.w, height(item));
+                    ry += rr.h;
+                    match item {
+                        LineItem::Gap => {
+                            p.fill(
+                                Rect::new(rr.x + 8.0 * k, rr.y + rr.h / 2.0, rr.w - 16.0 * k, k),
+                                0x60C8_B27A,
+                            );
+                        }
+                        LineItem::Caption(c) => {
+                            p.text(&dim, rr.x + 10.0 * k, rr.y + 3.0 * k, c);
+                        }
+                        LineItem::Pattern(pattern) => {
+                            let shown = p.fit(&text, pattern, rr.w - 20.0 * k);
+                            p.text(
+                                &text.colour(0xFFE6_D3A6),
+                                rr.x + 10.0 * k,
+                                rr.y + 3.0 * k,
+                                &shown,
+                            );
+                        }
+                        LineItem::Act(label, usable, colour, act) => {
+                            if *usable && ctx.over(&rr) {
+                                p.fill(rr, 0x40FF_FFFF);
+                            }
+                            let style = if *usable { text.colour(*colour) } else { dim };
+                            p.text(&style, rr.x + 10.0 * k, rr.y + 3.0 * k, label);
+                            self.controls.push((label.trim().to_owned(), rr));
+                            if *usable && ctx.input.clicked(&rr) {
+                                picked = Some(act.clone());
                             }
                         }
-                        2 => out
-                            .requests
-                            .push(UiRequest::AddFriend { name: name.clone() }),
-                        3 => out.requests.push(UiRequest::ChatLine {
-                            text: format!("@squelch {name}"),
-                            window: window::MAIN,
-                        }),
-                        _ => ctx.input.copied = Some(name.clone()),
                     }
+                }
+                if let Some(act) = picked {
+                    chosen = self.line_act(
+                        ctx, state, act, name, line, &the_line, at, docked, open, out,
+                    );
                 }
                 area
             }
-            Menu::Tab { slot, at, docked } => {
-                let Some(w) = windows.get(slot) else {
-                    self.menu = None;
-                    return;
-                };
+            Menu::Tab {
+                tab,
+                at,
+                docked,
+                windows,
+            } => {
                 // A docked tab's bar, where the HUD layout placed the docked window.
                 let at = if docked {
-                    let (d, s) = (self.dock, self.dock_drawn);
-                    let f = if s.w > 0.0 { d.w / s.w } else { 1.0 };
-                    Rect::new(
-                        d.x + (at.x - s.x) * f,
-                        d.y + (at.y - s.y) * f,
-                        at.w * f,
-                        at.h * f,
-                    )
+                    self.docked_to_screen(at)
                 } else {
                     at
                 };
-                let (area, pressed) = self.filter_menu(p, ctx, w, slot, at, state.era, out);
-                chosen = pressed;
+                let (area, done) = self.tab_menu(p, ctx, tab, at, windows, state.era, out);
+                chosen = done;
+                area
+            }
+            Menu::More { window, at, docked } => {
+                let at = if docked {
+                    self.docked_to_screen(at)
+                } else {
+                    at
+                };
+                let ids = self.tabs_in(window);
+                #[allow(clippy::cast_precision_loss)]
+                let h = row * ids.len() as f32 + 20.0 * k;
+                let (sw, sh) = p.screen;
+                let w = 180.0 * k;
+                let x = (at.right() - w).clamp(0.0, (sw - w).max(0.0));
+                let y = if at.y - h >= 0.0 {
+                    at.y - h
+                } else {
+                    at.bottom().min(sh - h).max(0.0)
+                };
+                let area = Rect::new(x, y, w, h);
+                kit::panel(p, area, 0.95);
+                let shown = self.shown_in(window);
+                for (n, id) in ids.iter().enumerate() {
+                    #[allow(clippy::cast_precision_loss)]
+                    let rr = Rect::new(area.x, area.y + 10.0 * k + row * n as f32, area.w, row);
+                    let label = self.tabs.tab(*id).map(Tab::title).unwrap_or_default();
+                    if *id == shown {
+                        p.fill(rr, 0x24FF_FFFF);
+                    }
+                    if ctx.over(&rr) {
+                        p.fill(rr, 0x40FF_FFFF);
+                    }
+                    p.text(&text, rr.x + 10.0 * k, rr.y + 3.0 * k, &label);
+                    self.controls.push((format!("More: {label}"), rr));
+                    if ctx.input.clicked(&rr) {
+                        self.shown.insert(window, *id);
+                        self.scroll.insert(*id, 0);
+                        chosen = true;
+                    }
+                }
                 area
             }
         };
@@ -2401,9 +3702,11 @@ impl ChatLog {
             && ((input.pressed.iter().any(|b| *b) && !fresh)
                 || (released && !fresh)
                 || input.wheel != 0.0);
-        let keyed = !input.keys.is_empty() || !input.chars.is_empty() || !input.actions.is_empty();
+        let keyed = self.name_focus == 0
+            && (!input.keys.is_empty() || !input.chars.is_empty() || !input.actions.is_empty());
         if chosen || elsewhere || escape || keyed {
             self.menu = None;
+            self.name_focus = 0;
         }
     }
 }
@@ -2440,27 +3743,50 @@ fn outline(p: &mut Painter<'_>, r: Rect, name: &str) {
     );
 }
 
-/// A log window's ground at `opacity`.
-fn ground(opacity: f32) -> Argb {
-    crate::draw::with_alpha(0xFF10_1010, opacity)
+/// The characters `from..to` of a row drawn at `(x, y)` in `colour`, each stretch of `marks`
+/// in its own colour: how wide they were drawn.
+#[allow(clippy::too_many_arguments)]
+fn plain(
+    p: &mut Painter<'_>,
+    body: &TextStyle,
+    colour: Argb,
+    x: f32,
+    y: f32,
+    chars: &[char],
+    from: usize,
+    to: usize,
+    marks: &[(usize, usize, Argb)],
+) -> f32 {
+    let to = to.min(chars.len());
+    let mut at = from.min(to);
+    let mut w = 0.0;
+    let mut piece = |p: &mut Painter<'_>, a: usize, b: usize, c: Argb| {
+        if a < b {
+            let s: String = chars[a..b].iter().collect();
+            w += p.text(&body.colour(c), x + w, y, &s);
+        }
+    };
+    for (s, e, c) in marks {
+        let (s, e) = ((*s).clamp(at, to), (*e).clamp(at, to));
+        if s >= e {
+            continue;
+        }
+        piece(p, at, s, colour);
+        piece(p, s, e, *c);
+        at = e;
+    }
+    piece(p, at, to, colour);
+    w
 }
 
-/// The game's chat windows as this frame's state has them, the main one at least.
-/// Each with its filter as [`window_filter`] has it.
-fn windows_of(state: &GameState) -> Vec<ChatWindow> {
-    let mut windows = if state.chat_windows.is_empty() {
-        vec![ChatWindow {
-            id: window::MAIN,
-            filter: 0,
-            title: None,
-        }]
-    } else {
-        state.chat_windows.clone()
-    };
-    for w in &mut windows {
-        w.filter = window_filter(state, w.id);
-    }
-    windows
+/// A place or a size as the settings file writes it, `x,y`; nothing for none.
+fn point_word(v: Option<(f32, f32)>) -> String {
+    v.map_or_else(String::new, |(x, y)| format!("{x},{y}"))
+}
+
+/// A log window's ground at `opacity`, in the colour scheme's log colour.
+fn ground(scheme: Option<&pyreal_ui_kit::scheme::Scheme>, opacity: f32) -> Argb {
+    crate::ui::scheme::ColourScheme::log_ground(scheme, opacity)
 }
 
 /// A row of the destinations' list.
@@ -2699,6 +4025,47 @@ mod tests {
         assert!(!shows_in(&w, &line(3, 0)));
         assert!(shows_in(&w, &line(3, window::FLOATY_1)));
         assert!(!shows_in(&w, &line(2, window::MAIN)));
+    }
+
+    #[test]
+    fn a_tab_shows_its_channels_and_the_docked_first_tab_the_lines_addressed_to_a_window() {
+        let line = |chat_type, window| ChatLine {
+            chat_type,
+            text: String::new(),
+            window,
+        };
+        let say = View {
+            tab: 1,
+            channels: 1 << 2,
+            addressed: false,
+        };
+        assert!(say.shows(&line(2, 0)));
+        assert!(!say.shows(&line(3, 0)));
+        assert!(!say.shows(&line(3, window::FLOATY_1)));
+        let first = View {
+            tab: 1,
+            channels: 0,
+            addressed: true,
+        };
+        assert!(first.shows(&line(3, window::FLOATY_1)));
+        assert!(!first.shows(&line(3, 0)));
+    }
+
+    #[test]
+    fn a_tab_with_no_channels_of_its_own_takes_its_game_window_s_once_and_a_new_one_none() {
+        let state = GameState {
+            chat_filters: vec![(window::FLOATY_2, 0x40)],
+            ..GameState::default()
+        };
+        assert_eq!(kept_channels(&state, 3), 0x40);
+        assert_eq!(kept_channels(&state, 2), default_filter(window::FLOATY_1));
+        assert_eq!(kept_channels(&state, 6), 0);
+        let defaults = default_tabs();
+        assert_eq!(
+            defaults.tabs[1].channels,
+            Some(default_filter(window::FLOATY_1))
+        );
+        assert!(defaults.tabs.iter().all(|t| t.window == 0));
     }
 
     #[test]

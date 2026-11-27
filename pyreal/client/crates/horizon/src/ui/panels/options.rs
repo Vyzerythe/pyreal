@@ -34,6 +34,7 @@ use pyreal_client_contract::options::store;
 use pyreal_client_contract::view::PrefValue;
 use pyreal_client_contract::UiRequest;
 
+use super::file_exchange::{Click, FileRequest, Subject};
 use super::Windows;
 use crate::art::Family;
 use crate::draw::Rect;
@@ -72,12 +73,10 @@ pub const RESOLUTION_CAPTION: &str = "Resolution";
 
 /// What the window's size does, for its tooltip.
 const RESOLUTION_NOTE: &str = if cfg!(target_os = "macos") {
-    "Sets the window's size. Dragging the window's edges sets it too. On a Retina screen the game \
-     draws twice the detail across and down at each size. Full screen uses the screen's own size, \
-     and Render Scale sets how much detail it draws there."
+    "Sets the window's size, as dragging its edges does. On a Retina screen each size is drawn at \
+     twice the detail across and down. Full screen uses the screen's own size."
 } else {
-    "Sets the window's size. Dragging the window's edges sets it too. Full screen uses the \
-     screen's own size, and Render Scale sets how much detail it draws there."
+    "Sets the window's size, as dragging its edges does. Full screen uses the screen's own size."
 };
 
 /// The caption of the interface scale's row, first under Windows.
@@ -86,6 +85,10 @@ const SCALE_CAPTION: &str = "Interface Scale";
 /// What the interface scale does, for its tooltip.
 const SCALE_NOTE: &str =
     "Sets the size of the windows, text and HUD. Auto picks the largest size that fits the window.";
+
+/// The caption of the colour scheme's row, under the interface scale, and what it does.
+const COLOUR_SCHEME_CAPTION: &str = "Colour Scheme";
+const COLOUR_SCHEME_NOTE: &str = "Sets the colours of the windows, the HUD and the chat.";
 
 /// The caption of the status bar style's row, first under HUD, and what it does.
 const STATUS_STYLE_CAPTION: &str = "Status Bar Style";
@@ -101,10 +104,40 @@ const ASSESS_ON_HOVER_CAPTION: &str = "Assess on Hover";
 const ASSESS_ON_HOVER_NOTE: &str =
     "Assesses an item when the pointer rests on it in your packs, a loot window or a vendor's stock, and shows its details in the tooltip. With it off, the tooltip shows details only for items you have already assessed.";
 
+/// The caption of the assess looted items row, under assess on hover, and what it does.
+const ASSESS_LOOTED_CAPTION: &str = "Assess Looted Items";
+const ASSESS_LOOTED_NOTE: &str =
+    "Assesses each item that reaches your packs, and everything in a corpse when you open it. Items you have already assessed are not asked about again.";
+
+/// The caption of the Experience Tracker's row, under the HUD heading, and what it does.
+const XP_TRACKER_CAPTION: &str = "Experience Tracker";
+const XP_TRACKER_NOTE: &str =
+    "Shows your experience and luminance per hour, kills, experience per kill and the time to your next level under the Quest Tracker. Right-click it to reset it or pick its rows.";
+
+/// The caption of the Item Counts row, under the waypoints, and what it does.
+const ITEM_COUNTS_CAPTION: &str = "Item Counts";
+const ITEM_COUNTS_NOTE: &str =
+    "Shows the items you choose, and how many of each you carry, under the Quest Tracker. Choose an item with Count on Screen in its menu, which a right-click on it opens. Counting an item turns this on.";
+
+/// The caption of the loot sorting row, under Item Counts, and what it does.
+const SORT_LOOT_CAPTION: &str = "Sort New Loot into Packs";
+const SORT_LOOT_NOTE: &str =
+    "Puts new items that come into your main pack into the side pack a rule names, once you are done looting, trading and fighting. Make rules in Loot Sorting, the button under your packs, or with Sort Into in an item's menu. Creating a rule turns this option on.";
+
 /// The caption of the worn-item comparison's row, under assess on hover, and what it does.
 const COMPARE_WORN_CAPTION: &str = "Compare With Worn Items";
 const COMPARE_WORN_NOTE: &str =
-    "Shows what you wear in the same place beside an item's details. Without it, hold Shift to compare.";
+    "Automatically shows a comparison with what is already equipped. Hold Shift to compare items if this option is disabled.";
+
+/// The caption of the spell dimming row, under loot sorting, and what it does.
+const SPELL_DIMMING_CAPTION: &str = "Dim Unready Spells";
+const SPELL_DIMMING_NOTE: &str =
+    "Darkens a spell on the spell bar with a touch of red when you have none of one of its components, and fades it when your target is out of its range.";
+
+/// The caption of the combat ammunition row, under spell dimming, and what it does.
+const COMBAT_AMMO_CAPTION: &str = "Show Ammunition in Combat";
+const COMBAT_AMMO_NOTE: &str =
+    "Shows the arrows, bolts or darts you have equipped over the stance button when you fight with a missile weapon, and how many are left. A thrown weapon shows how many you hold.";
 
 /// The caption of the effects ending soon row, under the worn-item comparison, and what it does.
 const EFFECTS_ENDING_CAPTION: &str = "Effects Ending Soon";
@@ -121,6 +154,22 @@ const DEATH_RECAP_NOTE: &str =
     "Opens the Journal at its Deaths tab when you die. The tab names what killed you and lists the last hits you took. It keeps your last 10 deaths until you log out.";
 
 /// The caption of the chat input's row, at the top of the Chat page, and what it does.
+const KEY_LAYOUT_CAPTION: &str = "Key Layout";
+const KEY_LAYOUT_NOTE: &str = "The layout your keys start from. Modern uses W, A, S and D to move and Q and E to side step. Classic uses the original game's keys, with Z and C to side step and X to walk backwards. The buttons below set your keys to a layout's defaults.";
+
+/// The key page's button that sets every key to `layout`'s defaults.
+const fn use_defaults_caption(layout: crate::options::KeyLayout) -> &'static str {
+    match layout {
+        crate::options::KeyLayout::Modern => "Use Modern Defaults",
+        crate::options::KeyLayout::Classic => "Use Classic Defaults",
+    }
+}
+
+/// The caption of the chat alert row, and what it does.
+const ALERT_SOUND_CAPTION: &str = "Alert Sound";
+const ALERT_SOUND_NOTE: &str =
+    "Plays a soft chime when another player sends you a tell, or also when a line mentions your name or one of your words. It plays at most once every three seconds, even while Pyreal is in the background. Turn on Chat Alerts on the Sound page to hear it and to set how loud it is.";
+
 const CHAT_INPUT_CAPTION: &str = "Chat Input";
 const CHAT_INPUT_NOTE: &str =
     "Modern shows who a tell goes to in a box before the message and keeps it for the next line. Classic works as the original game did.";
@@ -162,8 +211,20 @@ pub struct OptionsState {
     pub minimap_rotates: bool,
     /// Whether resting the pointer on an item asks the game to assess it.
     pub assess_on_hover: bool,
+    /// Whether looted items and an opened corpse's contents are assessed.
+    pub assess_looted: bool,
+    /// Whether the Experience Tracker shows on the HUD.
+    pub experience_tracker: bool,
     /// Whether item details show what is worn in the same place without Shift held.
     pub compare_worn: bool,
+    /// Whether spell bar slots dim for a missing component or a target out of range.
+    pub spell_dimming: bool,
+    /// Whether the ammunition slot shows over the stance button in the missile stance.
+    pub combat_ammo: bool,
+    /// Whether Item Counts shows on the HUD.
+    pub item_counts: bool,
+    /// Whether new loot goes into the packs its rules name.
+    pub sort_loot: bool,
     /// How long before its end an effect shows on the HUD.
     pub effects_ending: crate::ui::hud::effects_ending::EndingSoon,
     /// Which combat numbers show.
@@ -174,22 +235,38 @@ pub struct OptionsState {
     pub death_recap_opens: bool,
     /// What the vitals' bars read.
     pub status_style: crate::ui::hud::StatusStyle,
+    /// The interface's colours.
+    pub colour_scheme: crate::ui::scheme::ColourScheme,
+    /// The radar's rings, markers and land.
+    pub awareness: crate::ui::awareness::Settings,
     /// Where the way to a waypoint is shown.
     pub waypoint_style: crate::ui::waypoint::WaypointStyle,
     /// How the chat input line works.
     pub chat_style: crate::ui::chat::ChatStyle,
-    /// The log window's tab names as they stand.
-    pub chat_tabs: crate::options::TabNames,
-    /// The log window's opacities as they stand.
-    pub chat_opacity: crate::options::ChatOpacity,
-    /// Which tabs show their unread count.
-    pub chat_unread: [bool; 5],
-    /// The tab the Chat page shows the settings of.
-    pub chat_tab: usize,
-    /// Which tabs are popped out of the dock now.
-    pub chat_popped_out: [bool; 5],
-    /// A tab the Chat page popped out (`true`) or docked this frame, for the log window.
-    pub pop_out: Option<(usize, bool)>,
+    /// The layout the keys start from.
+    pub key_layout: crate::options::KeyLayout,
+    /// The layout whose defaults the player asked for, while the page asks whether to use them.
+    pub key_layout_asked: Option<crate::options::KeyLayout>,
+    /// The log's tabs and windows as they stand.
+    pub chat: crate::chat_tabs::ChatTabs,
+    /// What the Chat page shows the settings of: General (`None`) or a tab, by its number.
+    pub chat_tab: Option<u32>,
+    /// How far the Chat page's list is scrolled.
+    pub chat_list_scroll: f32,
+    /// How the log reads, as it stands.
+    pub chat_look: crate::chat_settings::ChatSettings,
+    /// The settings folder, which the chat is saved under.
+    pub settings_dir: Option<std::path::PathBuf>,
+    /// The chat rules as they stand, and how many of the lines kept each acts on.
+    pub chat_rules: crate::chat_rules::ChatRules,
+    pub chat_rule_counts: std::collections::BTreeMap<u32, usize>,
+    /// The Chat page shows the rules, and the rule chosen among them.
+    pub chat_rules_open: bool,
+    pub chat_rule: Option<u32>,
+    pub chat_rules_scroll: f32,
+    /// The line typed to try against the rules, and what the rules do with it.
+    pub chat_rule_try: String,
+    pub chat_rule_said: String,
     /// The quality preset last chosen, shown while the settings still hold it: presets that set
     /// the same values all match them.
     pub preset: Option<usize>,
@@ -374,7 +451,7 @@ impl Windows {
             auto_quality::SUGGESTION_CAPTION,
             Some(auto_quality::SUGGESTION_NOTE),
             None,
-            Some(Impact::Information),
+            None,
         );
         let control = Rect::new(list.x + list.w * 0.55, y + 3.0 * k, list.w * 0.42, 28.0 * k);
         let label = auto_quality::use_label(adapter);
@@ -409,11 +486,12 @@ impl Windows {
     /// bindings page's, while it waits for a key.
     #[must_use]
     pub fn options_modal(&self, state: &GameState) -> bool {
-        state
-            .key_bindings
-            .as_ref()
-            .and_then(|k| k.capture.as_ref())
-            .is_some_and(|c| c.question.is_some())
+        self.options_page.key_layout_asked.is_some()
+            || state
+                .key_bindings
+                .as_ref()
+                .and_then(|k| k.capture.as_ref())
+                .is_some_and(|c| c.question.is_some())
     }
 
     /// The question the key bindings page asks over everything while it waits for a key.
@@ -424,6 +502,30 @@ impl Windows {
         state: &GameState,
         out: &mut Outcome,
     ) {
+        if let Some(layout) = self.options_page.key_layout_asked {
+            let text = format!(
+                "Use the {name} layout's keys? Your key bindings are set to the {name} defaults, and the keys you changed are lost.",
+                name = layout.name()
+            );
+            if let Some(b) = crate::ui::pregame::dialog_box(
+                p,
+                ctx,
+                "Key Bindings",
+                &text,
+                &["Yes", "No"],
+                true,
+                0,
+            ) {
+                self.options_page.key_layout_asked = None;
+                if b == 0 {
+                    // The layout first, then every row to its defaults, the next frame.
+                    out.settings
+                        .push(("key-layout".into(), layout.word().into()));
+                    out.key_requests.push(KeyRequest::RestoreDefaults);
+                }
+            }
+            return;
+        }
         let Some(c) = state.key_bindings.as_ref().and_then(|v| v.capture.as_ref()) else {
             return;
         };
@@ -466,35 +568,283 @@ Press Escape to leave it as it is.",
         out: &mut Outcome,
     ) {
         let k = p.scale;
+        // The list on the left (General, then the tabs); what the chosen one sets, on the right;
+        // Defaults, Add Tab and Remove Tab along the foot.
+        let left = area.x + 8.0 * k;
+        let width = area.w - 16.0 * k;
+        let top = area.y + 4.0 * k;
+        let split = Rect::new(
+            left,
+            top,
+            width,
+            (area.bottom() - 42.0 * k - top).max(60.0 * k),
+        );
+        let list_w = (190.0 * k).min(split.w * 0.4);
+        let list = Rect::new(split.x, split.y, list_w, split.h);
+        let panel = Rect::new(
+            list.right() + 12.0 * k,
+            split.y,
+            split.w - list_w - 12.0 * k,
+            split.h,
+        );
+        self.chat_tab_list(p, ctx, list);
+        // Add Tab puts a new tab after the chosen one, in its window; Remove Tab takes the chosen
+        // one away, but not the docked window's only tab.
+        let foot = area.bottom() - 34.0 * k;
+        let add = Rect::new(area.x + 12.0 * k + 150.0 * k, foot, 140.0 * k, 30.0 * k);
+        let remove = Rect::new(add.right() + 10.0 * k, foot, 140.0 * k, 30.0 * k);
+        // A tab chosen that is not there (yet, as a new one's settings are taken) shows General.
+        let chosen = self
+            .options_page
+            .chat_tab
+            .filter(|id| self.options_page.chat.tab(*id).is_some());
+        if self.button(p, ctx, add, "Add Tab", true) {
+            let window = chosen
+                .and_then(|id| self.options_page.chat.tab(id))
+                .map_or(0, |t| t.window);
+            let id = self.options_page.chat.add(chosen, window);
+            out.settings.extend(self.options_page.chat.entries());
+            self.options_page.chat_tab = Some(id);
+            self.options_page.scroll[tab::CHAT] = 0.0;
+        }
+        let removable = chosen.is_some_and(|id| self.options_page.chat.can_leave(id));
+        if self.button(p, ctx, remove, "Remove Tab", removable) {
+            if let Some(id) = chosen {
+                if self.options_page.chat.remove(id) {
+                    out.settings.extend(self.options_page.chat.entries());
+                    self.options_page.chat_tab = None;
+                }
+            }
+        }
+        match chosen {
+            _ if self.options_page.chat_rules_open => {
+                self.chat_rules_page(p, ctx, state, panel, out);
+            }
+            None => self.chat_general(p, ctx, state, panel, out),
+            Some(id) => self.chat_tab_panel(p, ctx, state, id, panel, out),
+        }
+        let defaults = Rect::new(
+            area.x + 12.0 * k,
+            area.bottom() - 34.0 * k,
+            140.0 * k,
+            30.0 * k,
+        );
+        // The five starting tabs with their channels, docked, and the opacities at their first;
+        // the docked window keeps its place and size.
+        if self.button(p, ctx, defaults, "Defaults", true) {
+            let mut tabs = crate::ui::chat::default_tabs();
+            let dock = self.options_page.chat.place(0);
+            let place = tabs.place_mut(0);
+            place.at = dock.at;
+            place.size = dock.size;
+            out.settings.extend(tabs.entries());
+            self.options_page.chat_tab = None;
+        }
+    }
+
+    /// The Chat page's list: General, then the tabs, the chosen one lit and one in a window of
+    /// its own marked so.
+    fn chat_tab_list(&mut self, p: &mut Painter<'_>, ctx: &mut Ctx<'_>, r: Rect) {
+        let k = p.scale;
+        kit::well(p, r);
+        let inner = r.inset(kit::well_rim(p) + 2.0 * k);
+        let heading =
+            TextStyle::new(Family::Heading, 16.0, ctx.colours.heading()).edge(ctx.colours.edge());
+        let label = TextStyle::new(Family::Body, 14.0, ctx.colours.text()).edge(ctx.colours.edge());
+        let row_h = 30.0 * k;
+        let tabs: Vec<(u32, String, u32)> = self
+            .options_page
+            .chat
+            .tabs
+            .iter()
+            .map(|t| (t.id, t.title(), t.window))
+            .collect();
+        #[allow(clippy::cast_precision_loss)]
+        let content = row_h * (tabs.len() + 2) as f32 + 2.0 * 34.0 * k;
+        let offset = kit::scroll(
+            p,
+            ctx,
+            inner,
+            content,
+            &mut self.options_page.chat_list_scroll,
+        );
+        p.list.push_clip(inner);
+        let mut y = inner.y - offset;
+        let rule = 1.0_f32.max(k);
+        let mut pick: Option<Option<u32>> = None;
+        let general = Rect::new(inner.x, y, inner.w, 28.0 * k);
+        let rules_open = self.options_page.chat_rules_open;
+        kit::list_highlight(
+            p,
+            general,
+            self.options_page.chat_tab.is_none() && !rules_open,
+        );
+        p.text_in(
+            &label,
+            Rect::new(
+                general.x + 10.0 * k,
+                general.y,
+                general.w - 14.0 * k,
+                general.h,
+            ),
+            Align::Left,
+            "General",
+        );
+        self.mark("Chat General", general);
+        if ctx.over(&general) && ctx.input.clicked(&general) {
+            pick = Some(None);
+        }
+        y += row_h;
+        p.text_in(
+            &heading,
+            Rect::new(inner.x + 8.0 * k, y, inner.w - 8.0 * k, 26.0 * k),
+            Align::Left,
+            "Tabs",
+        );
+        p.fill(Rect::new(inner.x, y + 27.0 * k, inner.w, rule), 0x60C8_A050);
+        y += 32.0 * k;
+        for (n, (id, name, window)) in tabs.iter().enumerate() {
+            let row = Rect::new(inner.x, y, inner.w, 28.0 * k);
+            kit::list_highlight(
+                p,
+                row,
+                self.options_page.chat_tab == Some(*id) && !rules_open,
+            );
+            let text = Rect::new(row.x + 10.0 * k, row.y, row.w - 14.0 * k, row.h);
+            // A tab in a window of its own has a window mark at the right, its name shortened to
+            // leave room.
+            let apart = *window != 0;
+            let mark = Rect::new(
+                text.right() - 14.0 * k,
+                row.y + (row.h - 12.0 * k) / 2.0,
+                14.0 * k,
+                12.0 * k,
+            );
+            let room = if apart {
+                text.w - mark.w - 8.0 * k
+            } else {
+                text.w
+            };
+            let shown = kit::middle_ellipsis(p, &label, name, room);
+            p.text_in(&label, text, Align::Left, &shown);
+            if apart {
+                undocked_mark(p, mark, ctx.colours.heading());
+                self.mark(&format!("Window Mark {}", n + 1), mark);
+                if ctx.over_quiet(&mark) {
+                    self.tip = Some((
+                        crate::chat_tabs::window_name(*window),
+                        vec!["This tab is in a window of its own.".to_owned()],
+                    ));
+                }
+            }
+            self.mark(&format!("Tab {}", n + 1), row);
+            if ctx.over(&row) && ctx.input.clicked(&row) {
+                pick = Some(Some(*id));
+            }
+            y += row_h;
+        }
+        // The rules, after the tabs.
+        p.text_in(
+            &heading,
+            Rect::new(inner.x + 8.0 * k, y, inner.w - 8.0 * k, 26.0 * k),
+            Align::Left,
+            "Rules",
+        );
+        p.fill(Rect::new(inner.x, y + 27.0 * k, inner.w, rule), 0x60C8_A050);
+        y += 32.0 * k;
+        let row = Rect::new(inner.x, y, inner.w, 28.0 * k);
+        kit::list_highlight(p, row, rules_open);
+        let count = self.options_page.chat_rules.rules.len();
+        let words = if count == 0 {
+            "Rules".to_owned()
+        } else {
+            format!("Rules  {count}")
+        };
+        p.text_in(
+            &label,
+            Rect::new(row.x + 10.0 * k, row.y, row.w - 14.0 * k, row.h),
+            Align::Left,
+            &words,
+        );
+        self.mark("Chat Rules", row);
+        let rules_picked = ctx.over(&row) && ctx.input.clicked(&row);
+        p.list.pop_clip();
+        if rules_picked && !rules_open {
+            self.options_page.chat_rules_open = true;
+            self.options_page.chat_tab = None;
+            self.options_page.scroll[tab::CHAT] = 0.0;
+            self.options_page.menu = None;
+        }
+        if let Some(pick) = pick.filter(|p| *p != self.options_page.chat_tab || rules_open) {
+            self.options_page.chat_tab = pick;
+            self.options_page.chat_rules_open = false;
+            self.options_page.scroll[tab::CHAT] = 0.0;
+            self.options_page.menu = None;
+        }
+    }
+
+    /// The Chat page's General, scrolled where it is taller than `r`: the input line's style and
+    /// the docked window's two opacities; the text's size, timestamps, how many lines are kept and
+    /// bad language; the highlight of lines that mention the player; the alerts; and the chat
+    /// file. Where the
+    /// world turns the chat settings off, those are greyed with the world's note.
+    #[allow(clippy::too_many_lines)]
+    fn chat_general(
+        &mut self,
+        p: &mut Painter<'_>,
+        ctx: &mut Ctx<'_>,
+        state: &GameState,
+        r: Rect,
+        out: &mut Outcome,
+    ) {
+        use crate::chat_settings::{AlertFor, Highlight, Timestamps, LINES_KEPT, TEXT_SIZES};
+        let k = p.scale;
+        kit::well(p, r);
+        let inner = r.inset(kit::well_rim(p) + 2.0 * k);
         let heading =
             TextStyle::new(Family::Heading, 18.4, ctx.colours.heading()).edge(ctx.colours.edge());
         let label = TextStyle::new(Family::Body, 14.0, ctx.colours.text()).edge(ctx.colours.edge());
-        let left = area.x + 8.0 * k;
-        let width = area.w - 16.0 * k;
+        let dim = label.colour(ctx.colours.dim());
+        let refusal = state.feature_refusal("chat_settings");
+        let row_h = 34.0 * k;
+        let rows = 18 + usize::from(refusal.is_some());
+        #[allow(clippy::cast_precision_loss)]
+        let content = row_h * rows as f32 + 8.0 * k;
+        self.mark("list", inner);
+        let offset = kit::scroll(
+            p,
+            ctx,
+            inner,
+            content,
+            &mut self.options_page.scroll[tab::CHAT],
+        );
+        let x = inner.x + 10.0 * k;
+        let w = inner.w - 20.0 * k - kit::scrollbar_width(p).unwrap_or(4.0) * k;
+        let control_x = x + w * 0.5;
+        let control_w = w * 0.5;
+        p.list.push_clip(inner);
+        let mut y = inner.y + 4.0 * k - offset;
+        let look = self.options_page.chat_look.clone();
+        let caption_at = |y: f32| Rect::new(x, y, w * 0.5, row_h);
+        let control_at = |y: f32| Rect::new(control_x, y + 4.0 * k, control_w, 26.0 * k);
         p.text_in(
             &heading,
-            Rect::new(left, area.y, width, 28.0 * k),
+            Rect::new(x, y, w, row_h),
             Align::Left,
-            "Chat Window",
+            "Chat Line",
         );
-        // The whole window's settings in a strip of three: the input's style, then the docked
-        // window's two opacities.
-        let gap = 16.0 * k;
-        let column = (width - 2.0 * gap) / 3.0;
-        let caption_y = area.y + 28.0 * k;
-        let control_y = caption_y + 22.0 * k;
-        let at = |i: f32| left + i * (column + gap);
+        y += row_h;
         self.caption(
             p,
             ctx,
-            Rect::new(at(0.0), caption_y, column, 22.0 * k),
-            area,
+            caption_at(y),
+            r,
             CHAT_INPUT_CAPTION,
             Some(CHAT_INPUT_NOTE),
             None,
-            Some(Impact::None),
+            None,
         );
-        let input = Rect::new(at(0.0), control_y, column, 26.0 * k);
+        let input = control_at(y);
         self.mark(CHAT_INPUT_CAPTION, input);
         {
             use crate::ui::chat::ChatStyle;
@@ -508,145 +858,663 @@ Press Escape to leave it as it is.",
                     .push(("chat-input".into(), ChatStyle::ALL[i].word().into()));
             }
         }
-        for (i, active) in [(1.0, true), (2.0, false)] {
+        y += row_h;
+        for active in [true, false] {
             p.text_in(
                 &label,
-                Rect::new(at(i), caption_y, column, 22.0 * k),
+                caption_at(y),
                 Align::Left,
-                opacity_caption(None, active),
+                &opacity_caption(0, active),
             );
-            let control = Rect::new(at(i), control_y, column, 26.0 * k);
-            self.opacity_slider(p, ctx, control, None, active, out);
+            self.opacity_slider(p, ctx, control_at(y), 0, active, out);
+            y += row_h;
         }
-        // The tabs listed on the left; what the chosen one shows and how, on the right.
-        let top = control_y + 38.0 * k;
-        let split = Rect::new(
-            left,
-            top,
-            width,
-            (area.bottom() - 42.0 * k - top).max(60.0 * k),
+        p.text_in(&heading, Rect::new(x, y, w, row_h), Align::Left, "Text");
+        y += row_h;
+        let on = refusal.is_none();
+        if let Some(why) = &refusal {
+            let note = kit::middle_ellipsis(p, &dim, why, w);
+            p.text_in(&dim, Rect::new(x, y, w, row_h), Align::Left, &note);
+            y += row_h;
+        }
+        // A setting the world turns off shows its value, greyed.
+        let greyed = |p: &mut Painter<'_>, y: f32, caption: &str, value: &str| {
+            p.text_in(&dim, caption_at(y), Align::Left, caption);
+            p.text_in(&dim, control_at(y), Align::Left, value);
+        };
+        if on {
+            p.text_in(&label, caption_at(y), Align::Left, "Text Size");
+            self.mark("Text Size", control_at(y));
+            if let Some(v) = kit::slider_whole(
+                p,
+                ctx,
+                control_at(y),
+                look.text_size,
+                TEXT_SIZES.0,
+                TEXT_SIZES.1,
+            ) {
+                out.settings
+                    .push(("chat-text-size".into(), v.round().to_string()));
+            }
+        } else {
+            greyed(p, y, "Text Size", &look.text_size.to_string());
+        }
+        y += row_h;
+        if on {
+            p.text_in(&label, caption_at(y), Align::Left, "Timestamps");
+            self.mark("Timestamps", control_at(y));
+            let names = Timestamps::ALL.map(Timestamps::name);
+            let shown = Timestamps::ALL
+                .iter()
+                .position(|t| *t == look.timestamps)
+                .unwrap_or(0);
+            if let Some(i) = self.dropdown(p, ctx, "Timestamps", control_at(y), &names, shown) {
+                out.settings
+                    .push(("chat-timestamps".into(), Timestamps::ALL[i].word().into()));
+            }
+        } else {
+            greyed(p, y, "Timestamps", look.timestamps.name());
+        }
+        y += row_h;
+        #[allow(clippy::cast_precision_loss)]
+        let (least, most) = (LINES_KEPT.0 as f32, LINES_KEPT.1 as f32);
+        if on {
+            p.text_in(&label, caption_at(y), Align::Left, "Lines Kept");
+            self.mark("Lines Kept", control_at(y));
+            #[allow(clippy::cast_precision_loss)]
+            let kept = look.lines_kept as f32;
+            if let Some(v) = kit::slider(p, ctx, control_at(y), kept, least, most) {
+                #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+                let n = ((v / 100.0).round() * 100.0) as usize;
+                out.settings.push(("chat-lines-kept".into(), n.to_string()));
+            }
+        } else {
+            greyed(p, y, "Lines Kept", &look.lines_kept.to_string());
+        }
+        y += row_h;
+        let check = |y: f32| Rect::new(x, y, w, row_h);
+        self.mark("Hide Bad Language", Rect::new(x, y, 20.0 * k, row_h));
+        if let Some(now) = kit::check_row(
+            p,
+            ctx,
+            check(y),
+            look.hide_bad_language,
+            &label,
+            "Hide Bad Language",
+        ) {
+            out.settings
+                .push(("chat-hide-bad-language".into(), now.to_string()));
+        }
+        y += row_h;
+        p.text_in(&heading, Rect::new(x, y, w, row_h), Align::Left, "Mentions");
+        y += row_h;
+        if on {
+            self.mark("Highlight My Name", Rect::new(x, y, 20.0 * k, row_h));
+            if let Some(now) = kit::check_row(
+                p,
+                ctx,
+                check(y),
+                look.highlight_name,
+                &label,
+                "Highlight My Name",
+            ) {
+                out.settings
+                    .push(("chat-highlight-name".into(), now.to_string()));
+            }
+        } else {
+            kit::check_row_greyed(p, check(y), look.highlight_name, &dim, "Highlight My Name");
+        }
+        y += row_h;
+        if on {
+            p.text_in(&label, caption_at(y), Align::Left, "Also Highlight");
+            let field = control_at(y);
+            self.mark("Also Highlight", field);
+            let mut text = look.also_highlight.clone();
+            kit::text_box(
+                p,
+                ctx,
+                field,
+                &mut text,
+                &mut self.typing_field,
+                ALSO_HIGHLIGHT_FIELD,
+            );
+            if text != look.also_highlight {
+                out.settings.push(("chat-also-highlight".into(), text));
+            }
+        } else {
+            greyed(p, y, "Also Highlight", &look.also_highlight);
+        }
+        y += row_h;
+        if on {
+            p.text_in(&label, caption_at(y), Align::Left, "Highlight Colour");
+            self.mark("Highlight Colour", control_at(y));
+            let names = Highlight::ALL.map(Highlight::name);
+            let shown = Highlight::ALL
+                .iter()
+                .position(|c| *c == look.highlight)
+                .unwrap_or(0);
+            if let Some(i) = self.dropdown(p, ctx, "Highlight Colour", control_at(y), &names, shown)
+            {
+                out.settings.push((
+                    "chat-highlight-colour".into(),
+                    Highlight::ALL[i].word().into(),
+                ));
+            }
+        } else {
+            greyed(p, y, "Highlight Colour", look.highlight.name());
+        }
+        y += row_h;
+        p.text_in(&heading, Rect::new(x, y, w, row_h), Align::Left, "Alerts");
+        y += row_h;
+        self.caption(
+            p,
+            ctx,
+            caption_at(y),
+            r,
+            ALERT_SOUND_CAPTION,
+            Some(ALERT_SOUND_NOTE),
+            None,
+            None,
         );
-        let list_w = (190.0 * k).min(split.w * 0.4);
-        let tabs = Rect::new(split.x, split.y, list_w, split.h);
-        let panel = Rect::new(
-            tabs.right() + 12.0 * k,
-            split.y,
-            split.w - list_w - 12.0 * k,
-            split.h,
-        );
-        self.chat_tab_list(p, ctx, tabs);
-        self.chat_tab_panel(p, ctx, state, panel, out);
-        let defaults = Rect::new(
-            area.x + 12.0 * k,
-            area.bottom() - 34.0 * k,
+        self.mark(ALERT_SOUND_CAPTION, control_at(y));
+        let names = AlertFor::ALL.map(AlertFor::name);
+        let shown = AlertFor::ALL
+            .iter()
+            .position(|a| *a == look.alert_sound)
+            .unwrap_or(0);
+        if let Some(i) = self.dropdown(p, ctx, ALERT_SOUND_CAPTION, control_at(y), &names, shown) {
+            out.settings
+                .push(("chat-alert-sound".into(), AlertFor::ALL[i].word().into()));
+        }
+        y += row_h;
+        p.text_in(&heading, Rect::new(x, y, w, row_h), Align::Left, "Chat Log");
+        y += row_h;
+        let folder = self
+            .options_page
+            .settings_dir
+            .as_deref()
+            .map(crate::ui::chat::ChatLog::log_folder);
+        if on {
+            self.mark("Save Chat to a File", Rect::new(x, y, 20.0 * k, row_h));
+            if let Some(now) = kit::check_row(
+                p,
+                ctx,
+                check(y),
+                look.save_log,
+                &label,
+                "Save Chat to a File",
+            ) {
+                out.settings.push(("chat-log".into(), now.to_string()));
+            }
+        } else {
+            kit::check_row_greyed(p, check(y), look.save_log, &dim, "Save Chat to a File");
+        }
+        let open = Rect::new(
+            control_x + control_w - 140.0 * k,
+            y + 2.0 * k,
             140.0 * k,
             30.0 * k,
         );
-        // Every window's filter back to the one this interface starts a character with, and the
-        // tabs' names, unread counts and the opacities to their first.
-        if self.button(p, ctx, defaults, "Defaults", true) {
-            for window in crate::ui::chat::WINDOWS {
-                out.requests.push(UiRequest::SetChatWindowFilter {
-                    window,
-                    mask: crate::ui::chat::default_filter(window),
-                });
-            }
-            for (slot, name) in crate::options::DEFAULT_TAB_NAMES.iter().enumerate() {
-                out.settings
-                    .push((crate::options::TabNames::key(slot), (*name).to_owned()));
-            }
-            for slot in 0..CHAT_TABS {
-                out.settings
-                    .push((crate::options::unread_key(slot), "true".to_owned()));
-            }
-            let popped = (1..CHAT_TABS).map(Some);
-            for slot in std::iter::once(None).chain(popped) {
-                for active in [true, false] {
-                    out.settings.push((
-                        crate::options::ChatOpacity::key(slot, active),
-                        crate::options::DEFAULT_CHAT_OPACITY.to_string(),
-                    ));
-                }
+        if self.button(p, ctx, open, "Open Folder", folder.is_some()) {
+            if let Some(dir) = &folder {
+                pyreal_client_runtime::hitch::open_folder(dir);
             }
         }
+        y += row_h;
+        p.text_in(
+            &dim,
+            Rect::new(x, y, w, row_h),
+            Align::Left,
+            "Each character's chat is saved in one file a day.",
+        );
+        p.list.pop_clip();
     }
 
-    /// The Chat page's list of the five tabs, the chosen one lit and a popped-out one saying so.
-    fn chat_tab_list(&mut self, p: &mut Painter<'_>, ctx: &mut Ctx<'_>, r: Rect) {
+    /// The Chat page's Rules: the rules in the order they run, each with its box and what it does,
+    /// the one chosen below them to change, and a box to try a line in. Where the world keeps
+    /// rules off, the list is greyed with the world's note.
+    #[allow(clippy::too_many_lines)]
+    fn chat_rules_page(
+        &mut self,
+        p: &mut Painter<'_>,
+        ctx: &mut Ctx<'_>,
+        state: &GameState,
+        r: Rect,
+        out: &mut Outcome,
+    ) {
+        use crate::chat_rules::{Colouring, Find, Rule, Swatch, Then};
         let k = p.scale;
         kit::well(p, r);
         let inner = r.inset(kit::well_rim(p) + 2.0 * k);
         let heading =
-            TextStyle::new(Family::Heading, 16.0, ctx.colours.heading()).edge(ctx.colours.edge());
+            TextStyle::new(Family::Heading, 18.4, ctx.colours.heading()).edge(ctx.colours.edge());
         let label = TextStyle::new(Family::Body, 14.0, ctx.colours.text()).edge(ctx.colours.edge());
-        p.list.push_clip(inner);
-        p.text_in(
-            &heading,
-            Rect::new(inner.x + 8.0 * k, inner.y, inner.w - 8.0 * k, 26.0 * k),
-            Align::Left,
-            "Tabs",
-        );
-        let rule = 1.0_f32.max(k);
-        p.fill(
-            Rect::new(inner.x, inner.y + 27.0 * k, inner.w, rule),
-            0x60C8_A050,
-        );
-        let mut y = inner.y + 32.0 * k;
-        for slot in 0..CHAT_TABS {
-            let row = Rect::new(inner.x, y, inner.w, 28.0 * k);
-            let page = &self.options_page;
-            kit::list_highlight(p, row, slot == page.chat_tab);
-            let name = page.chat_tabs.0[slot].trim();
-            let name = if name.is_empty() {
-                crate::options::DEFAULT_TAB_NAMES[slot]
-            } else {
-                name
+        let dim = label.colour(ctx.colours.dim());
+        let row_h = 30.0 * k;
+        let x = inner.x + 10.0 * k;
+        let w = inner.w - 20.0 * k;
+        let mut y = inner.y + 4.0 * k;
+        let refusal = state.feature_refusal("chat_rules");
+        let on = refusal.is_none();
+        let rules = self.options_page.chat_rules.clone();
+        let tabs = self.options_page.chat.clone();
+        let chosen = self
+            .options_page
+            .chat_rule
+            .filter(|id| rules.rule(*id).is_some());
+        // Its heading and the buttons that add, remove and move rules.
+        p.text_in(&heading, Rect::new(x, y, w, row_h), Align::Left, "Rules");
+        let mut bx = inner.right() - 10.0 * k;
+        let mut button =
+            |s: &mut Self, p: &mut Painter<'_>, ctx: &mut Ctx<'_>, caption: &str, usable: bool| {
+                let bw = if caption.len() > 6 { 124.0 } else { 74.0 } * k;
+                bx -= bw + 6.0 * k;
+                let b = Rect::new(bx, y + 1.0 * k, bw, row_h - 2.0 * k);
+                s.mark(caption, b);
+                s.button(p, ctx, b, caption, usable && on)
             };
-            let text = Rect::new(row.x + 10.0 * k, row.y, row.w - 14.0 * k, row.h);
-            // An undocked tab has a window mark at the right, its name shortened to leave room.
-            let undocked = page.chat_popped_out[slot];
-            let mark = Rect::new(
-                text.right() - 14.0 * k,
-                row.y + (row.h - 12.0 * k) / 2.0,
-                14.0 * k,
-                12.0 * k,
+        let mut changed = None;
+        if button(self, p, ctx, "Down", chosen.is_some()) {
+            changed = chosen.map(|id| (id, 1));
+        }
+        if button(self, p, ctx, "Up", chosen.is_some()) {
+            changed = chosen.map(|id| (id, -1));
+        }
+        let mut edit = self.options_page.chat_rules.clone();
+        let mut dirty = false;
+        if let Some((id, by)) = changed {
+            edit.shift(id, by);
+            dirty = true;
+        }
+        if button(self, p, ctx, "Remove Rule", chosen.is_some()) {
+            if let Some(id) = chosen {
+                edit.remove(id);
+                self.options_page.chat_rule = None;
+                dirty = true;
+            }
+        }
+        if button(self, p, ctx, "Add Rule", true) {
+            let id = edit.add(Rule::new(0));
+            self.options_page.chat_rule = Some(id);
+            dirty = true;
+        }
+        y += row_h + 4.0 * k;
+        if let Some(why) = &refusal {
+            let note = kit::middle_ellipsis(p, &dim, why, w);
+            p.text_in(&dim, Rect::new(x, y, w, row_h), Align::Left, &note);
+            y += row_h;
+        } else {
+            // The ready-made rules, each added as an ordinary rule.
+            p.text_in(
+                &label,
+                Rect::new(x, y, w * 0.5, row_h),
+                Align::Left,
+                "Common Rules",
             );
-            let room = if undocked {
-                text.w - mark.w - 8.0 * k
-            } else {
-                text.w
-            };
-            let name = kit::middle_ellipsis(p, &label, name, room);
-            p.text_in(&label, text, Align::Left, &name);
-            if undocked {
-                undocked_mark(p, mark, ctx.colours.heading());
-                self.mark(&format!("Undocked Mark {}", slot + 1), mark);
-                if ctx.over_quiet(&mark) {
-                    self.tip = Some((
-                        UNDOCKED.to_owned(),
-                        vec!["This tab is in a window of its own.".to_owned()],
-                    ));
+            let pick = Rect::new(x + w * 0.5, y + 2.0 * k, w * 0.5, 26.0 * k);
+            self.mark("Common Rules", pick);
+            let common = crate::chat_rules::common();
+            let mut names: Vec<&str> = vec!["Choose one to add"];
+            names.extend(common.iter().map(|(n, _)| *n));
+            if let Some(i) = self.dropdown(p, ctx, "Common Rules", pick, &names, 0) {
+                if let Some((_, rule)) = i.checked_sub(1).and_then(|i| common.get(i)) {
+                    let id = edit.add(rule.clone());
+                    self.options_page.chat_rule = Some(id);
+                    dirty = true;
                 }
             }
-            self.mark(&format!("Tab {}", slot + 1), row);
-            if ctx.over(&row) && ctx.input.clicked(&row) && slot != self.options_page.chat_tab {
-                self.options_page.chat_tab = slot;
-                self.options_page.scroll[tab::CHAT] = 0.0;
+            y += row_h + 4.0 * k;
+            // Import and Export, with the last result beside them.
+            self.chat_files(ctx.time, out);
+            let files = Rect::new(x + w * 0.5, y + 2.0 * k, w * 0.5, 26.0 * k);
+            let half = (files.w - 6.0 * k) / 2.0;
+            self.mark("Import Rules", Rect::new(files.x, files.y, half, files.h));
+            self.mark(
+                "Export Rules",
+                Rect::new(files.right() - half, files.y, half, files.h),
+            );
+            if let Some(said) = self.exchange.note(Subject::Chat, ctx.time) {
+                let said = kit::middle_ellipsis(p, &dim, said, w * 0.5 - 8.0 * k);
+                p.text_in(&dim, Rect::new(x, y, w * 0.5, row_h), Align::Left, &said);
+            }
+            match self.exchange.buttons(p, ctx, files) {
+                Click::Import => self
+                    .exchange
+                    .requests
+                    .push(FileRequest::Import(Subject::Chat, &["json"])),
+                Click::Export => {
+                    let page = &self.options_page;
+                    let got = crate::interchange::chat_rules::export_settings(
+                        &page.chat_rules,
+                        &page.chat,
+                        &page.chat_look,
+                    );
+                    let r = &got.report;
+                    self.exchange.requests.push(FileRequest::Export {
+                        subject: Subject::Chat,
+                        text: got.text,
+                        name: "chat_settings.json".to_owned(),
+                        done: super::file_exchange::exported(r.kept, r.skipped.len(), "rules"),
+                    });
+                }
+                Click::None => {}
+            }
+            y += row_h + 4.0 * k;
+        }
+        // The rules, top to bottom, the chosen one lit.
+        let list = Rect::new(
+            x,
+            y,
+            w,
+            (row_h * 5.0)
+                .min(inner.bottom() - y - row_h * 7.0)
+                .max(row_h * 2.0),
+        );
+        kit::well(p, list);
+        let list_inner = list.inset(kit::well_rim(p) + 2.0 * k);
+        #[allow(clippy::cast_precision_loss)]
+        let content = row_h * rules.rules.len() as f32;
+        let offset = kit::scroll(
+            p,
+            ctx,
+            list_inner,
+            content,
+            &mut self.options_page.chat_rules_scroll,
+        );
+        p.list.push_clip(list_inner);
+        if rules.rules.is_empty() {
+            p.text_in(
+                &dim,
+                Rect::new(list_inner.x + 8.0 * k, list_inner.y, list_inner.w, row_h),
+                Align::Left,
+                "No rules yet. Add one, or right click a line in the chat.",
+            );
+        }
+        for (n, rule) in rules.rules.iter().enumerate() {
+            #[allow(clippy::cast_precision_loss)]
+            let rr = Rect::new(
+                list_inner.x,
+                list_inner.y + row_h * n as f32 - offset,
+                list_inner.w,
+                row_h,
+            );
+            kit::list_highlight(p, rr, chosen == Some(rule.id));
+            let check = Rect::new(rr.x + 6.0 * k, rr.y, 20.0 * k, rr.h);
+            self.mark(&format!("Rule {} On", n + 1), check);
+            if on {
+                if let Some(now) = kit::check_row(p, ctx, check, rule.on, &label, "") {
+                    if let Some(e) = edit.rule_mut(rule.id) {
+                        e.on = now;
+                        dirty = true;
+                    }
+                }
+            } else {
+                kit::check_row_greyed(p, check, rule.on, &dim, "");
+            }
+            let mut words = rule.summary(&tabs);
+            if rule.lacks_tab(&tabs) {
+                words.push_str(" (its tab is gone)");
+            }
+            let text = Rect::new(rr.x + 34.0 * k, rr.y, rr.w - 40.0 * k, rr.h);
+            let style = if rule.on && !rule.lacks_tab(&tabs) && on {
+                &label
+            } else {
+                &dim
+            };
+            let shown = p.fit(style, &words, text.w);
+            p.text_in(style, text, Align::Left, &shown);
+            self.mark(&format!("Rule {}", n + 1), text);
+            if on && ctx.over(&text) && ctx.input.clicked(&text) {
+                self.options_page.chat_rule = Some(rule.id);
                 self.options_page.menu = None;
             }
-            y += 30.0 * k;
         }
         p.list.pop_clip();
+        y = list.bottom() + 6.0 * k;
+        // The chosen rule, to change.
+        if let (Some(id), true) = (chosen, on) {
+            let Some(rule) = rules.rule(id).cloned() else {
+                return;
+            };
+            let caption_w = 70.0 * k;
+            let half = (w - caption_w - 8.0 * k) / 2.0;
+            let first = Rect::new(x + caption_w, y + 2.0 * k, half, 26.0 * k);
+            let second = Rect::new(first.right() + 8.0 * k, y + 2.0 * k, half, 26.0 * k);
+            let mut set = |f: &dyn Fn(&mut Rule)| {
+                if let Some(e) = edit.rule_mut(id) {
+                    f(e);
+                }
+            };
+            p.text_in(
+                &label,
+                Rect::new(x, y, caption_w, row_h),
+                Align::Left,
+                "Find",
+            );
+            self.mark("Find", first);
+            let names: Vec<&str> = Find::ALL.iter().map(|f| f.name()).collect();
+            let at = Find::ALL.iter().position(|f| *f == rule.find).unwrap_or(0);
+            if let Some(i) = self.dropdown(p, ctx, "Find", first, &names, at) {
+                let find = Find::ALL[i];
+                set(&|e| e.find = find);
+                dirty = true;
+            }
+            let mut text = rule.text.clone();
+            self.mark("Rule Text", second);
+            kit::text_box_holding(
+                p,
+                ctx,
+                second,
+                &mut text,
+                &mut self.typing_field,
+                RULE_TEXT_FIELD,
+                Align::Left,
+                crate::chat_rules::TEXT_MAX,
+            );
+            if text != rule.text {
+                set(&|e| e.text.clone_from(&text));
+                dirty = true;
+            }
+            y += row_h;
+            let first = Rect::new(first.x, y + 2.0 * k, first.w, first.h);
+            let second = Rect::new(second.x, y + 2.0 * k, second.w, second.h);
+            p.text_in(&label, Rect::new(x, y, caption_w, row_h), Align::Left, "In");
+            self.mark("In", first);
+            let groups = crate::ui::chat::filter_groups(
+                pyreal_client_contract::options::sheet::window::FLOATY_1,
+                state.era.as_ref(),
+            );
+            let mut names: Vec<&str> = vec!["Any Line"];
+            names.extend(groups.iter().map(|(c, _)| *c));
+            let at = rule
+                .within
+                .as_deref()
+                .and_then(|c| names.iter().position(|n| n.eq_ignore_ascii_case(c)))
+                .unwrap_or(0);
+            if let Some(i) = self.dropdown(p, ctx, "In", first, &names, at) {
+                let within = (i > 0).then(|| names[i].to_owned());
+                set(&|e| {
+                    e.within.clone_from(&within);
+                    e.types = 0;
+                });
+                dirty = true;
+            }
+            if let Some(words) = rule.types_words() {
+                let note = kit::middle_ellipsis(p, &dim, &format!("Only {words}"), second.w);
+                p.text_in(&dim, second, Align::Left, &note);
+            }
+            y += row_h;
+            let first = Rect::new(first.x, y + 2.0 * k, first.w, first.h);
+            let second = Rect::new(second.x, y + 2.0 * k, second.w, second.h);
+            p.text_in(
+                &label,
+                Rect::new(x, y, caption_w, row_h),
+                Align::Left,
+                "Then",
+            );
+            self.mark("Then", first);
+            let names: Vec<&str> = Then::ALL.iter().map(|t| t.name()).collect();
+            let at = Then::ALL.iter().position(|t| *t == rule.then).unwrap_or(0);
+            if let Some(i) = self.dropdown(p, ctx, "Then", first, &names, at) {
+                let then = Then::ALL[i];
+                set(&|e| e.then = then);
+                dirty = true;
+            }
+            if matches!(rule.then, Then::MoveTo | Then::AlsoShowIn) {
+                self.mark("Rule Tab", second);
+                let ids: Vec<u32> = tabs.tabs.iter().map(|t| t.id).collect();
+                let titles: Vec<String> =
+                    tabs.tabs.iter().map(crate::chat_tabs::Tab::title).collect();
+                let mut names: Vec<&str> = vec!["Choose a Tab"];
+                names.extend(titles.iter().map(String::as_str));
+                let at = rule
+                    .tab
+                    .and_then(|t| ids.iter().position(|i| *i == t))
+                    .map_or(0, |i| i + 1);
+                if let Some(i) = self.dropdown(p, ctx, "Rule Tab", second, &names, at) {
+                    let tab = i.checked_sub(1).map(|i| ids[i]);
+                    set(&|e| e.tab = tab);
+                    dirty = true;
+                }
+            }
+            y += row_h;
+            let first = Rect::new(first.x, y + 2.0 * k, first.w, first.h);
+            let second = Rect::new(second.x, y + 2.0 * k, second.w, second.h);
+            p.text_in(
+                &label,
+                Rect::new(x, y, caption_w, row_h),
+                Align::Left,
+                "Colour",
+            );
+            self.mark("Colour", first);
+            let names: Vec<&str> = Colouring::ALL.iter().map(|c| c.name()).collect();
+            let at = Colouring::ALL
+                .iter()
+                .position(|c| *c == rule.colouring)
+                .unwrap_or(0);
+            if let Some(i) = self.dropdown(p, ctx, "Colour", first, &names, at) {
+                let colouring = Colouring::ALL[i];
+                set(&|e| e.colouring = colouring);
+                dirty = true;
+            }
+            if rule.colouring != Colouring::None {
+                self.mark("Swatch", second);
+                let names: Vec<&str> = Swatch::ALL.iter().map(|s| s.name()).collect();
+                let at = Swatch::ALL
+                    .iter()
+                    .position(|s| *s == rule.swatch)
+                    .unwrap_or(0);
+                if let Some(i) = self.dropdown(p, ctx, "Swatch", second, &names, at) {
+                    let swatch = Swatch::ALL[i];
+                    set(&|e| e.swatch = swatch);
+                    dirty = true;
+                }
+            }
+            y += row_h;
+            // What it is doing, or why it does nothing.
+            let status = if rule.text.is_empty() {
+                "Type what to look for: the rule finds nothing until then.".to_owned()
+            } else if let Some(problem) = (rule.find == Find::Pattern)
+                .then(|| crate::chat_rules::pattern_problem(&rule.text))
+                .flatten()
+            {
+                problem
+            } else if rule.lacks_tab(&tabs) {
+                "Choose a tab: until then the rule does nothing.".to_owned()
+            } else {
+                let count = self
+                    .options_page
+                    .chat_rule_counts
+                    .get(&id)
+                    .copied()
+                    .unwrap_or(0);
+                if count == 1 {
+                    "It acts on 1 of the lines the chat keeps.".to_owned()
+                } else {
+                    format!("It acts on {count} of the lines the chat keeps.")
+                }
+            };
+            let status = kit::middle_ellipsis(p, &dim, &status, w);
+            p.text_in(&dim, Rect::new(x, y, w, row_h), Align::Left, &status);
+            y += row_h;
+        }
+        // A line tried against the rules, whatever its channel.
+        if on {
+            let field = Rect::new(x + 70.0 * k, y + 2.0 * k, w - 70.0 * k, 26.0 * k);
+            p.text_in(&label, Rect::new(x, y, 70.0 * k, row_h), Align::Left, "Try");
+            self.mark("Try", field);
+            let mut tried = self.options_page.chat_rule_try.clone();
+            kit::text_box_holding(
+                p,
+                ctx,
+                field,
+                &mut tried,
+                &mut self.typing_field,
+                RULE_TRY_FIELD,
+                Align::Left,
+                300,
+            );
+            self.options_page.chat_rule_try.clone_from(&tried);
+            y += row_h;
+            if !tried.trim().is_empty() {
+                let any = crate::chat_rules::ChatRules {
+                    rules: edit
+                        .rules
+                        .iter()
+                        .map(|r| Rule {
+                            within: None,
+                            ..r.clone()
+                        })
+                        .collect(),
+                };
+                let v = crate::chat_rules::Compiled::new(&any, &tabs).judge(0, &tried);
+                let tab = |t: u32| {
+                    tabs.tab(t)
+                        .map(crate::chat_tabs::Tab::title)
+                        .unwrap_or_default()
+                };
+                let number = |id: u32| {
+                    edit.rules
+                        .iter()
+                        .position(|r| r.id == id)
+                        .map_or(0, |i| i + 1)
+                };
+                let said = match v.by {
+                    None => "No rule finds it: it goes by its channel.".to_owned(),
+                    Some(by) if v.hidden => format!("Rule {} hides it.", number(by)),
+                    Some(by) => {
+                        let mut words = match v.moved {
+                            Some(t) => format!("Rule {} moves it to {}.", number(by), tab(t)),
+                            None => format!("Rule {} finds it.", number(by)),
+                        };
+                        if !v.also.is_empty() {
+                            let also: Vec<String> = v.also.iter().map(|t| tab(*t)).collect();
+                            words.push_str(&format!(" It also shows in {}.", also.join(", ")));
+                        }
+                        words
+                    }
+                };
+                let said = kit::middle_ellipsis(p, &dim, &said, w);
+                p.text_in(&dim, Rect::new(x, y, w, row_h), Align::Left, &said);
+                self.mark("Try Result", Rect::new(x, y, w, row_h));
+                self.options_page.chat_rule_said = said;
+            }
+        }
+        if dirty {
+            self.options_page.chat_rules = edit.clone();
+            out.settings.extend(edit.entries());
+        }
     }
 
-    /// The chosen tab's settings, scrolled where they are taller than `r`: its name, its unread
-    /// count, whether it is popped out and its opacities so, then the channels its chat window
-    /// shows.
+    /// Tab `id`'s settings, scrolled where they are taller than `r`: its name, its unread count,
+    /// its window and that window's opacities, then its channels.
+    #[allow(clippy::too_many_lines)]
     fn chat_tab_panel(
         &mut self,
         p: &mut Painter<'_>,
         ctx: &mut Ctx<'_>,
         state: &GameState,
+        id: u32,
         r: Rect,
         out: &mut Outcome,
     ) {
@@ -657,12 +1525,25 @@ Press Escape to leave it as it is.",
             TextStyle::new(Family::Heading, 18.4, ctx.colours.heading()).edge(ctx.colours.edge());
         let label = TextStyle::new(Family::Body, 14.0, ctx.colours.text()).edge(ctx.colours.edge());
         let dim = label.colour(ctx.colours.dim());
-        let slot = self.options_page.chat_tab.min(CHAT_TABS - 1);
-        let window = crate::ui::chat::WINDOWS[slot];
-        let groups = crate::ui::chat::filter_groups(window, state.era.as_ref());
+        let Some(tab) = self.options_page.chat.tab(id).cloned() else {
+            return;
+        };
+        // Every tab offers the thirteen groups a floating game window had.
+        let groups = crate::ui::chat::filter_groups(
+            pyreal_client_contract::options::sheet::window::FLOATY_1,
+            state.era.as_ref(),
+        );
+        let refusal = state.feature_refusal("chat_windows");
         let columns = if inner.w >= 330.0 * k { 3 } else { 2 };
         let row_h = 30.0 * k;
-        let lines = if slot == 0 { 6 } else { 7 } + groups.len().div_ceil(columns);
+        let window_rows = if refusal.is_some() {
+            2
+        } else if tab.window == 0 {
+            1
+        } else {
+            3
+        };
+        let lines = 4 + window_rows + groups.len().div_ceil(columns);
         #[allow(clippy::cast_precision_loss)]
         let content = row_h * lines as f32 + 8.0 * k;
         self.mark("list", inner);
@@ -679,87 +1560,89 @@ Press Escape to leave it as it is.",
         let control_w = w * 0.5;
         p.list.push_clip(inner);
         let mut y = inner.y + 4.0 * k - offset;
-        let title = self.options_page.chat_tabs.0[slot].trim().to_owned();
-        let title = if title.is_empty() {
-            crate::options::DEFAULT_TAB_NAMES[slot].to_owned()
-        } else {
-            title
-        };
-        let title = kit::middle_ellipsis(p, &heading, &title, w);
+        let title = kit::middle_ellipsis(p, &heading, &tab.title(), w);
         p.text_in(&heading, Rect::new(x, y, w, row_h), Align::Left, &title);
         y += row_h;
         // Its name, in a text box.
         p.text_in(&label, Rect::new(x, y, w * 0.4, row_h), Align::Left, "Name");
         let field = Rect::new(control_x, y + 2.0 * k, control_w, 26.0 * k);
-        self.mark(&format!("Name {}", slot + 1), field);
-        let id = TAB_NAME_FIELD + u32::try_from(slot).unwrap_or(0);
-        let kept = self.options_page.chat_tabs.0[slot].clone();
+        self.mark("Tab Name", field);
+        let field_id = TAB_NAME_FIELD + id;
+        let kept = tab.name.clone();
         let mut text = kept.clone();
-        kit::text_box(p, ctx, field, &mut text, &mut self.typing_field, id);
-        let key = crate::options::TabNames::key(slot);
+        kit::text_box(p, ctx, field, &mut text, &mut self.typing_field, field_id);
         if text != kept {
-            out.settings.push((key, text));
-        } else if self.typing_field != id && kept.trim().is_empty() {
+            self.options_page.chat.rename(id, &text);
+            out.settings.push((format!("chat-tab-{id}"), text));
+        } else if self.typing_field != field_id && kept.trim().is_empty() {
             // A name left blank is the tab's own again once the box lets go.
-            out.settings
-                .push((key, crate::options::DEFAULT_TAB_NAMES[slot].to_owned()));
+            out.settings.push((format!("chat-tab-{id}"), tab.title()));
         }
         y += row_h;
         let check = |y: f32| Rect::new(x, y, w, row_h);
-        self.mark(
-            &format!("Unread Count {}", slot + 1),
-            Rect::new(x, y, 20.0 * k, row_h),
-        );
-        let on = self.options_page.chat_unread[slot];
-        if let Some(on) = kit::check_row(p, ctx, check(y), on, &label, "Unread Count") {
+        self.mark("Unread Count", Rect::new(x, y, 20.0 * k, row_h));
+        if let Some(on) = kit::check_row(p, ctx, check(y), tab.unread, &label, "Unread Count") {
+            self.options_page.chat.set_unread(id, on);
             out.settings
-                .push((crate::options::unread_key(slot), on.to_string()));
+                .push((format!("chat-tab-{id}-unread"), on.to_string()));
         }
         y += row_h;
-        if slot == 0 {
-            // The main tab stays docked.
-            kit::checkbox_greyed(p, Rect::new(x, y, 20.0 * k, row_h), false);
-            p.text_in(
-                &dim,
-                Rect::new(x + 28.0 * k, y, w - 28.0 * k, row_h),
-                Align::Left,
-                UNDOCKED,
-            );
+        // The window it is in: a choice where the world lets tabs stand in windows of their own.
+        p.text_in(
+            &label,
+            Rect::new(x, y, w * 0.4, row_h),
+            Align::Left,
+            "Window",
+        );
+        let pick = Rect::new(control_x, y + 2.0 * k, control_w, 26.0 * k);
+        if let Some(why) = refusal {
+            p.text_in(&dim, pick, Align::Left, &crate::chat_tabs::window_name(0));
             y += row_h;
-            p.text_in(
-                &dim,
-                Rect::new(x, y, w, row_h),
-                Align::Left,
-                "The main tab stays docked.",
-            );
+            let note = kit::middle_ellipsis(p, &dim, &why, w);
+            p.text_in(&dim, Rect::new(x, y, w, row_h), Align::Left, &note);
             y += row_h;
         } else {
-            self.mark(
-                &format!("{UNDOCKED} {}", slot + 1),
-                Rect::new(x, y, 20.0 * k, row_h),
-            );
-            let out_now = self.options_page.chat_popped_out[slot];
-            if let Some(on) = kit::check_row(p, ctx, check(y), out_now, &label, UNDOCKED) {
-                self.options_page.pop_out = Some((slot, on));
+            let chat = &self.options_page.chat;
+            let mut choices: Vec<Option<u32>> = chat.windows().into_iter().map(Some).collect();
+            choices.push(None);
+            let names: Vec<String> = choices
+                .iter()
+                .map(|w| w.map_or_else(|| "New Window".to_owned(), crate::chat_tabs::window_name))
+                .collect();
+            let names: Vec<&str> = names.iter().map(String::as_str).collect();
+            let shown = choices
+                .iter()
+                .position(|w| *w == Some(tab.window))
+                .unwrap_or(0);
+            self.mark("Window", pick);
+            if let Some(i) = self.dropdown(p, ctx, "Window", pick, &names, shown) {
+                let to = choices[i];
+                if to != Some(tab.window) && self.options_page.chat.move_to(id, to).is_some() {
+                    out.settings.extend(self.options_page.chat.entries());
+                }
             }
             y += row_h;
-            for active in [true, false] {
-                p.text_in(
-                    &label,
-                    Rect::new(x, y, w * 0.5, row_h),
-                    Align::Left,
-                    opacity_caption(Some(slot), active),
-                );
-                let control = Rect::new(control_x, y + 2.0 * k, control_w, 26.0 * k);
-                self.opacity_slider(p, ctx, control, Some(slot), active, out);
-                y += row_h;
+            let window = self.options_page.chat.tab(id).map_or(0, |t| t.window);
+            if window != 0 {
+                for active in [true, false] {
+                    p.text_in(
+                        &label,
+                        Rect::new(x, y, w * 0.5, row_h),
+                        Align::Left,
+                        &opacity_caption(window, active),
+                    );
+                    let control = Rect::new(control_x, y + 2.0 * k, control_w, 26.0 * k);
+                    self.opacity_slider(p, ctx, control, window, active, out);
+                    y += row_h;
+                }
             }
         }
-        // The channels its chat window shows, which the server keeps: the same filter the tab's
-        // own menu sets.
+        // The chat types it shows: the same channels its own menu sets.
         p.text_in(&heading, Rect::new(x, y, w, row_h), Align::Left, "Channels");
         y += row_h;
-        let filter = crate::ui::chat::window_filter(state, window);
+        let channels = tab
+            .channels
+            .unwrap_or_else(|| crate::ui::chat::kept_channels(state, id));
         #[allow(clippy::cast_precision_loss)]
         let cell = w / columns as f32;
         for (i, (caption, mask)) in groups.iter().enumerate() {
@@ -768,39 +1651,39 @@ Press Escape to leave it as it is.",
             #[allow(clippy::cast_precision_loss)]
             let cy = y + row_h * (i / columns) as f32;
             let cb = Rect::new(cx, cy, cell - 6.0 * k, row_h);
-            self.mark(
-                &format!("{caption}@{window:x}"),
-                Rect::new(cb.x, cb.y, 20.0 * k, cb.h),
-            );
-            let on = filter & mask == *mask;
+            self.mark(caption, Rect::new(cb.x, cb.y, 20.0 * k, cb.h));
+            let on = channels & mask == *mask;
             if let Some(on) = kit::check_row(p, ctx, cb, on, &label, caption) {
-                out.requests.push(UiRequest::SetChatWindowFilter {
-                    window,
-                    mask: if on { filter | mask } else { filter & !mask },
-                });
+                let now = if on {
+                    channels | mask
+                } else {
+                    channels & !mask
+                };
+                self.options_page.chat.set_channels(id, now);
+                out.settings
+                    .push((format!("chat-tab-{id}-channels"), format!("{now:x}")));
             }
         }
         p.list.pop_clip();
     }
 
-    /// An opacity's slider over `control`, shown in percent: the docked window's (`None`) or a
-    /// tab's popped out.
+    /// Window `window`'s opacity, active or not, in a slider over `control`, shown in percent.
     fn opacity_slider(
         &mut self,
         p: &mut Painter<'_>,
         ctx: &mut Ctx<'_>,
         control: Rect,
-        slot: Option<usize>,
+        window: u32,
         active: bool,
         out: &mut Outcome,
     ) {
-        self.mark(&opacity_mark(slot, active), control);
-        let value = self.options_page.chat_opacity.get(slot, active) * 100.0;
+        self.mark(&opacity_caption(window, active), control);
+        let value = self.options_page.chat.place(window).opacity(active) * 100.0;
         if let Some(v) = kit::slider(p, ctx, control, value, 0.0, 100.0) {
-            out.settings.push((
-                crate::options::ChatOpacity::key(slot, active),
-                (v / 100.0).to_string(),
-            ));
+            let v = v / 100.0;
+            self.options_page.chat.place_mut(window).opacity[usize::from(!active)] = v;
+            out.settings
+                .push((crate::chat_tabs::opacity_key(window, active), v.to_string()));
         }
     }
 
@@ -877,6 +1760,82 @@ Press Escape to leave it as it is.",
                             Rect::new(list.x + list.w * 0.55, y + 3.0 * k, list.w * 0.42, 28.0 * k);
                         self.mark(row.caption, control);
                         self.client_row(p, ctx, row, control, state, out);
+                    }
+                    Line::Awareness(row) => {
+                        let allowed = state.allows_feature(row.feature());
+                        self.caption(
+                            p,
+                            ctx,
+                            Rect::new(list.x + 16.0 * k, y, list.w * 0.5, row_h),
+                            list,
+                            row.caption(),
+                            Some(row.note()),
+                            None,
+                            None,
+                        );
+                        let control =
+                            Rect::new(list.x + list.w * 0.55, y + 3.0 * k, list.w * 0.42, 28.0 * k);
+                        self.mark(row.caption(), control);
+                        let (names, at) = row.choices(self.options_page.awareness);
+                        if row.ticks() {
+                            let on = row.ticked(self.options_page.awareness);
+                            if !allowed {
+                                kit::checkbox_greyed(p, control, on);
+                            } else if let Some(on) = kit::checkbox(p, ctx, control, on) {
+                                out.settings.push((row.key().into(), on.to_string()));
+                            }
+                        } else if allowed {
+                            if let Some(i) =
+                                self.dropdown(p, ctx, row.caption(), control, &names, at)
+                            {
+                                out.settings.push((row.key().into(), row.word(i).into()));
+                            }
+                        } else {
+                            let shown = names.get(at).copied().unwrap_or("");
+                            kit::dropdown_box(p, ctx, control, shown, false, false);
+                        }
+                    }
+                    &Line::RadarShow(kind) => {
+                        let (caption, indent) = match kind {
+                            Some(i) => (crate::ui::awareness::SHOWN[i].1, 32.0),
+                            None => (RADAR_SHOW_CAPTION, 16.0),
+                        };
+                        self.caption(
+                            p,
+                            ctx,
+                            Rect::new(list.x + indent * k, y, list.w * 0.5, row_h),
+                            list,
+                            caption,
+                            Some(RADAR_SHOW_NOTE),
+                            None,
+                            None,
+                        );
+                        if let Some(i) = kind {
+                            let control = Rect::new(
+                                list.x + list.w * 0.55,
+                                y + 3.0 * k,
+                                list.w * 0.42,
+                                28.0 * k,
+                            );
+                            self.mark(caption, control);
+                            let (mark, _, key) = crate::ui::awareness::SHOWN[i];
+                            let on = self.options_page.awareness.shows(mark);
+                            if let Some(on) = kit::checkbox(p, ctx, control, on) {
+                                out.settings.push((key.into(), on.to_string()));
+                            }
+                        }
+                    }
+                    Line::Refused(feature) => {
+                        if let Some(why) = state.feature_refusal(feature) {
+                            let dim = TextStyle::new(Family::Body, 13.0, ctx.colours.dim())
+                                .edge(ctx.colours.edge());
+                            p.text_in(
+                                &dim,
+                                Rect::new(list.x + 24.0 * k, y, list.w - 40.0 * k, row_h),
+                                Align::Left,
+                                &why,
+                            );
+                        }
                     }
                     Line::Notice(text) => {
                         let dim = TextStyle::new(Family::Body, 13.0, ctx.colours.dim())
@@ -980,7 +1939,7 @@ Press Escape to leave it as it is.",
                             SCALE_CAPTION,
                             Some(SCALE_NOTE),
                             None,
-                            Some(Impact::None),
+                            None,
                         );
                         let control =
                             Rect::new(list.x + list.w * 0.55, y + 3.0 * k, list.w * 0.42, 28.0 * k);
@@ -1008,6 +1967,33 @@ Press Escape to leave it as it is.",
                             out.settings.push(("scale".into(), value));
                         }
                     }
+                    Line::ColourScheme => {
+                        use crate::ui::scheme::ColourScheme;
+                        self.caption(
+                            p,
+                            ctx,
+                            Rect::new(list.x + 16.0 * k, y, list.w * 0.5, row_h),
+                            list,
+                            COLOUR_SCHEME_CAPTION,
+                            Some(COLOUR_SCHEME_NOTE),
+                            None,
+                            None,
+                        );
+                        let control =
+                            Rect::new(list.x + list.w * 0.55, y + 3.0 * k, list.w * 0.42, 28.0 * k);
+                        self.mark(COLOUR_SCHEME_CAPTION, control);
+                        let names = ColourScheme::ALL.map(ColourScheme::name);
+                        let at = ColourScheme::ALL
+                            .iter()
+                            .position(|s| *s == self.options_page.colour_scheme)
+                            .unwrap_or(0);
+                        if let Some(i) =
+                            self.dropdown(p, ctx, COLOUR_SCHEME_CAPTION, control, &names, at)
+                        {
+                            out.settings
+                                .push(("colour-scheme".into(), ColourScheme::ALL[i].word().into()));
+                        }
+                    }
                     Line::StatusStyle => {
                         use crate::ui::hud::StatusStyle;
                         self.caption(
@@ -1018,7 +2004,7 @@ Press Escape to leave it as it is.",
                             STATUS_STYLE_CAPTION,
                             Some(STATUS_STYLE_NOTE),
                             None,
-                            Some(Impact::None),
+                            None,
                         );
                         let control =
                             Rect::new(list.x + list.w * 0.55, y + 3.0 * k, list.w * 0.42, 28.0 * k);
@@ -1047,7 +2033,7 @@ Press Escape to leave it as it is.",
                             WAYPOINTS_CAPTION,
                             Some(WAYPOINTS_NOTE),
                             None,
-                            Some(Impact::None),
+                            None,
                         );
                         let control =
                             Rect::new(list.x + list.w * 0.55, y + 3.0 * k, list.w * 0.42, 28.0 * k);
@@ -1073,7 +2059,7 @@ Press Escape to leave it as it is.",
                             ASSESS_ON_HOVER_CAPTION,
                             Some(ASSESS_ON_HOVER_NOTE),
                             None,
-                            Some(Impact::None),
+                            None,
                         );
                         let control =
                             Rect::new(list.x + list.w * 0.55, y + 3.0 * k, list.w * 0.42, 28.0 * k);
@@ -1085,6 +2071,152 @@ Press Escape to leave it as it is.",
                                 .push(("assess-on-hover".into(), on.to_string()));
                         }
                     }
+                    Line::AssessLooted => {
+                        self.caption(
+                            p,
+                            ctx,
+                            Rect::new(list.x + 16.0 * k, y, list.w * 0.5, row_h),
+                            list,
+                            ASSESS_LOOTED_CAPTION,
+                            Some(ASSESS_LOOTED_NOTE),
+                            None,
+                            None,
+                        );
+                        let control =
+                            Rect::new(list.x + list.w * 0.55, y + 3.0 * k, list.w * 0.42, 28.0 * k);
+                        self.mark(ASSESS_LOOTED_CAPTION, control);
+                        if let Some(on) =
+                            kit::checkbox(p, ctx, control, self.options_page.assess_looted)
+                        {
+                            out.settings.push(("assess-looted".into(), on.to_string()));
+                        }
+                    }
+                    Line::ExperienceTracker => {
+                        self.caption(
+                            p,
+                            ctx,
+                            Rect::new(list.x + 16.0 * k, y, list.w * 0.5, row_h),
+                            list,
+                            XP_TRACKER_CAPTION,
+                            Some(XP_TRACKER_NOTE),
+                            None,
+                            None,
+                        );
+                        let control =
+                            Rect::new(list.x + list.w * 0.55, y + 3.0 * k, list.w * 0.42, 28.0 * k);
+                        self.mark(XP_TRACKER_CAPTION, control);
+                        self.feature_check(
+                            p,
+                            ctx,
+                            state,
+                            control,
+                            crate::ui::session_rates::FEATURE,
+                            self.options_page.experience_tracker,
+                            crate::ui::panels::xp_tracker::ON_KEY,
+                            out,
+                        );
+                    }
+                    Line::ItemCounts => {
+                        self.caption(
+                            p,
+                            ctx,
+                            Rect::new(list.x + 16.0 * k, y, list.w * 0.5, row_h),
+                            list,
+                            ITEM_COUNTS_CAPTION,
+                            Some(ITEM_COUNTS_NOTE),
+                            None,
+                            None,
+                        );
+                        let control =
+                            Rect::new(list.x + list.w * 0.55, y + 3.0 * k, list.w * 0.42, 28.0 * k);
+                        self.mark(ITEM_COUNTS_CAPTION, control);
+                        let on = self.options_page.item_counts;
+                        if state.allows_feature(super::item_counts::FEATURE) {
+                            if let Some(on) = kit::checkbox(p, ctx, control, on) {
+                                out.settings.push(("item-counts".into(), on.to_string()));
+                            }
+                        } else {
+                            kit::checkbox_greyed(p, control, on);
+                        }
+                    }
+                    Line::SortLoot => {
+                        self.caption(
+                            p,
+                            ctx,
+                            Rect::new(list.x + 16.0 * k, y, list.w * 0.5, row_h),
+                            list,
+                            SORT_LOOT_CAPTION,
+                            Some(SORT_LOOT_NOTE),
+                            None,
+                            None,
+                        );
+                        let control =
+                            Rect::new(list.x + list.w * 0.55, y + 3.0 * k, list.w * 0.42, 28.0 * k);
+                        self.mark(SORT_LOOT_CAPTION, control);
+                        let on = self.options_page.sort_loot;
+                        if super::sort::refusal(state).is_none() {
+                            if let Some(on) = kit::checkbox(p, ctx, control, on) {
+                                out.settings.push(("sort-loot".into(), on.to_string()));
+                            }
+                        } else {
+                            kit::checkbox_greyed(p, control, on);
+                        }
+                    }
+                    Line::FeatureNote(key) => {
+                        let dim = TextStyle::new(Family::Body, 13.0, ctx.colours.dim())
+                            .edge(ctx.colours.edge());
+                        p.text_in(
+                            &dim,
+                            Rect::new(list.x + 16.0 * k, y, list.w - 32.0 * k, row_h),
+                            Align::Left,
+                            &if *key == super::sort::FEATURE {
+                                super::sort::refusal(state)
+                            } else {
+                                state.feature_refusal(key)
+                            }
+                            .unwrap_or_default(),
+                        );
+                    }
+                    Line::SpellDimming => {
+                        self.caption(
+                            p,
+                            ctx,
+                            Rect::new(list.x + 16.0 * k, y, list.w * 0.5, row_h),
+                            list,
+                            SPELL_DIMMING_CAPTION,
+                            Some(SPELL_DIMMING_NOTE),
+                            None,
+                            None,
+                        );
+                        let control =
+                            Rect::new(list.x + list.w * 0.55, y + 3.0 * k, list.w * 0.42, 28.0 * k);
+                        self.mark(SPELL_DIMMING_CAPTION, control);
+                        if let Some(on) =
+                            kit::checkbox(p, ctx, control, self.options_page.spell_dimming)
+                        {
+                            out.settings.push(("spell-dimming".into(), on.to_string()));
+                        }
+                    }
+                    Line::CombatAmmo => {
+                        self.caption(
+                            p,
+                            ctx,
+                            Rect::new(list.x + 16.0 * k, y, list.w * 0.5, row_h),
+                            list,
+                            COMBAT_AMMO_CAPTION,
+                            Some(COMBAT_AMMO_NOTE),
+                            None,
+                            None,
+                        );
+                        let control =
+                            Rect::new(list.x + list.w * 0.55, y + 3.0 * k, list.w * 0.42, 28.0 * k);
+                        self.mark(COMBAT_AMMO_CAPTION, control);
+                        if let Some(on) =
+                            kit::checkbox(p, ctx, control, self.options_page.combat_ammo)
+                        {
+                            out.settings.push(("combat-ammo".into(), on.to_string()));
+                        }
+                    }
                     Line::CompareWorn => {
                         self.caption(
                             p,
@@ -1094,7 +2226,7 @@ Press Escape to leave it as it is.",
                             COMPARE_WORN_CAPTION,
                             Some(COMPARE_WORN_NOTE),
                             None,
-                            Some(Impact::None),
+                            None,
                         );
                         let control =
                             Rect::new(list.x + list.w * 0.55, y + 3.0 * k, list.w * 0.42, 28.0 * k);
@@ -1115,7 +2247,7 @@ Press Escape to leave it as it is.",
                             EFFECTS_ENDING_CAPTION,
                             Some(EFFECTS_ENDING_NOTE),
                             None,
-                            Some(Impact::None),
+                            None,
                         );
                         let control =
                             Rect::new(list.x + list.w * 0.55, y + 3.0 * k, list.w * 0.42, 28.0 * k);
@@ -1137,16 +2269,7 @@ Press Escape to leave it as it is.",
                         let (caption, note) = ROWS[i];
                         let indent = if i == 0 { 16.0 } else { 32.0 } * k;
                         let at = Rect::new(list.x + indent, y, list.w * 0.5, row_h);
-                        self.caption(
-                            p,
-                            ctx,
-                            at,
-                            list,
-                            caption,
-                            Some(note),
-                            None,
-                            Some(Impact::None),
-                        );
+                        self.caption(p, ctx, at, list, caption, Some(note), None, None);
                         let control =
                             Rect::new(list.x + list.w * 0.55, y + 3.0 * k, list.w * 0.42, 28.0 * k);
                         self.mark(caption, control);
@@ -1169,7 +2292,7 @@ Press Escape to leave it as it is.",
                             LOW_HEALTH_CAPTION,
                             Some(LOW_HEALTH_NOTE),
                             None,
-                            Some(Impact::None),
+                            None,
                         );
                         let control =
                             Rect::new(list.x + list.w * 0.55, y + 3.0 * k, list.w * 0.42, 28.0 * k);
@@ -1195,7 +2318,7 @@ Press Escape to leave it as it is.",
                             DEATH_RECAP_CAPTION,
                             Some(DEATH_RECAP_NOTE),
                             None,
-                            Some(Impact::None),
+                            None,
                         );
                         let control =
                             Rect::new(list.x + list.w * 0.55, y + 3.0 * k, list.w * 0.42, 28.0 * k);
@@ -1337,6 +2460,27 @@ Press Escape to leave it as it is.",
 
     /// A row's caption in `at` with an "i" mark after it, where it has a tooltip: `note`, then
     /// `extra`, then what it costs, shown while the pointer is over either inside `list`.
+    /// A feature's check box at `control`, which sets `key`; greyed when the world turns `feature`
+    /// off, its reason on the line under it ([`Line::FeatureNote`]).
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn feature_check(
+        &mut self,
+        p: &mut Painter<'_>,
+        ctx: &mut Ctx<'_>,
+        state: &GameState,
+        control: Rect,
+        feature: &str,
+        on: bool,
+        key: &str,
+        out: &mut Outcome,
+    ) {
+        if !state.allows_feature(feature) {
+            kit::checkbox_greyed(p, control, on);
+        } else if let Some(on) = kit::checkbox(p, ctx, control, on) {
+            out.settings.push((key.into(), on.to_string()));
+        }
+    }
+
     #[allow(clippy::too_many_arguments)]
     pub(super) fn caption(
         &mut self,
@@ -1355,7 +2499,7 @@ Press Escape to leave it as it is.",
         let lines: Vec<String> = note
             .into_iter()
             .chain(extra)
-            .chain(impact.map(Impact::line))
+            .chain(impact.and_then(Impact::line))
             .map(str::to_owned)
             .collect();
         if lines.is_empty() {
@@ -1427,6 +2571,27 @@ Press Escape to leave it as it is.",
         if groups.is_empty() {
             return;
         }
+        // The layout the keys start from, above the groups.
+        let caption = Rect::new(area.x + 8.0 * k, area.y, 140.0 * k, 28.0 * k);
+        self.caption(
+            p,
+            ctx,
+            caption,
+            area,
+            KEY_LAYOUT_CAPTION,
+            Some(KEY_LAYOUT_NOTE),
+            None,
+            None,
+        );
+        let layout = Rect::new(area.x + 150.0 * k, area.y, 200.0 * k, 28.0 * k);
+        self.mark(KEY_LAYOUT_CAPTION, layout);
+        p.text_in(
+            &label,
+            layout,
+            Align::Left,
+            self.options_page.key_layout.name(),
+        );
+        let area = Rect::new(area.x, area.y + 36.0 * k, area.w, area.h - 36.0 * k);
         let names: Vec<&str> = groups.iter().map(|g| KEY_GROUPS[*g]).collect();
         let at = groups
             .iter()
@@ -1506,21 +2671,22 @@ Press Escape to leave it as it is.",
         let defaults = Rect::new(
             area.x + 12.0 * k,
             area.bottom() - 34.0 * k,
-            180.0 * k,
+            210.0 * k,
             30.0 * k,
         );
-        if self.button(p, ctx, defaults, "Restore Defaults", !capturing) {
-            out.key_requests.push(KeyRequest::RestoreDefaults);
+        // Each layout's defaults, after the page asks.
+        let mut right = defaults.x;
+        for layout in crate::options::KeyLayout::ALL {
+            let r = Rect::new(right, defaults.y, defaults.w, defaults.h);
+            right = r.right() + 12.0 * k;
+            if self.button(p, ctx, r, use_defaults_caption(layout), !capturing) {
+                self.options_page.key_layout_asked = Some(layout);
+            }
         }
         if let Some(why) = &view.refused {
             p.text_in(
                 &dim,
-                Rect::new(
-                    defaults.right() + 12.0 * k,
-                    defaults.y,
-                    area.w - 220.0 * k,
-                    defaults.h,
-                ),
+                Rect::new(right, defaults.y, area.right() - right, defaults.h),
                 Align::Left,
                 why,
             );
@@ -1779,14 +2945,30 @@ enum Line {
     WindowSize,
     /// This interface's scale, under the window's size.
     Scale,
+    /// The interface's colour scheme, under its scale.
+    ColourScheme,
     /// What the vitals' bars read.
     StatusStyle,
     /// Where the way to a waypoint is shown.
     WaypointStyle,
     /// Whether resting the pointer on an item assesses it.
     AssessOnHover,
+    /// Whether looted items are assessed.
+    AssessLooted,
     /// Whether item details compare with what is worn without Shift held.
     CompareWorn,
+    /// Whether spell bar slots dim when a spell cannot be cast.
+    SpellDimming,
+    /// Whether the ammunition slot shows over the stance button.
+    CombatAmmo,
+    /// Whether the Experience Tracker shows on the HUD.
+    ExperienceTracker,
+    /// Whether Item Counts shows on the HUD.
+    ItemCounts,
+    /// Whether new loot is sorted into packs.
+    SortLoot,
+    /// Why the world turns the feature with this key off, under its greyed row.
+    FeatureNote(&'static str),
     /// How long before its end an effect shows on the HUD.
     EffectsEnding,
     /// A combat numbers switch: all of them, then outgoing, incoming and healing.
@@ -1795,6 +2977,13 @@ enum Line {
     LowHealth,
     /// Whether the Journal opens at its Deaths tab on a death.
     DeathRecap,
+    /// A Maps and Awareness setting.
+    Awareness(AwarenessRow),
+    /// Show on Radar, then a box for each kind of marker by its place in
+    /// [`crate::ui::awareness::SHOWN`].
+    RadarShow(Option<usize>),
+    /// Why the world turns the feature of this key off, under its greyed row.
+    Refused(&'static str),
     /// Under the scale, which scales a larger window would offer, or why the one chosen is not
     /// the one drawn.
     ScaleNote,
@@ -1802,27 +2991,21 @@ enum Line {
     ArtPack,
 }
 
-/// The caption of an opacity's row: the docked window's, or a tab's popped out.
-const fn opacity_caption(slot: Option<usize>, active: bool) -> &'static str {
-    match (slot, active) {
-        (None, true) => "Active Opacity",
-        (None, false) => "Inactive Opacity",
-        (Some(_), true) => "Undocked Opacity (Active)",
-        (Some(_), false) => "Undocked Opacity (Inactive)",
+/// The caption of an opacity's row: the docked window's, or another window's.
+fn opacity_caption(window: u32, active: bool) -> String {
+    let which = if active { "Active" } else { "Inactive" };
+    if window == 0 {
+        format!("{which} Opacity")
+    } else {
+        format!(
+            "{} Opacity ({which})",
+            crate::chat_tabs::window_name(window)
+        )
     }
 }
 
-/// What an opacity's slider is marked by: its caption, and a popped-out tab's number after it.
-fn opacity_mark(slot: Option<usize>, active: bool) -> String {
-    let caption = opacity_caption(slot, active);
-    slot.map_or_else(|| caption.to_owned(), |s| format!("{caption} {}", s + 1))
-}
-
-/// The caption of a tab's box that puts it in a window of its own.
-const UNDOCKED: &str = "Undocked";
-
-/// A small window standing out from another behind it over `r`: the Chat page's mark for an
-/// undocked tab.
+/// A small window standing out from another behind it over `r`: the Chat page's mark for a tab
+/// in a window of its own.
 fn undocked_mark(p: &mut Painter<'_>, r: Rect, colour: u32) {
     let k = p.scale;
     let line = 1.0_f32.max(k);
@@ -1835,15 +3018,21 @@ fn undocked_mark(p: &mut Painter<'_>, r: Rect, colour: u32) {
     p.fill(Rect::new(front.x, front.y, front.w, 2.5 * k), colour);
 }
 
-/// How many tabs the log window has: the game's five chat windows.
-const CHAT_TABS: usize = 5;
+/// The id of the first tab name's text box; each tab's is this and its number.
+const TAB_NAME_FIELD: u32 = 0x0C4A_7200;
 
-/// The id of the first tab name's text box; the others follow it.
-const TAB_NAME_FIELD: u32 = 90;
+/// The ids of the chosen rule's text box and of the box a line is tried in.
+const RULE_TEXT_FIELD: u32 = 0x0C4A_7190;
+const RULE_TRY_FIELD: u32 = 0x0C4A_7191;
+
+/// The id of the Also Highlight text box.
+const ALSO_HIGHLIGHT_FIELD: u32 = 0x0C4A_7180;
 
 /// The game's settings this interface leaves off its pages: what its own HUD, camera and chat
-/// do their own way, so the setting would change nothing here.
-const HIDDEN_ROWS: [&str; 10] = [
+/// do their own way, so the setting would change nothing here. The channels the world sends are
+/// always all of them ([`crate::ui::chat::LISTENING`]): the tabs choose what shows. Timestamps
+/// and bad language are the chat's own settings ([`crate::chat_settings`]).
+const HIDDEN_ROWS: [&str; 20] = [
     "Keep Combat Targets in View",
     "Vivid Targeting Indicator",
     "Display Tooltips",
@@ -1851,9 +3040,19 @@ const HIDDEN_ROWS: [&str; 10] = [
     "Side By Side Vitals",
     "Display Spell Durations",
     "Stay in Chat Mode After Sending a Message",
+    "Display Timestamps",
+    "Filter Language",
     "Chat Font",
     "Chat Font Size",
     "Advanced Combat Interface",
+    "Listen to Allegiance Chat",
+    "Listen to General Chat",
+    "Listen to Trade Chat",
+    "Listen to LFG Chat",
+    "Listen to Roleplay Chat",
+    "Listen to Society Chat",
+    "Listen to PK Death Messages",
+    "Show Allegiance Logons",
 ];
 
 /// Full Screen's caption: on a Mac the window's own button makes it full screen, and the page
@@ -1922,6 +3121,126 @@ const fn tab_of(topic: sheet::Topic) -> Option<usize> {
 
 /// The heading over the HUD's own settings, under the windows' on the Interface tab.
 const HUD_HEADING: &str = "HUD";
+/// The heading of the radar's and the map's rows, under the HUD's, and of the health bars'.
+const MAPS_HEADING: &str = "Radar and Map";
+const CREATURES_HEADING: &str = "Over Creatures";
+/// The caption over the radar's boxes for each kind of marker, and their note.
+const RADAR_SHOW_CAPTION: &str = "Show on Radar";
+const RADAR_SHOW_NOTE: &str = "Choose which kinds of markers the radar shows.";
+
+/// A Maps and Awareness row of the Interface tab.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum AwarenessRow {
+    RadarRings,
+    RadarMarkers,
+    MiniMap,
+    HealthBars,
+    BarDebuffs,
+    OwnBars,
+}
+
+impl AwarenessRow {
+    const ALL: [Self; 6] = [
+        Self::RadarRings,
+        Self::RadarMarkers,
+        Self::MiniMap,
+        Self::HealthBars,
+        Self::BarDebuffs,
+        Self::OwnBars,
+    ];
+
+    /// The heading that opens a group of rows, before its first.
+    const fn heading(self) -> Option<&'static str> {
+        match self {
+            Self::RadarRings => Some(MAPS_HEADING),
+            Self::HealthBars => Some(CREATURES_HEADING),
+            _ => None,
+        }
+    }
+
+    /// Whether the row is a box to tick, rather than a list of choices.
+    const fn ticks(self) -> bool {
+        matches!(self, Self::BarDebuffs | Self::OwnBars)
+    }
+
+    /// Whether its box is ticked.
+    const fn ticked(self, s: crate::ui::awareness::Settings) -> bool {
+        match self {
+            Self::BarDebuffs => s.bar_debuffs,
+            Self::OwnBars => s.own_bars,
+            _ => false,
+        }
+    }
+
+    const fn caption(self) -> &'static str {
+        match self {
+            Self::RadarRings => "Radar Rings",
+            Self::RadarMarkers => "Radar Markers",
+            Self::MiniMap => "Mini Map",
+            Self::HealthBars => "Health Bars",
+            Self::BarDebuffs => "Creature Debuff Bars",
+            Self::OwnBars => "Player Vitality Bars",
+        }
+    }
+
+    const fn note(self) -> &'static str {
+        match self {
+            Self::RadarRings => "Draws faint rings on the radar at these distances, each with its distance beside it.",
+            Self::RadarMarkers => "How the markers on the radar are stylized.",
+            Self::MiniMap => "Draws the land under the radar's markers as it looks from above, with buildings and trees, and lets the radar zoom out to four times its reach.",
+            Self::HealthBars => "Shows a health bar under the names of creatures.",
+            Self::BarDebuffs => "Shows the debuffs you cast on a creature over its name, with the time left under each.",
+            Self::OwnBars => "Shows your health, stamina and mana as three thin bars under the middle of the screen.",
+        }
+    }
+
+    const fn key(self) -> &'static str {
+        crate::ui::awareness::KEYS[self as usize]
+    }
+
+    const fn feature(self) -> &'static str {
+        use crate::ui::awareness as a;
+        match self {
+            Self::RadarRings => a::RINGS_FEATURE,
+            Self::RadarMarkers => a::MARKERS_FEATURE,
+            Self::MiniMap => a::LAND_FEATURE,
+            Self::HealthBars | Self::BarDebuffs | Self::OwnBars => a::PLATES_FEATURE,
+        }
+    }
+
+    /// The choices' names, and which the settings hold.
+    fn choices(self, s: crate::ui::awareness::Settings) -> (Vec<&'static str>, usize) {
+        use crate::ui::awareness::Choice;
+        fn of<C: Choice>(at: C) -> (Vec<&'static str>, usize) {
+            (
+                C::ALL.iter().map(|c| c.name()).collect(),
+                C::ALL.iter().position(|c| *c == at).unwrap_or(0),
+            )
+        }
+        match self {
+            Self::RadarRings => of(s.radar_rings),
+            Self::RadarMarkers => of(s.radar_markers),
+            Self::MiniMap => of(s.mini_map),
+            Self::HealthBars => of(s.health_bars),
+            Self::BarDebuffs | Self::OwnBars => (Vec::new(), 0),
+        }
+    }
+
+    /// The settings file's word for choice `i`.
+    fn word(self, i: usize) -> &'static str {
+        use crate::ui::awareness::{Choice, HealthBars, MiniMap, RadarMarkers, RadarRings};
+        fn of<C: Choice>(i: usize) -> &'static str {
+            C::ALL.get(i).map_or("", |c| c.word())
+        }
+        match self {
+            Self::RadarRings => of::<RadarRings>(i),
+            Self::RadarMarkers => of::<RadarMarkers>(i),
+            Self::MiniMap => of::<MiniMap>(i),
+            Self::HealthBars => of::<HealthBars>(i),
+            Self::BarDebuffs | Self::OwnBars => "",
+        }
+    }
+}
 
 /// The Interface, Graphics or Sound tab's lines.
 fn client_lines(tab_at: usize, state: &GameState) -> Vec<Line> {
@@ -1956,7 +3275,10 @@ fn sheet_lines(page: PageId, state: &GameState) -> Vec<(usize, Line)> {
         push(Line::Heading(heading.title));
         match heading.title {
             // The interface's scale opens the Interface tab.
-            sheet::WINDOWS_HEADING => push(Line::Scale),
+            sheet::WINDOWS_HEADING => {
+                push(Line::Scale);
+                push(Line::ColourScheme);
+            }
             // The window's size, which its own edges set, opens the Graphics tab.
             sheet::SCREEN_HEADING => push(Line::WindowSize),
             // The presets lead the Quality heading, with what stops the effects when something
@@ -1985,18 +3307,52 @@ fn sheet_lines(page: PageId, state: &GameState) -> Vec<(usize, Line)> {
         if heading.title == sheet::WINDOWS_HEADING {
             for line in [
                 Line::AssessOnHover,
+                Line::AssessLooted,
                 Line::CompareWorn,
                 Line::DeathRecap,
                 Line::Heading(HUD_HEADING),
                 Line::StatusStyle,
+                Line::ExperienceTracker,
                 Line::EffectsEnding,
                 Line::LowHealth,
                 Line::WaypointStyle,
+                Line::ItemCounts,
+                Line::SortLoot,
+                Line::SpellDimming,
+                Line::CombatAmmo,
             ]
             .into_iter()
             .chain((0..4).map(Line::CombatNumbers))
             {
                 push(line);
+                if matches!(line, Line::ItemCounts)
+                    && state.feature_refusal(super::item_counts::FEATURE).is_some()
+                {
+                    push(Line::FeatureNote(super::item_counts::FEATURE));
+                }
+                if matches!(line, Line::SortLoot) && super::sort::refusal(state).is_some() {
+                    push(Line::FeatureNote(super::sort::FEATURE));
+                }
+                if matches!(line, Line::ExperienceTracker)
+                    && !state.allows_feature(crate::ui::session_rates::FEATURE)
+                {
+                    push(Line::FeatureNote(crate::ui::session_rates::FEATURE));
+                }
+            }
+            for row in AwarenessRow::ALL {
+                if let Some(heading) = row.heading() {
+                    push(Line::Heading(heading));
+                }
+                push(Line::Awareness(row));
+                if state.feature_refusal(row.feature()).is_some() {
+                    push(Line::Refused(row.feature()));
+                }
+                if row == AwarenessRow::RadarMarkers {
+                    push(Line::RadarShow(None));
+                    for i in 0..crate::ui::awareness::SHOWN.len() {
+                        push(Line::RadarShow(Some(i)));
+                    }
+                }
             }
         }
     }
@@ -2065,6 +3421,55 @@ fn effects_status(state: &GameState) -> Option<String> {
 fn set_preference(name: &'static str, value: PrefValue, out: &mut Outcome) {
     store::set_value(name, value.clone());
     out.requests.push(UiRequest::SetPreference(name, value));
+}
+
+impl Windows {
+    /// Chat rules the host read, added after the rules there are with the tabs they need and the
+    /// small settings, and a save's result.
+    fn chat_files(&mut self, now: f64, out: &mut Outcome) {
+        self.exchange.follow_save(Subject::Chat, now);
+        let Some(read) = self.exchange.take_reply(Subject::Chat) else {
+            return;
+        };
+        let page = &mut self.options_page;
+        let line =
+            match read.and_then(|text| crate::interchange::chat_rules::import(&text, &page.chat)) {
+                Ok(got) => {
+                    let mut rules = page.chat_rules.clone();
+                    let mut added = 0;
+                    for rule in got.rules {
+                        let same = |r: &crate::chat_rules::Rule| crate::chat_rules::Rule {
+                            id: 0,
+                            ..r.clone()
+                        };
+                        if !rules.rules.iter().any(|r| same(r) == same(&rule)) {
+                            rules.add(rule);
+                            added += 1;
+                        }
+                    }
+                    if got.tabs != page.chat {
+                        page.chat = got.tabs;
+                        out.settings.extend(page.chat.entries());
+                    }
+                    if added > 0 {
+                        out.settings.extend(rules.entries());
+                        page.chat_rules = rules;
+                    }
+                    let look = got.small.applied(&page.chat_look);
+                    if look != page.chat_look {
+                        out.settings.extend(look.entries());
+                        page.chat_look = look;
+                    }
+                    if added == 0 && got.report.skipped.is_empty() {
+                        "Those rules are here already.".to_owned()
+                    } else {
+                        super::file_exchange::imported(added, got.report.skipped.len(), "rules")
+                    }
+                }
+                Err(why) => why,
+            };
+        self.exchange.tell(Subject::Chat, line, now);
+    }
 }
 
 #[cfg(test)]

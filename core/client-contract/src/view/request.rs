@@ -21,6 +21,75 @@ pub struct SelectionQueryFacts {
     pub owned_by_player: bool,
 }
 
+/// One step of an item run ([`UiRequest::ItemRun`]): something done with one of the player's
+/// own items, sent once the step before it is answered.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ItemStep {
+    /// Put the whole item in `container`, one of the player's packs.
+    Move { item: ObjectId, container: ObjectId },
+    /// Give the whole item to `target`.
+    Give { item: ObjectId, target: ObjectId },
+    /// Put the whole item on the ground.
+    Drop { item: ObjectId },
+    /// Join the stack `item` to the stack `into`, as much of it as `into` has room for.
+    Merge { item: ObjectId, into: ObjectId },
+    /// Put `item` at the next place in `container`, its own pack, after the items the run
+    /// arranged before it.
+    Arrange { item: ObjectId, container: ObjectId },
+    /// Read the spell scroll `item`, as the player's own Use would, and wait for the game's answer.
+    Read { item: ObjectId },
+}
+
+impl ItemStep {
+    /// The item the step acts on.
+    #[must_use]
+    pub const fn item(self) -> ObjectId {
+        match self {
+            Self::Move { item, .. }
+            | Self::Give { item, .. }
+            | Self::Drop { item }
+            | Self::Merge { item, .. }
+            | Self::Arrange { item, .. }
+            | Self::Read { item } => item,
+        }
+    }
+}
+
+/// What an item run is for: it names the run in its progress line and its chat lines.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ItemRunKind {
+    /// Items the player picked, moved to a pack.
+    Move,
+    /// Items the player picked, given to someone.
+    Give,
+    /// Items the player picked, put on the ground.
+    Drop,
+    /// New loot put in the packs its rules name.
+    Sort,
+    /// Stacks joined and items put in order.
+    Tidy,
+    /// Spell scrolls read, to learn their spells.
+    Learn,
+}
+
+/// How far an item run has got, for its progress line.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ItemRunProgress {
+    pub kind: ItemRunKind,
+    /// Steps answered so far, done or refused.
+    pub done: u32,
+    pub total: u32,
+}
+
+/// Which items a carried count adds up ([`super::GameView::carried_count`]).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum CountBy {
+    /// Items with this name, ignoring case.
+    Name(String),
+    /// Items of this weenie class.
+    Class(u32),
+}
+
 /// A `UserPreferences` value, using one of the four registered data types.
 #[derive(Debug, Clone, PartialEq)]
 pub enum PrefValue {
@@ -62,6 +131,24 @@ pub enum ChatWindowTitle {
 pub enum UiRequest {
     /// Selects the named object.
     Select(ObjectId),
+    /// Go to `target` by the client's journey planner, as the player asked in the interface:
+    /// walking, and using portals and recalls where they are allowed (recall `spells` only with
+    /// `recalls`).
+    TravelGo {
+        target: pyreal_primitives::Position,
+        portals: bool,
+        recalls: bool,
+        spells: bool,
+    },
+    /// The journey to `target`, planned but not carried out.
+    TravelPlan {
+        target: pyreal_primitives::Position,
+        portals: bool,
+        recalls: bool,
+        spells: bool,
+    },
+    /// End the journey the interface asked for.
+    TravelStop,
     /// Use the selected object with both optional arguments zero — the toolbar's Use button **with a selection**.
     Use(ObjectId),
     /// A targeted-use left click on an item-list row. The host reads its live mode and
@@ -82,6 +169,14 @@ pub enum UiRequest {
     LootAll(ObjectId),
     /// Stop the Loot All run.
     StopLootAll,
+    /// Do `steps` one at a time, each once the one before is answered, as Loot All does. A step
+    /// whose item is gone, or that the server refuses, is passed over.
+    ItemRun {
+        kind: ItemRunKind,
+        steps: Vec<ItemStep>,
+    },
+    /// Stop the item run.
+    StopItemRun,
     /// Hiding the slumlord panel retires every range registration
     /// owned by this panel, including a manual close before the one-shot exit fires.
     UnregisterSlumlordRange,
@@ -312,6 +407,9 @@ pub enum UiRequest {
     /// `crate::options::character::CharacterSettingsPage::apply` emits it and
     /// `pyreal_client_runtime::interaction` consumes it.
     SetPlayerOption(PlayerOption, bool),
+    /// Whether the chat stars out bad language: the interface's own setting, which the game
+    /// follows in place of the character's Filter Language option from then on.
+    SetLanguageFilter(bool),
     /// Query object health with event `0x01BF`.
     ///
     /// The toolbar's selection-changed handler is the only thing in the client that
@@ -330,6 +428,8 @@ pub enum UiRequest {
         value: String,
     },
     SetPreference(&'static str, PrefValue),
+    /// **Not retail.** A chat line called for the player: play the alert's chime.
+    ChatAlert,
     /// Set one chat-window property — the per-window position,
     /// filter and opacity blob.
     SetChatWindowOption {

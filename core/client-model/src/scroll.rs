@@ -85,6 +85,9 @@ pub struct Scroll {
     /// Whether language filtering is enabled, followed by the table it gates. The host pushes both,
     /// just as it pushes [`Self::display_time_stamps`], because this crate has no dat store.
     pub filter_language: bool,
+    /// The interface's own choice for [`Self::filter_language`], which the host then follows in
+    /// place of the character's option; `None` until it chooses.
+    pub filter_language_chosen: Option<bool>,
     pub taboo_table: Option<std::sync::Arc<pyreal_assets::TabooTable>>,
     /// The host's text conversion, for the censor check's narrowing and for nothing else
     /// here. Pushed for the same reason [`Self::taboo_table`] is: this crate has no

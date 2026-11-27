@@ -91,21 +91,6 @@ fn layout_file(name: &str) -> std::path::PathBuf {
     dir.join("horizon-hud-Tester.txt")
 }
 
-fn pop_out(h: &mut Harness, state: &GameState, name: &str) {
-    let r = h.ui.hud.log.control(name).expect("the tab");
-    h.move_to(r.x + r.w / 2.0, r.y + r.h / 2.0);
-    h.input.down[1] = true;
-    h.input.pressed[1] = true;
-    h.frame(state);
-    h.input.down[1] = false;
-    h.input.released[1] = true;
-    h.frame(state);
-    let r = h.ui.hud.log.control("Undock").expect("the menu's Undock");
-    click_at(h, state, (r.x + r.w / 2.0, r.y + r.h / 2.0));
-    h.move_to(1900.0, 5.0);
-    h.frame(state);
-}
-
 #[test]
 fn moving_an_element_lights_save_and_only_save_keeps_it() {
     let state = in_world();
@@ -158,10 +143,11 @@ fn a_chat_window_moved_in_hud_layout_is_kept_by_save_and_put_back_by_close() {
     let state = in_world();
     let file = layout_file("chat");
     let mut options = HorizonOptions::default();
-    options.chat_popped[1] = Some((1300.0, 600.0));
+    let w = options.chat.move_to(2, None).expect("a window");
+    options.chat.place_mut(w).at = Some((1300.0, 600.0));
     let mut h = in_world_with(&file, options, &state);
-    pop_out(&mut h, &state, "Combat");
-    let at = h.ui.hud.log.popped_at(1).unwrap();
+    h.frame(&state);
+    let at = h.ui.hud.log.popped_at(w).unwrap();
     open_layout(&mut h, &state);
     let mid = (at.0 + 100.0, at.1 + 120.0);
     let out = drag(&mut h, &state, mid, (mid.0 + 50.0, mid.1 + 30.0));
@@ -183,7 +169,7 @@ fn a_chat_window_moved_in_hud_layout_is_kept_by_save_and_put_back_by_close() {
         click_at(&mut h, &state, b)
     };
     assert!(out.settings.contains(&(
-        "chat-tab-2-at".to_owned(),
+        "chat-window-1-at".to_owned(),
         format!("{},{}", at.0 + 50.0, at.1 + 30.0)
     )));
     assert!(!h.ui.hud.layout_unsaved());

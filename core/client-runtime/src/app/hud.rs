@@ -22,6 +22,25 @@ impl<S: Shell> App<S> {
                 }
             });
         self.hud.sync(&self.objects, viewer);
+        self.hud.selected_reach = self.selected_reach();
+    }
+
+    /// The selected object's reach for the spell bar's range dimming. ACE measures flat between
+    /// the two positions, the 1999 server edge to edge; the nearer of the two never dims a spell
+    /// a server would cast.
+    fn selected_reach(&self) -> Option<(pyreal_primitives::ObjectId, f32)> {
+        use pyreal_client_model::range::ObjectRangeGeometry as _;
+        let world = &self.objects.world;
+        let selected = world.selected.filter(|s| world.player != Some(*s))?;
+        let geometry = crate::object_range::SceneRangeGeometry::new(
+            self.world.as_ref().and_then(|w| w.character.as_ref()),
+            &self.objects.physics,
+            world.player,
+        )?;
+        let player = world.player?;
+        let flat = geometry.distance(selected, player, false, true)?;
+        let edge = geometry.distance(selected, player, true, false)?;
+        Some((selected, flat.min(edge)))
     }
 
     /// The game duties the front end did not run during its UI step, run at its foot so that
@@ -63,12 +82,15 @@ impl<S: Shell> App<S> {
         // Keep the decoded table on the world-side scroll so both the actual Scroll producer and
         // HUD's still-direct incoming handlers use one matcher. This runs before Hud drains or
         // composes anything, and after any WorldObjects reset has installed a fresh world.
-        self.objects.world.scroll.filter_language = self
-            .objects
-            .world
-            .player_system
-            .options
-            .get(pyreal_client_model::player::options::option::FILTER_LANGUAGE);
+        // The interface's own choice wins over the character's option once it has made one.
+        let chosen = self.objects.world.scroll.filter_language_chosen;
+        self.objects.world.scroll.filter_language = chosen.unwrap_or_else(|| {
+            self.objects
+                .world
+                .player_system
+                .options
+                .get(pyreal_client_model::player::options::option::FILTER_LANGUAGE)
+        });
         self.objects
             .world
             .scroll

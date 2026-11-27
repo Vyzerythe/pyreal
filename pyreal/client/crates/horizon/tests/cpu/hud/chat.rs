@@ -774,7 +774,7 @@ fn an_unread_count_stands_in_a_circle_and_each_tab_can_leave_it_off() {
         h.ui.hud.log.control("Unread Main").is_none(),
         "the tab shown has none"
     );
-    h.ui.options.chat_unread[1] = false;
+    h.ui.options.chat.set_unread(2, false);
     h.frame(&state);
     assert!(h.ui.hud.log.control("Unread Combat").is_none());
 }
@@ -946,4 +946,731 @@ fn a_closed_tell_shows_its_person_in_the_chip_and_its_message() {
     h.frame(&state);
     key(&mut h, vk::ENTER);
     assert_eq!(sent(&h.frame(&state)), ["@tell Alba, see you soon"]);
+}
+
+/// The character's options the frame asked to turn on.
+fn turned_on(out: &pyreal_horizon::ui::Outcome) -> Vec<pyreal_client_contract::view::PlayerOption> {
+    out.requests
+        .iter()
+        .filter_map(|r| match r {
+            UiRequest::SetPlayerOption(o, true) => Some(*o),
+            _ => None,
+        })
+        .collect()
+}
+
+#[test]
+fn every_channel_stays_subscribed_all_session_and_one_that_goes_off_is_asked_back_on() {
+    use pyreal_client_contract::view::PlayerOption as O;
+    let all_on = || {
+        pyreal_horizon::ui::chat::LISTENING
+            .iter()
+            .map(|o| (*o, true))
+            .collect::<Vec<_>>()
+    };
+    let mut state = in_world();
+    state.options = vec![(O::HearGeneralChat, true)];
+    let mut h = Harness::new(Default::default());
+    assert!(
+        turned_on(&h.frame(&state)).is_empty(),
+        "nothing is asked before the world sends the character's options"
+    );
+    state.options_known = true;
+    let asked = turned_on(&h.frame(&state));
+    for o in [
+        O::HearAllegianceChat,
+        O::HearTradeChat,
+        O::HearLFGChat,
+        O::HearRoleplayChat,
+        O::HearSocietyChat,
+        O::HearPKDeaths,
+        O::DisplayAllegianceLogonNotifications,
+    ] {
+        assert!(asked.contains(&o), "{o:?} is asked for");
+    }
+    assert!(!asked.contains(&O::HearGeneralChat), "one it hears is left");
+    assert!(
+        turned_on(&h.frame(&state)).is_empty(),
+        "not asked again while the first ask is on its way"
+    );
+    // Every one on: nothing to ask. Then General goes off mid-session (a /leave the game ran,
+    // another client on the account): it is asked back on at once.
+    state.options = all_on();
+    assert!(turned_on(&h.frame(&state)).is_empty());
+    state.options.retain(|(o, _)| *o != O::HearGeneralChat);
+    assert_eq!(turned_on(&h.frame(&state)), [O::HearGeneralChat]);
+    // Still off a while later, it is asked again.
+    for _ in 0..200 {
+        assert!(turned_on(&h.frame(&state)).is_empty());
+    }
+    let mut again = Vec::new();
+    for _ in 0..200 {
+        again.extend(turned_on(&h.frame(&state)));
+    }
+    assert_eq!(again, [O::HearGeneralChat]);
+    // A world on the 1999 protocol has none of them.
+    let mut state = in_world();
+    state.wire_1999 = true;
+    state.options_known = true;
+    let mut h = Harness::new(Default::default());
+    assert!(turned_on(&h.frame(&state)).is_empty());
+}
+
+#[test]
+fn a_plugin_that_hides_the_chat_leaves_every_channel_listened_to() {
+    use pyreal_client_contract::view::PlayerOption as O;
+    let mut state = in_world();
+    state.options_known = true;
+    let mut h = Harness::new(Default::default());
+    h.ui.hud.retail_hidden.insert("chat");
+    let asked = turned_on(&h.frame(&state));
+    assert!(asked.contains(&O::HearGeneralChat), "{asked:?}");
+    assert!(asked.contains(&O::HearTradeChat), "{asked:?}");
+}
+
+/// The input line opened, `text` typed and sent with Enter; what the frame that sent it asked.
+fn say(h: &mut Harness, state: &GameState, text: &str) -> pyreal_horizon::ui::Outcome {
+    open_line(h);
+    h.frame(state);
+    type_text(h, text);
+    h.frame(state);
+    key(h, vk::ENTER);
+    h.frame(state)
+}
+
+/// What `out` put in the chat itself.
+fn shown(out: &pyreal_horizon::ui::Outcome) -> Vec<String> {
+    out.requests
+        .iter()
+        .filter_map(|r| match r {
+            UiRequest::DisplayChatText { text, .. } => Some(text.clone()),
+            _ => None,
+        })
+        .collect()
+}
+
+#[test]
+fn leave_and_join_hide_and_show_a_channel_here_and_send_nothing_to_the_world() {
+    use pyreal_horizon::ui::channels::Channel;
+    use pyreal_horizon::ui::game::ChatLine;
+    let mut state = in_world();
+    state.chat_draft.clear();
+    let mut h = Harness::new(Default::default());
+    h.frame(&state);
+    let out = say(&mut h, &state, "/leave general");
+    assert!(sent(&out).is_empty(), "no unsubscribe reaches the world");
+    assert_eq!(
+        shown(&out),
+        ["You have left the General channel. Its lines are hidden until you type /join General."]
+    );
+    assert!(out
+        .settings
+        .contains(&("chat-left".to_owned(), "General".to_owned())));
+    assert!(h.ui.hud.log.left.contains(&Channel::General));
+    // Its lines are hidden in every tab; others show.
+    state.new_chat = vec![
+        ChatLine {
+            chat_type: 27,
+            text: "[General] Borin says, \"wts keys\"".into(),
+            window: 0,
+        },
+        ChatLine {
+            chat_type: 28,
+            text: "[Trade] Alba says, \"wtb keys\"".into(),
+            window: 0,
+        },
+    ];
+    h.frame(&state);
+    state.new_chat.clear();
+    assert_eq!(copy_all(&mut h, &state), "[Trade] Alba says, \"wtb keys\"");
+    // Talk on it is refused, in the original game's words.
+    state.chat_focus.focus = Channel::General.focus();
+    let out = say(&mut h, &state, "anyone?");
+    assert!(sent(&out).is_empty());
+    assert_eq!(
+        shown(&out),
+        ["You are not listening to the General channel!"]
+    );
+    // Joining shows it again, the lines already kept too.
+    let out = say(&mut h, &state, "/join General");
+    assert!(sent(&out).is_empty());
+    assert_eq!(shown(&out), ["You have entered the General channel."]);
+    assert!(h.ui.hud.log.left.is_empty());
+    h.frame(&state);
+    assert!(copy_all(&mut h, &state).starts_with("[General] Borin"));
+    let out = say(&mut h, &state, "anyone?");
+    assert_eq!(sent(&out), ["anyone?"]);
+    // The allegiance's own words for it do the same.
+    let out = say(&mut h, &state, "/allegiance chat off");
+    assert!(sent(&out).is_empty());
+    assert!(h.ui.hud.log.left.contains(&Channel::Allegiance));
+}
+
+/// Every line the docked window shows, copied by a drag over them all and Control-C.
+fn copy_all(h: &mut Harness, state: &GameState) -> String {
+    let dock = h.ui.hud.log.dock;
+    h.input.mouse = (dock.x + 20.0, dock.y + 10.0);
+    h.input.down[0] = true;
+    h.input.pressed[0] = true;
+    h.frame(state);
+    h.input.mouse = (dock.x + 20.0, dock.bottom() + 40.0);
+    h.frame(state);
+    h.input.down[0] = false;
+    h.input.released[0] = true;
+    h.frame(state);
+    h.input.ctrl = true;
+    key(h, 0x43);
+    h.frame(state);
+    h.input.ctrl = false;
+    h.input.copied.take().unwrap_or_default()
+}
+
+/// In the world at 14:05:32 local time, with `options`, a say line and a fellow's line taken.
+fn at_five_past_two(options: pyreal_horizon::options::HorizonOptions) -> (Harness, GameState) {
+    use pyreal_horizon::ui::game::ChatLine;
+    let mut state = in_world();
+    state.wall = 20_781 * 86_400 + 14 * 3600 + 5 * 60 + 32 - 3600;
+    state.utc_offset = 3600;
+    let mut h = Harness::new(options);
+    h.frame(&state);
+    state.new_chat = vec![
+        ChatLine {
+            chat_type: 2,
+            text: "Borin says, \"Anyone up for drudges?\"".into(),
+            window: 0,
+        },
+        ChatLine {
+            chat_type: 19,
+            text: "[Fellowship] Mira says, \"tester, need a heal?\"".into(),
+            window: 0,
+        },
+    ];
+    h.frame(&state);
+    state.new_chat.clear();
+    h.frame(&state);
+    (h, state)
+}
+
+#[test]
+fn timestamps_stand_before_each_line_as_chosen_and_never_the_game_s_own() {
+    use pyreal_horizon::chat_settings::Timestamps;
+    let (mut h, state) = at_five_past_two(Default::default());
+    assert_eq!(
+        copy_all(&mut h, &state),
+        "Borin says, \"Anyone up for drudges?\"\n[Fellowship] Mira says, \"tester, need a heal?\""
+    );
+    let mut options = pyreal_horizon::options::HorizonOptions::default();
+    options.chat_look.timestamps = Timestamps::Minutes;
+    let (mut h, state) = at_five_past_two(options.clone());
+    assert!(copy_all(&mut h, &state).starts_with("14:05 Borin says"));
+    options.chat_look.timestamps = Timestamps::TwelveHour;
+    let (mut h, state) = at_five_past_two(options);
+    assert!(copy_all(&mut h, &state).starts_with("2:05 PM Borin says"));
+    // The game's own stamp is left off the line.
+    let line = pyreal_horizon::ui::game::ChatLine::from_message(
+        pyreal_client_contract::chat::interface::ChatMessage {
+            feedback: Default::default(),
+            ty: 2,
+            body: "hi".into(),
+            prefix: Some("14:05:32 ".into()),
+            window: 0,
+        },
+    );
+    assert_eq!(line.text, "hi");
+}
+
+#[test]
+fn a_line_that_mentions_the_player_lights_its_tab_s_count_and_one_they_send_does_not() {
+    let (h, _) = at_five_past_two(Default::default());
+    let badge = h.ui.hud.log.control("Unread Fellowship").expect("a count");
+    let gold = pyreal_horizon::chat_settings::Highlight::Gold.argb();
+    assert!(
+        h.list
+            .quads
+            .iter()
+            .any(|q| q.colour == gold && (q.dst.x - badge.x).abs() < 1.0),
+        "the count is in the highlight colour"
+    );
+    // A band behind the line in the docked window, where Main shows fellowship.
+    let band = pyreal_horizon::draw::with_alpha(gold, 0.2);
+    assert!(h.list.quads.iter().any(|q| q.colour == band));
+    // Turned off, nothing is lit.
+    let mut options = pyreal_horizon::options::HorizonOptions::default();
+    options.chat_look.highlight_name = false;
+    let (h, _) = at_five_past_two(options);
+    assert!(!h.list.quads.iter().any(|q| q.colour == band));
+}
+
+#[test]
+fn a_larger_text_size_makes_the_log_s_lines_taller() {
+    let mut h = with_fonts();
+    let mut state = in_world();
+    state.new_chat = vec![pyreal_horizon::ui::game::ChatLine {
+        chat_type: 2,
+        text: "Borin says, \"hello\"".into(),
+        window: 0,
+    }];
+    h.frame(&state);
+    state.new_chat.clear();
+    h.frame(&state);
+    let small = h.list.quads.len();
+    h.ui.options.chat_look.text_size = 20.0;
+    h.frame(&state);
+    let big = h.list.quads.len();
+    // The same glyphs, larger: drawn over a taller stretch at the foot of the lines.
+    let height = |h: &Harness| {
+        let dock = h.ui.hud.log.dock;
+        h.list
+            .quads
+            .iter()
+            .filter(|q| {
+                q.tex.is_some() && dock.contains(q.dst.x, q.dst.y) && q.dst.x < dock.x + 60.0
+            })
+            .map(|q| q.dst.h)
+            .fold(0.0_f32, f32::max)
+    };
+    assert!(small > 0 && big > 0);
+    let tall = height(&h);
+    h.ui.options.chat_look.text_size = 12.0;
+    h.frame(&state);
+    assert!(tall > height(&h), "{tall} against {}", height(&h));
+}
+
+#[test]
+fn the_chat_is_saved_a_file_a_day_hidden_lines_too_and_bad_language_follows_the_setting() {
+    let dir = std::env::temp_dir().join(format!("pyreal-chat-log-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    let mut options = pyreal_horizon::options::HorizonOptions::default();
+    options.chat_look.save_log = true;
+    options.chat_look.hide_bad_language = true;
+    let mut h = Harness::new(options);
+    h.ui.hud.log.settings_dir = Some(dir.clone());
+    let mut state = in_world();
+    state.world = Some("Leafcull".into());
+    state.wall = 20_781 * 86_400 + 600;
+    state.options_known = true;
+    let out = h.frame(&state);
+    assert!(out.requests.contains(&UiRequest::SetLanguageFilter(true)));
+    state.new_chat = vec![pyreal_horizon::ui::game::ChatLine {
+        chat_type: 2,
+        text: "<Tell:IIDString:1:Borin>Borin<\\Tell> says, \"hello\"".into(),
+        window: 0,
+    }];
+    let out = h.frame(&state);
+    assert!(
+        !out.requests.contains(&UiRequest::SetLanguageFilter(true)),
+        "told once"
+    );
+    let file = dir.join("logs/chat/Leafcull/Tester/2026-11-24.txt");
+    let text = std::fs::read_to_string(&file).expect("the day's file");
+    assert_eq!(text, "[00:10:00] Borin says, \"hello\"\n");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn a_world_that_turns_the_chat_settings_off_reads_as_before_them() {
+    let mut options = pyreal_horizon::options::HorizonOptions::default();
+    options.chat_look.timestamps = pyreal_horizon::chat_settings::Timestamps::Minutes;
+    let mut h = Harness::new(options);
+    let mut state = in_world();
+    let mut policy = pyreal_plugin_api::WorldPolicy::unpublished();
+    policy.features.insert(
+        "chat_settings".to_owned(),
+        pyreal_plugin_api::FeatureRule::Deny,
+    );
+    state.world_policy = std::sync::Arc::new(policy);
+    state.wall = 20_781 * 86_400;
+    h.frame(&state);
+    state.new_chat = vec![pyreal_horizon::ui::game::ChatLine {
+        chat_type: 2,
+        text: "Borin says, \"hello\"".into(),
+        window: 0,
+    }];
+    h.frame(&state);
+    state.new_chat.clear();
+    assert_eq!(copy_all(&mut h, &state), "Borin says, \"hello\"");
+}
+
+/// In the world with `options`, a salvage line and a say line taken.
+fn salvaging(options: pyreal_horizon::options::HorizonOptions) -> (Harness, GameState) {
+    use pyreal_horizon::ui::game::ChatLine;
+    let mut state = in_world();
+    state.chat_draft.clear();
+    let mut h = Harness::new(options);
+    h.frame(&state);
+    state.new_chat = vec![
+        ChatLine {
+            chat_type: 0,
+            text: "You obtain 12 granite (workmanship 7.00) using your knowledge of Salvaging."
+                .into(),
+            window: 0,
+        },
+        ChatLine {
+            chat_type: 2,
+            text: "Borin says, \"hello\"".into(),
+            window: 0,
+        },
+    ];
+    h.frame(&state);
+    state.new_chat.clear();
+    h.frame(&state);
+    (h, state)
+}
+
+/// A rule moving lines that start with `You obtain` to tab `tab`.
+fn salvage_rule(tab: u32) -> pyreal_horizon::chat_rules::Rule {
+    use pyreal_horizon::chat_rules::{Find, Rule, Then};
+    Rule {
+        find: Find::StartsWith,
+        text: "You obtain".into(),
+        then: Then::MoveTo,
+        tab: Some(tab),
+        ..Rule::new(0)
+    }
+}
+
+#[test]
+fn a_rule_moves_lines_to_its_tab_and_out_of_the_tabs_their_channels_would_put_them_in() {
+    let (mut h, state) = salvaging(Default::default());
+    assert!(copy_all(&mut h, &state).starts_with("You obtain 12 granite"));
+    // A rule added later sorts the lines the log already keeps.
+    h.ui.options.chat_rules.add(salvage_rule(3));
+    h.frame(&state);
+    assert_eq!(copy_all(&mut h, &state), "Borin says, \"hello\"");
+    assert!(h.ui.hud.log.control("Unread Allegiance").is_some());
+    let tab = h.ui.hud.log.control("Allegiance").unwrap();
+    h.input.mouse = (tab.x + tab.w / 2.0, tab.y + tab.h / 2.0);
+    h.input.pressed[0] = true;
+    h.input.down[0] = true;
+    h.frame(&state);
+    h.input.down[0] = false;
+    h.input.released[0] = true;
+    h.frame(&state);
+    assert_eq!(h.ui.hud.log.shown_tab(), 3);
+    assert!(copy_all(&mut h, &state).starts_with("You obtain 12 granite"));
+    assert_eq!(h.ui.hud.log.rule_counts.get(&1), Some(&1));
+}
+
+#[test]
+fn a_world_that_turns_chat_rules_off_shows_lines_by_their_channels() {
+    let mut options = pyreal_horizon::options::HorizonOptions::default();
+    options.chat_rules.add(salvage_rule(3));
+    let mut state = in_world();
+    let mut policy = pyreal_plugin_api::WorldPolicy::unpublished();
+    policy.features.insert(
+        "chat_rules".to_owned(),
+        pyreal_plugin_api::FeatureRule::Deny,
+    );
+    state.world_policy = std::sync::Arc::new(policy);
+    let mut h = Harness::new(options);
+    h.frame(&state);
+    state.new_chat = vec![pyreal_horizon::ui::game::ChatLine {
+        chat_type: 0,
+        text: "You obtain 3 iron.".into(),
+        window: 0,
+    }];
+    h.frame(&state);
+    state.new_chat.clear();
+    assert_eq!(copy_all(&mut h, &state), "You obtain 3 iron.");
+    // Its line menu offers no rule.
+    let dock = h.ui.hud.log.dock;
+    h.input.mouse = (dock.right() - 30.0, dock.bottom() - 60.0);
+    h.input.pressed[1] = true;
+    h.frame(&state);
+    h.input.pressed[1] = false;
+    h.frame(&state);
+    assert!(h.ui.hud.log.control("Copy Line").is_some());
+    assert!(h.ui.hud.log.control("Hide Them").is_none());
+}
+
+#[test]
+fn a_right_click_on_a_line_makes_a_rule_for_lines_like_it() {
+    let (mut h, state) = salvaging(Default::default());
+    // The salvage line, the first of the two at the foot of the lines.
+    let dock = h.ui.hud.log.dock;
+    let lh = 17.0;
+    let mut opened = false;
+    for dy in [40.0, 50.0, 60.0, 70.0, 80.0] {
+        h.input.mouse = (dock.right() - 30.0, dock.bottom() - dy - lh);
+        h.input.pressed[1] = true;
+        h.frame(&state);
+        h.input.pressed[1] = false;
+        h.input.released[1] = true;
+        h.frame(&state);
+        h.input.released[1] = false;
+        if h.ui.hud.log.control("Copy Line").is_some() {
+            opened = true;
+            break;
+        }
+    }
+    assert!(opened, "the line's menu opened");
+    let r = h.ui.hud.log.control("Hide Them").expect("Hide Them");
+    h.input.mouse = (r.x + 10.0, r.y + r.h / 2.0);
+    h.input.pressed[0] = true;
+    h.input.down[0] = true;
+    let mut out = h.frame(&state);
+    h.input.down[0] = false;
+    h.input.released[0] = true;
+    out.settings.extend(h.frame(&state).settings);
+    assert!(out
+        .settings
+        .contains(&("chat-rule-order".to_owned(), "1".to_owned())));
+    assert!(out
+        .settings
+        .contains(&("chat-rule-1-then".to_owned(), "hide".to_owned())));
+    h.frame(&state);
+    assert_eq!(h.ui.hud.log.rules.rules.len(), 1);
+    let left = copy_all(&mut h, &state);
+    assert_eq!(
+        left.lines().count(),
+        1,
+        "one of the two lines is hidden: {left:?}"
+    );
+}
+
+/// The Journal's Ask the World answered with `answer`, the frames after it for the answer to
+/// settle; the lines the log kept.
+fn ask_the_world(state: &mut GameState, answer: &[(u8, &str)]) -> (Harness, String) {
+    use pyreal_horizon::ui::game::ChatLine;
+    let mut h = Harness::new(Default::default());
+    h.frame(state);
+    h.ui.windows.ask_quests = true;
+    let out = h.frame(state);
+    assert!(out.requests.contains(&UiRequest::ChatLine {
+        text: "/myquests".into(),
+        window: MAIN,
+    }));
+    assert!(h.ui.windows.asking_quests);
+    state.new_chat = answer
+        .iter()
+        .map(|(ty, text)| ChatLine {
+            chat_type: *ty,
+            text: (*text).into(),
+            window: 0,
+        })
+        .collect();
+    h.frame(state);
+    state.new_chat.clear();
+    for _ in 0..80 {
+        h.frame(state);
+    }
+    let kept = copy_all(&mut h, state);
+    (h, kept)
+}
+
+#[test]
+fn ask_the_world_takes_the_quests_quietly_and_the_journal_lists_their_timers() {
+    let mut state = in_world();
+    state.wall = 1_764_000_000;
+    state.clock = 5_000.0;
+    let (h, kept) = ask_the_world(
+        &mut state,
+        &[
+            (2, "Borin says, \"hello\""),
+            (
+                0,
+                "stipendtimer_0812 - 4 solves (1763990000)\"Stipend\" -1 604800",
+            ),
+            (0, "pathwardenfound - 1 solves (1763000000)\"\" 1 0"),
+        ],
+    );
+    assert_eq!(
+        kept, "Borin says, \"hello\"",
+        "only the answer stayed out of the chat"
+    );
+    assert!(!h.ui.windows.asking_quests);
+    let quests = &h.ui.windows.asked_quests;
+    assert_eq!(quests.len(), 2);
+    assert_eq!(quests[0].title, "Stipend");
+    assert_eq!(quests[0].ready_at, Some(5_000.0 - 10_000.0 + 604_800.0));
+    let rows = pyreal_horizon::ui::panels::timer_rows_with(&state, quests);
+    assert_eq!(rows.len(), 1, "the one with a timer");
+    assert!(h
+        .ui
+        .windows
+        .asked_note
+        .as_deref()
+        .is_some_and(|n| n.contains("Nothing was added to your chat")));
+}
+
+#[test]
+fn a_world_that_keeps_quiet_replies_off_shows_the_answer_and_one_that_refuses_says_so() {
+    let mut state = in_world();
+    let mut policy = pyreal_plugin_api::WorldPolicy::unpublished();
+    policy.features.insert(
+        "quiet_replies".to_owned(),
+        pyreal_plugin_api::FeatureRule::Deny,
+    );
+    state.world_policy = std::sync::Arc::new(policy);
+    let (h, kept) = ask_the_world(&mut state, &[(0, "Quest list is empty.")]);
+    assert_eq!(kept, "Quest list is empty.");
+    assert!(h
+        .ui
+        .windows
+        .asked_note
+        .as_deref()
+        .is_some_and(|n| n.contains("in your chat")));
+    let mut state = in_world();
+    let (h, kept) = ask_the_world(
+        &mut state,
+        &[(
+            0,
+            "The command \"myquests\" is not currently enabled on this server.",
+        )],
+    );
+    assert!(kept.is_empty());
+    assert_eq!(
+        h.ui.windows.asked_note.as_deref(),
+        Some("This world does not answer quest questions.")
+    );
+}
+
+/// How many chimes the lines `lines` called for this frame.
+fn alerts(h: &mut Harness, state: &mut GameState, lines: &[(u8, &str)]) -> usize {
+    state.new_chat = lines
+        .iter()
+        .map(|(ty, text)| pyreal_horizon::ui::game::ChatLine {
+            chat_type: *ty,
+            text: (*text).into(),
+            window: 0,
+        })
+        .collect();
+    let out = h.frame(state);
+    state.new_chat.clear();
+    out.requests
+        .iter()
+        .filter(|r| matches!(r, UiRequest::ChatAlert))
+        .count()
+}
+
+#[test]
+fn a_line_mentions_the_player_by_name_or_a_listed_word_as_a_whole_word_and_never_their_own() {
+    use pyreal_horizon::chat_settings::AlertFor;
+    let mut options = pyreal_horizon::options::HorizonOptions::default();
+    options.chat_look.also_highlight = "buffs, Kael".into();
+    options.chat_look.alert_sound = AlertFor::TellsAndMentions;
+    let mut h = Harness::new(options);
+    let mut state = in_world();
+    h.frame(&state);
+    let mut heard = |h: &mut Harness, ty: u8, text: &str| {
+        h.ui.time += 10.0;
+        alerts(h, &mut state, &[(ty, text)]) > 0
+    };
+    assert!(
+        heard(&mut h, 2, "Borin says, \"TESTER, over here\""),
+        "the name, any case"
+    );
+    assert!(
+        heard(&mut h, 19, "[Fellowship] Mira says, \"anyone have Buffs?\""),
+        "a listed word"
+    );
+    assert!(
+        heard(&mut h, 8, "[General] Ilse says, \"Kael's back\""),
+        "a word before an apostrophe"
+    );
+    assert!(
+        !heard(&mut h, 2, "Borin says, \"the protesters are here\""),
+        "inside a word"
+    );
+    assert!(
+        !heard(&mut h, 2, "Borin says, \"testers wanted\""),
+        "a longer word"
+    );
+    assert!(
+        !heard(&mut h, 2, "You say, \"Tester here, buffs?\""),
+        "the player's own line"
+    );
+    assert!(
+        !heard(&mut h, 4, "You tell Kael, \"buffs\""),
+        "the player's own tell"
+    );
+    assert!(
+        !heard(&mut h, 0, "Tester has entered the game."),
+        "not a player speaking"
+    );
+    // With the name's highlight off, the name alone no longer calls.
+    h.ui.options.chat_look.highlight_name = false;
+    h.frame(&GameState::default());
+    assert!(!heard(&mut h, 2, "Borin says, \"Tester, over here\""));
+}
+
+#[test]
+fn a_tell_calls_for_the_alert_and_another_waits_three_seconds() {
+    use pyreal_horizon::chat_settings::AlertFor;
+    use pyreal_horizon::ui::chat::ALERT_GAP;
+    let mut h = Harness::new(Default::default());
+    let mut state = in_world();
+    h.frame(&state);
+    let borin = player_tell(PLAYER, "Borin", "are you there?");
+    let tell = (3, borin.as_str());
+    // By default a tell calls for the chime and a mention does not.
+    assert_eq!(alerts(&mut h, &mut state, &[tell]), 1);
+    h.ui.time += ALERT_GAP + 1.0;
+    assert_eq!(
+        alerts(&mut h, &mut state, &[(2, "Borin says, \"Tester!\"")]),
+        0
+    );
+    // Two tells in one frame are one alert, and one soon after is none.
+    assert_eq!(alerts(&mut h, &mut state, &[tell, tell]), 1);
+    h.ui.time += ALERT_GAP * 0.5;
+    assert_eq!(alerts(&mut h, &mut state, &[tell]), 0);
+    h.ui.time += ALERT_GAP;
+    assert_eq!(alerts(&mut h, &mut state, &[tell]), 1);
+    // Off, nothing calls.
+    h.ui.options.chat_look.alert_sound = AlertFor::Off;
+    h.ui.time += ALERT_GAP + 1.0;
+    assert_eq!(alerts(&mut h, &mut state, &[tell]), 0);
+}
+
+/// A player's id, and two NPCs' from the capture corpus: the Sparring Golem's and an Academy
+/// Researcher's.
+const PLAYER: u32 = 0x5000_0002;
+const GOLEM: u32 = 0x8000_0DE9;
+const RESEARCHER: u32 = 0x77F0_0012;
+
+/// A tell to the player as the game composes it from `sender`'s id.
+fn player_tell(sender: u32, name: &str, message: &str) -> String {
+    pyreal_client_model::chat::composition::hear_direct_speech_line(
+        sender,
+        0x5000_0001,
+        Some(0x5000_0001),
+        name,
+        message,
+    )
+    .expect("a tell to the player")
+}
+
+#[test]
+fn an_npc_s_tell_gives_no_alert_and_a_player_s_does() {
+    use pyreal_horizon::chat_settings::AlertFor;
+    use pyreal_horizon::ui::chat::ALERT_GAP;
+    let mut options = pyreal_horizon::options::HorizonOptions::default();
+    options.chat_look.alert_sound = AlertFor::TellsAndMentions;
+    let mut h = Harness::new(options);
+    let mut state = in_world();
+    h.frame(&state);
+    let mut heard = |h: &mut Harness, ty: u8, text: &str| {
+        h.ui.time += ALERT_GAP + 1.0;
+        alerts(h, &mut state, &[(ty, text)]) > 0
+    };
+    let golem = player_tell(GOLEM, "Sparring Golem", "Strike me, Tester!");
+    let researcher = player_tell(RESEARCHER, "Academy Researcher", "Well done.");
+    let borin = player_tell(PLAYER, "Borin", "are you there?");
+    assert!(!heard(&mut h, 3, &golem), "an NPC, even naming the player");
+    assert!(
+        !heard(&mut h, 3, &researcher),
+        "an NPC below the dynamic range"
+    );
+    assert!(heard(&mut h, 3, &borin), "a player");
+    assert!(
+        heard(&mut h, 0x1F, &player_tell(PLAYER, "+Admin", "hello")),
+        "an admin"
+    );
+    // A tell line with no sender the game named as a player, such as one in a language the
+    // player can't read, gives none.
+    assert!(!heard(&mut h, 3, "Borin tells you, \"are you there?\""));
+    assert!(!heard(&mut h, 3, "Borin Tsk tsk tsk"));
+    // The NPC's tell still shows, highlighted where it names the player.
+    let line = h.ui.hud.log.lines().iter().find(|l| l.text == golem);
+    assert!(line.is_some(), "the NPC's tell is in the log");
 }

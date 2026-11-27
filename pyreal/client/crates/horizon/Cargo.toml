@@ -30,6 +30,8 @@ pyreal-ui-kit.workspace = true
 # The plugins' windows, HUDs and marks, seated among the interface's own, and their declared trees.
 pyreal-plugin-ui.workspace = true
 pyreal-plugin-api.workspace = true
+# The dungeon map reads a dungeon's cells as physics does.
+pyreal-world-data.workspace = true
 # Character creation's model, and the rules its skill classes come from.
 pyreal-chargen.workspace = true
 pyreal-rules.workspace = true
@@ -48,7 +50,10 @@ pyreal-ui-logic.workspace = true
 tracing.workspace = true
 # The interface's own pieces: their manifest and their atlases.
 png.workspace = true
+serde.workspace = true
 serde_json.workspace = true
+# Chat rules' patterns, matched in time that grows with the line only.
+regex = { version = "1", default-features = false, features = ["std", "perf", "unicode-perl", "unicode-case"] }
 
 [dev-dependencies]
 pyreal-client-runtime = { workspace = true, features = ["test-support"] }

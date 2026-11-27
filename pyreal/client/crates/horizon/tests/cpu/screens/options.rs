@@ -65,7 +65,8 @@ fn scroll_to(h: &mut Harness, state: &GameState, label: &str) {
 /// Choose the Chat page's tab `n` (counting from one) in its list, and the frame after.
 fn chat_tab(h: &mut Harness, state: &GameState, n: usize) {
     click(h, state, &format!("Tab {n}"));
-    assert_eq!(h.ui.windows.options_page.chat_tab, n - 1);
+    let id = h.ui.windows.options_page.chat.tabs[n - 1].id;
+    assert_eq!(h.ui.windows.options_page.chat_tab, Some(id));
 }
 
 /// A left click at `(x, y)`, and the frame after it; what both frames asked for.
@@ -122,30 +123,43 @@ fn key(h: &mut Harness, state: &GameState, vk: usize) -> Outcome {
 }
 
 #[test]
-fn a_chat_filter_box_turns_its_group_off_in_that_window_and_defaults_put_every_window_back() {
+fn a_channel_box_turns_its_group_off_in_that_tab_and_defaults_put_the_five_tabs_back() {
     let main = sheet::window::MAIN;
     let mut state = in_world();
     state.chat_filters = vec![(main, 0xFFFF_FFFF)];
     let mut h = options_on("Chat", &state);
+    chat_tab(&mut h, &state, 1);
     let combat = group("Combat");
-    let label = format!("Combat@{main:x}");
-    scroll_to(&mut h, &state, &label);
-    let out = click(&mut h, &state, &label);
+    scroll_to(&mut h, &state, "Combat");
+    let out = click(&mut h, &state, "Combat");
     assert_eq!(
-        out.requests,
-        [UiRequest::SetChatWindowFilter {
-            window: main,
-            mask: 0xFFFF_FFFF & !combat
-        }]
+        out.settings,
+        [(
+            "chat-tab-1-channels".to_owned(),
+            format!("{:x}", 0xFFFF_FFFF_u64 & !combat)
+        )],
+        "the filter the character kept was carried over once, and the tab keeps its own"
     );
+    assert!(out.requests.is_empty(), "nothing is asked of the server");
     let out = click(&mut h, &state, "Defaults");
-    assert_eq!(
-        out.requests,
-        chat::WINDOWS.map(|window| UiRequest::SetChatWindowFilter {
-            window,
-            mask: chat::default_filter(window)
-        })
-    );
+    for (n, window) in chat::WINDOWS.iter().enumerate() {
+        let key = format!("chat-tab-{}-channels", n + 1);
+        let want = format!("{:x}", chat::default_filter(*window));
+        assert!(out.settings.contains(&(key, want)));
+    }
+    assert!(out
+        .settings
+        .contains(&("chat-tab-order".to_owned(), "1,2,3,4,5".to_owned())));
+    assert!(out.requests.is_empty());
+}
+
+/// A world whose policy turns the client's feature `key` off.
+fn deny(key: &str) -> std::sync::Arc<pyreal_plugin_api::WorldPolicy> {
+    let mut policy = pyreal_plugin_api::WorldPolicy::unpublished();
+    policy
+        .features
+        .insert(key.to_owned(), pyreal_plugin_api::FeatureRule::Deny);
+    std::sync::Arc::new(policy)
 }
 
 /// A filter group's mask, by its caption on the pages.
@@ -197,76 +211,55 @@ fn click_menu(h: &mut Harness, state: &GameState, label: &str) -> Outcome {
     click_at(h, state, r.x + r.w / 2.0, r.y + r.h / 2.0)
 }
 
+/// The settings `out` asked for, taken as the interface's runtime takes them.
+fn take(h: &mut Harness, out: &Outcome) {
+    for (key, value) in &out.settings {
+        if !h.ui.options.chat_rules.set(key, value) && !h.ui.options.chat_look.set(key, value) {
+            h.ui.options.chat.set(key, value);
+        }
+    }
+    h.ui.options.chat.fix();
+}
+
+/// Tab `tab` in a window of its own standing at `at`, in `options`: the window's number.
+fn in_window(options: &mut HorizonOptions, tab: u32, at: (f32, f32)) -> u32 {
+    let w = options.chat.move_to(tab, None).expect("a window");
+    options.chat.place_mut(w).at = Some(at);
+    w
+}
+
 #[test]
-fn a_tab_s_filters_menu_and_the_chat_page_edit_one_filter_for_its_window() {
-    let combat_tab = chat::WINDOWS[1];
-    let mut state = with_chat_windows();
+fn a_tab_s_menu_and_the_chat_page_set_its_channels_and_ask_nothing_of_the_server() {
+    let state = with_chat_windows();
     let mut h = Harness::new(Default::default());
     h.frame(&state);
     right_click_tab(&mut h, &state, "Combat");
     assert!(h.ui.hud.log.filters_open());
-    // Until the character keeps a filter, the second tab shows combat and magic; turning magic
-    // off there asks the game to keep combat alone.
+    // Until set, the second tab shows combat and magic; turning magic off keeps combat alone.
     let out = click_menu(&mut h, &state, "Magic");
     let kept = group("Combat");
-    assert_eq!(
-        out.requests,
-        [UiRequest::SetChatWindowFilter {
-            window: combat_tab,
-            mask: kept
-        }]
-    );
-    // The game keeps it; the Chat page shows that filter, so its magic box turns magic back on
-    // over combat, not over some other window's or an empty one.
-    state.chat_filters = vec![(combat_tab, kept)];
+    assert!(out
+        .settings
+        .contains(&("chat-tab-2-channels".to_owned(), format!("{kept:x}"))));
+    assert!(!out
+        .requests
+        .iter()
+        .any(|r| matches!(r, UiRequest::SetChatWindowFilter { .. })));
+    // The Chat page shows the same channels, so its magic box turns magic back on over combat.
     h.ui.windows.open(WindowId::Options, -1.0);
     h.frame(&state);
     click(&mut h, &state, "Chat");
     chat_tab(&mut h, &state, 2);
-    assert!(
-        h.ui.windows
-            .options_page
-            .control(&format!("Magic@{main:x}", main = chat::WINDOWS[0]))
-            .is_none(),
-        "the page shows the chosen tab's channels only"
-    );
-    let label = format!("Magic@{combat_tab:x}");
-    scroll_to(&mut h, &state, &label);
-    let out = click(&mut h, &state, &label);
+    scroll_to(&mut h, &state, "Magic");
+    let out = click(&mut h, &state, "Magic");
     assert_eq!(
-        out.requests,
-        [UiRequest::SetChatWindowFilter {
-            window: combat_tab,
-            mask: kept | group("Magic")
-        }]
+        out.settings,
+        [(
+            "chat-tab-2-channels".to_owned(),
+            format!("{:x}", kept | group("Magic"))
+        )]
     );
-    // And the other way: society turned off for the main window on the page shows off in the
-    // main tab's menu, whose box turns it back on.
-    let main = chat::WINDOWS[0];
-    chat_tab(&mut h, &state, 1);
-    let label = format!("Society@{main:x}");
-    scroll_to(&mut h, &state, &label);
-    let out = click(&mut h, &state, &label);
-    let without = chat::default_filter(main) & !group("Society");
-    assert_eq!(
-        out.requests,
-        [UiRequest::SetChatWindowFilter {
-            window: main,
-            mask: without
-        }]
-    );
-    state.chat_filters.push((main, without));
-    h.ui.windows.close(WindowId::Options);
-    h.frame(&state);
-    right_click_tab(&mut h, &state, "Main");
-    let out = click_menu(&mut h, &state, "Society");
-    assert_eq!(
-        out.requests,
-        [UiRequest::SetChatWindowFilter {
-            window: main,
-            mask: chat::default_filter(main)
-        }]
-    );
+    assert!(out.requests.is_empty());
 }
 
 #[test]
@@ -274,39 +267,64 @@ fn the_chat_page_sets_each_tab_s_unread_count() {
     let state = with_chat_windows();
     let mut h = options_on("Chat", &state);
     chat_tab(&mut h, &state, 2);
-    scroll_to(&mut h, &state, "Unread Count 2");
-    let out = click(&mut h, &state, "Unread Count 2");
+    scroll_to(&mut h, &state, "Unread Count");
+    let out = click(&mut h, &state, "Unread Count");
     assert_eq!(
         out.settings,
         [("chat-tab-2-unread".to_owned(), "false".to_owned())]
     );
-    assert!(
-        h.ui.windows.options_page.control("Tells Tab").is_none(),
-        "there is no Tells tab"
-    );
 }
 
 #[test]
-fn the_chat_page_lists_the_five_tabs_and_pops_the_chosen_one_out_but_not_the_main_one() {
+fn the_chat_page_adds_and_removes_tabs_and_the_docked_window_keeps_one() {
     let state = with_chat_windows();
     let mut h = options_on("Chat", &state);
     for n in 1..=5 {
         control(&h, &format!("Tab {n}"));
     }
     assert!(h.ui.windows.options_page.control("Tab 6").is_none());
-    assert!(
-        h.ui.windows.options_page.control("Undocked 1").is_none(),
-        "the main tab stays docked"
+    control(&h, "Chat General");
+    // Add Tab puts a new tab after the one chosen, named by its place and showing nothing.
+    chat_tab(&mut h, &state, 2);
+    let out = click(&mut h, &state, "Add Tab");
+    take(&mut h, &out);
+    h.frame(&state);
+    let names: Vec<String> = h.ui.options.chat.tabs.iter().map(|t| t.title()).collect();
+    assert_eq!(
+        names,
+        [
+            "Main",
+            "Combat",
+            "Tab 6",
+            "Allegiance",
+            "Fellowship",
+            "Global"
+        ]
     );
-    chat_tab(&mut h, &state, 3);
-    scroll_to(&mut h, &state, "Undocked 3");
-    click(&mut h, &state, "Undocked 3");
+    assert_eq!(h.ui.windows.options_page.chat_tab, Some(6));
+    assert_eq!(h.ui.options.chat.tab(6).and_then(|t| t.channels), Some(0));
+    control(&h, "Tab 6");
+    // The new tab goes to a window of its own from its Window list.
+    let out = choose(&mut h, &state, "Window", 1);
+    assert!(out
+        .settings
+        .contains(&("chat-tab-6-window".to_owned(), "1".to_owned())));
+    take(&mut h, &out);
     h.frame(&state);
-    assert_eq!(h.ui.hud.log.floating(), [false, false, true, false, false]);
-    assert!(h.ui.windows.options_page.chat_popped_out[2]);
-    click(&mut h, &state, "Undocked 3");
-    h.frame(&state);
-    assert_eq!(h.ui.hud.log.floating(), [false; 5], "and docks it again");
+    control(&h, "Window Mark 3");
+    // Remove Tab takes the chosen one away, the one in a window of its own too, until one is
+    // left in the docked window.
+    for _ in 0..5 {
+        chat_tab(&mut h, &state, 1);
+        let out = click(&mut h, &state, "Remove Tab");
+        take(&mut h, &out);
+        h.frame(&state);
+    }
+    assert_eq!(h.ui.options.chat.tabs.len(), 1);
+    assert_eq!(h.ui.options.chat.tabs[0].window, 0, "and it is docked");
+    chat_tab(&mut h, &state, 1);
+    let out = click(&mut h, &state, "Remove Tab");
+    assert!(out.settings.is_empty(), "the last tab stays");
 }
 
 #[test]
@@ -314,8 +332,8 @@ fn a_tab_renamed_on_the_chat_page_is_kept_in_the_settings_and_named_so_on_the_lo
     let state = with_chat_windows();
     let mut h = options_on("Chat", &state);
     chat_tab(&mut h, &state, 2);
-    scroll_to(&mut h, &state, "Name 2");
-    click(&mut h, &state, "Name 2");
+    scroll_to(&mut h, &state, "Tab Name");
+    click(&mut h, &state, "Tab Name");
     h.input.chars = vec!['!'];
     let out = h.frame(&state);
     assert_eq!(
@@ -324,7 +342,7 @@ fn a_tab_renamed_on_the_chat_page_is_kept_in_the_settings_and_named_so_on_the_lo
         "the box holds the tab's name, and an edit is a setting to keep"
     );
     let mut options = HorizonOptions::default();
-    options.chat_tabs.set(1, "Fights");
+    options.chat.rename(2, "Fights");
     let mut h = Harness::new(options);
     h.frame(&state);
     h.frame(&state);
@@ -545,7 +563,31 @@ fn a_key_button_waits_for_a_key_in_its_place_or_beside_the_keys_and_a_right_clic
             slot: 0
         }]
     );
-    let out = click(&mut h, &state, "Restore Defaults");
+}
+
+#[test]
+fn a_layout_s_defaults_are_used_only_after_the_page_asks() {
+    let state = keys_state();
+    let mut h = options_on("Key Bindings", &state);
+    let out = click(&mut h, &state, "Use Classic Defaults");
+    assert!(out.key_requests.is_empty(), "the click only asks");
+    assert!(out.settings.is_empty());
+    assert!(h.ui.windows.options_modal(&state), "the question is up");
+    // Escape leaves the keys as they are.
+    let out = key(&mut h, &state, vk::ESCAPE);
+    assert!(out.key_requests.is_empty() && out.settings.is_empty());
+    assert!(!h.ui.windows.options_modal(&state));
+    // Enter answers the question's first button, which uses the layout.
+    click(&mut h, &state, "Use Classic Defaults");
+    let out = key(&mut h, &state, vk::ENTER);
+    assert_eq!(
+        out.settings,
+        [("key-layout".to_owned(), "classic".to_owned())]
+    );
+    assert_eq!(out.key_requests, [KeyRequest::RestoreDefaults]);
+    // The same layout's button sets the keys back to its defaults.
+    click(&mut h, &state, "Use Modern Defaults");
+    let out = key(&mut h, &state, vk::ENTER);
     assert_eq!(out.key_requests, [KeyRequest::RestoreDefaults]);
 }
 
@@ -914,24 +956,20 @@ fn ground_at(h: &Harness, x: f32, y: f32) -> Option<u32> {
 }
 
 #[test]
-fn pop_out_makes_the_tab_a_window_like_the_docked_one_moved_by_dragging_its_tab() {
+fn a_tab_s_window_list_gives_it_a_window_like_the_docked_one_moved_by_dragging_its_tab() {
     let state = with_chat_windows();
-    let mut options = HorizonOptions::default();
-    options
-        .chat_opacity
-        .set_by_key("chat-tab-2-opacity-inactive", 0.25);
-    let mut h = Harness::new(options);
+    let mut h = Harness::new(HorizonOptions::default());
     h.frame(&state);
-    right_click_tab(&mut h, &state, "Combat");
-    click_menu(&mut h, &state, "Undock");
-    assert!(h.ui.hud.log.floating()[1]);
-    assert!(!h.ui.hud.log.filters_open(), "the button closes the menu");
+    pop_out(&mut h, &state, "Combat");
+    assert_eq!(h.ui.hud.log.window_of(2), Some(1));
+    assert!(!h.ui.hud.log.filters_open(), "the choice closes the menu");
+    h.ui.hud.log.tabs.place_mut(1).opacity = [0.75, 0.25];
     h.move_to(5.0, 5.0);
     h.frame(&state);
     let (x, y) = h.ui.hud.log.popped_at(1).expect("placed");
     let dock = h.ui.hud.log.dock;
-    // Its tab on top, its lines under it on the ground the docked window has, at the tab's own
-    // opacity popped out.
+    // Its tab on top, its lines under it on the ground the docked window has, at the window's own
+    // opacity.
     let tab = h.ui.hud.log.control("Combat").expect("its tab");
     assert!((tab.x - x).abs() < 0.5 && (tab.y - y).abs() < 0.5);
     assert_eq!(
@@ -949,7 +987,7 @@ fn pop_out_makes_the_tab_a_window_like_the_docked_one_moved_by_dragging_its_tab(
         (lines.w - dock.w).abs() < 0.5,
         "as wide as the docked window"
     );
-    // A drag on the tab carries the window.
+    // A drag on its only tab carries the window.
     h.move_to(tab.x + 10.0, tab.y + 10.0);
     h.press();
     h.frame(&state);
@@ -962,26 +1000,30 @@ fn pop_out_makes_the_tab_a_window_like_the_docked_one_moved_by_dragging_its_tab(
     assert_eq!(
         out.settings,
         [(
-            "chat-tab-2-at".to_owned(),
+            "chat-window-1-at".to_owned(),
             format!("{},{}", x + 60.0, y + 40.0)
         )]
     );
-    // Its menu docks it again.
+    // Its menu puts it back in the docked window.
     right_click_tab(&mut h, &state, "Combat");
-    click_menu(&mut h, &state, "Dock");
-    assert!(!h.ui.hud.log.floating()[1]);
+    click_menu(&mut h, &state, "Window");
+    click_menu(&mut h, &state, "Main Window");
+    assert_eq!(h.ui.hud.log.window_of(2), Some(0));
+    h.frame(&state);
+    assert_eq!(h.ui.hud.log.windows(), [0], "the empty window is let go");
 }
 
-/// Pop the tab named `name` out from its menu, and draw a frame with it out.
+/// Give the tab named `name` a window of its own from its menu, and draw a frame with it out.
 fn pop_out(h: &mut Harness, state: &GameState, name: &str) {
     right_click_tab(h, state, name);
-    click_menu(h, state, "Undock");
+    click_menu(h, state, "Window");
+    click_menu(h, state, "New Window");
     h.move_to(1900.0, 5.0);
     h.frame(state);
 }
 
 #[test]
-fn popped_out_tabs_stand_in_a_column_over_the_docked_window_until_put_elsewhere() {
+fn windows_of_their_own_stand_in_a_column_over_the_docked_window_until_put_elsewhere() {
     let state = with_chat_windows();
     let mut h = Harness::new(Default::default());
     h.frame(&state);
@@ -990,63 +1032,81 @@ fn popped_out_tabs_stand_in_a_column_over_the_docked_window_until_put_elsewhere(
     }
     let dock = h.ui.hud.log.dock;
     let at: Vec<(f32, f32)> = (1..5)
-        .map(|slot| h.ui.hud.log.popped_at(slot).expect("out"))
+        .map(|w| h.ui.hud.log.popped_at(w).expect("out"))
         .collect();
-    // Each a window (its tab and its lines) and a gap apart, the fifth tab's just above the
-    // docked window's tab bar, the second at the top, held on the screen.
+    // Each a window (its tab and its lines) and a gap apart, the first just above the docked
+    // window's tab bar and each next one above it, held on the screen.
     let step = 24.0 + (dock.h - 26.0) + 8.0;
     for (n, (x, y)) in at.iter().enumerate() {
         assert!((x - dock.x).abs() < 0.5, "at the docked window's left edge");
         #[allow(clippy::cast_precision_loss)]
-        let above = (4 - n) as f32;
+        let above = (n + 1) as f32;
         let want = (dock.y - 24.0 - above * step).max(0.0);
-        assert!((y - want).abs() < 0.5, "tab {} at {y}, not {want}", n + 2);
+        assert!(
+            (y - want).abs() < 0.5,
+            "window {} at {y}, not {want}",
+            n + 1
+        );
     }
-    assert!(at[0].1 < at[1].1 && at[1].1 < at[2].1 && at[2].1 < at[3].1);
+    assert!(at[1].1 < at[0].1 && at[2].1 < at[1].1);
     assert!(
-        at[3].1 + step - 8.0 <= dock.y - 24.0 + 0.5,
+        at[0].1 + step - 8.0 <= dock.y - 24.0 + 0.5,
         "above the docked window"
     );
 }
 
 #[test]
-fn a_popped_out_tab_comes_back_where_it_was_put_at_any_scale() {
+fn a_window_of_its_own_comes_back_where_it_was_put_at_any_scale() {
     let state = with_chat_windows();
     let mut options = HorizonOptions {
         scale: Some(2.0),
         ..HorizonOptions::default()
     };
-    options.chat_popped[2] = Some((300.0, 150.0));
+    let w = in_window(&mut options, 3, (300.0, 150.0));
     let mut h = Harness::new(options);
     // 200% is offered on a 4K window.
     h.screen = (3840.0, 2160.0);
     h.frame(&state);
-    pop_out(&mut h, &state, "Allegiance");
-    assert_eq!(h.ui.hud.log.popped_at(2), Some((600.0, 300.0)));
+    h.frame(&state);
+    assert_eq!(h.ui.hud.log.popped_at(w), Some((600.0, 300.0)));
     // Put off the screen, it is held on it.
     let mut options = HorizonOptions::default();
-    options.chat_popped[2] = Some((5000.0, -80.0));
+    let w = in_window(&mut options, 3, (5000.0, -80.0));
     let mut h = Harness::new(options);
     h.frame(&state);
-    pop_out(&mut h, &state, "Allegiance");
-    let (x, y) = h.ui.hud.log.popped_at(2).unwrap();
+    h.frame(&state);
+    let (x, y) = h.ui.hud.log.popped_at(w).unwrap();
     let dock = h.ui.hud.log.dock;
     assert!((x - (1920.0 - dock.w)).abs() < 0.5 && y.abs() < 0.5);
 }
 
 #[test]
-fn the_main_tab_s_menu_has_no_pop_out_and_a_right_click_shows_the_tab_it_was_on() {
+fn the_docked_window_s_only_tab_cannot_leave_and_a_right_click_shows_the_tab_it_was_on() {
     let state = with_chat_windows();
     let mut h = Harness::new(Default::default());
     h.frame(&state);
     right_click_tab(&mut h, &state, "Main");
     assert!(h.ui.hud.log.filters_open());
-    assert!(h.ui.hud.log.control("Undock").is_none());
+    assert!(h.ui.hud.log.control("Window").is_some());
     assert!(h.ui.hud.log.control("Society").is_some());
     right_click_tab(&mut h, &state, "Allegiance");
     assert!(h.ui.hud.log.filters_open());
-    assert_eq!(h.ui.hud.log.shown_tab(), 2);
-    assert!(h.ui.hud.log.control("Undock").is_some());
+    assert_eq!(h.ui.hud.log.shown_tab(), 3);
+    // With the others gone, Main's menu removes nothing and offers no window but the docked one.
+    let mut options = HorizonOptions::default();
+    for id in 2..=5 {
+        options.chat.remove(id);
+    }
+    let mut h = Harness::new(options);
+    h.frame(&state);
+    right_click_tab(&mut h, &state, "Main");
+    let out = click_menu(&mut h, &state, "Remove Tab");
+    assert!(out.settings.is_empty());
+    assert_eq!(h.ui.hud.log.tabs.tabs.len(), 1);
+    click_menu(&mut h, &state, "Window");
+    let out = click_menu(&mut h, &state, "New Window");
+    assert!(out.settings.is_empty());
+    assert_eq!(h.ui.hud.log.window_of(1), Some(0));
 }
 
 #[test]
@@ -1069,7 +1129,7 @@ fn the_filters_menu_closes_on_any_other_click_or_key_but_not_on_its_own_boxes() 
         other.y + other.h / 2.0,
     );
     assert!(!h.ui.hud.log.filters_open());
-    assert_eq!(h.ui.hud.log.shown_tab(), 3);
+    assert_eq!(h.ui.hud.log.shown_tab(), 4);
     right_click_tab(&mut h, &state, "Main");
     assert!(h.ui.hud.log.filters_open());
     key(&mut h, &state, 0x57);
@@ -1080,40 +1140,47 @@ fn the_filters_menu_closes_on_any_other_click_or_key_but_not_on_its_own_boxes() 
 }
 
 #[test]
-fn the_chat_page_sets_the_docked_window_s_opacities_and_each_tab_s_but_the_main_one_s_undocked() {
+fn the_chat_page_sets_the_docked_window_s_opacities_and_each_other_window_s() {
     let state = with_chat_windows();
     let mut options = HorizonOptions::default();
-    options
-        .chat_opacity
-        .set_by_key("chat-opacity-inactive", 0.25);
-    options.chat_opacity.set_by_key("chat-opacity-active", 0.75);
-    let mut h = options_on("Chat", &state);
+    options.chat.place_mut(0).opacity = [0.75, 0.25];
+    let w = in_window(&mut options, 5, (900.0, 100.0));
+    let mut h = Harness::new(options.clone());
+    h.ui.windows.open(WindowId::Options, -1.0);
+    h.frame(&state);
+    click(&mut h, &state, "Chat");
     control(&h, "Active Opacity");
     control(&h, "Inactive Opacity");
-    assert!(h
-        .ui
-        .windows
-        .options_page
-        .control("Undocked Opacity (Active) 1")
-        .is_none());
     chat_tab(&mut h, &state, 2);
-    scroll_to(&mut h, &state, "Undocked Opacity (Active) 2");
+    assert!(
+        h.ui.windows
+            .options_page
+            .control("Window 2 Opacity (Active)")
+            .is_none(),
+        "a docked tab has no window of its own"
+    );
     chat_tab(&mut h, &state, 5);
-    scroll_to(&mut h, &state, "Undocked Opacity (Inactive) 5");
-    let r = control(&h, "Undocked Opacity (Inactive) 5");
+    scroll_to(&mut h, &state, "Window 2 Opacity (Inactive)");
+    let r = control(&h, "Window 2 Opacity (Inactive)");
     let out = click_at(&mut h, &state, r.x + 1.0, r.y + r.h / 2.0);
     assert_eq!(out.settings.len(), 1);
-    assert_eq!(out.settings[0].0, "chat-tab-5-opacity-inactive");
+    assert_eq!(
+        out.settings[0].0,
+        format!("chat-window-{w}-opacity-inactive")
+    );
     assert!(out.settings[0].1.parse::<f32>().unwrap() < 0.05);
-    // Defaults puts the names and the opacities back too.
+    // Defaults puts the names and the opacities back too, every tab docked.
     let out = click(&mut h, &state, "Defaults");
     assert!(out
         .settings
         .contains(&("chat-tab-2".to_owned(), "Combat".to_owned())));
     assert!(out.settings.contains(&(
-        "chat-tab-5-opacity-inactive".to_owned(),
+        "chat-opacity-inactive".to_owned(),
         (144.0_f32 / 255.0).to_string()
     )));
+    assert!(out
+        .settings
+        .contains(&("chat-tab-5-window".to_owned(), "0".to_owned())));
     // The docked window is drawn at its own opacities: inactive, and active under the pointer.
     let mut h = Harness::new(options);
     h.frame(&state);
@@ -1129,49 +1196,47 @@ fn the_chat_page_sets_the_docked_window_s_opacities_and_each_tab_s_but_the_main_
 }
 
 #[test]
-fn the_filters_menu_takes_a_press_over_a_popped_out_window_under_it() {
+fn the_filters_menu_takes_a_press_over_a_window_of_its_own_under_it() {
     let state = with_chat_windows();
     let mut options = HorizonOptions::default();
-    options.chat_popped[2] = Some((500.0, 600.0));
-    // Where the Allegiance tab's menu, opened from its popped-out window, shows its trade box.
+    in_window(&mut options, 3, (500.0, 600.0));
+    // Where the Allegiance tab's menu, opened from its window, shows its trade box.
     let mut h = Harness::new(options.clone());
     h.frame(&state);
-    pop_out(&mut h, &state, "Allegiance");
+    h.frame(&state);
     right_click_tab(&mut h, &state, "Allegiance");
     let trade = h.ui.hud.log.control("Trade").unwrap();
-    // The Fellowship tab popped out with its tab right under that box.
-    options.chat_popped[3] = Some((trade.x - 10.0, trade.y - 5.0));
+    // The Fellowship tab in a window with its tab right under that box.
+    let under = in_window(&mut options, 4, (trade.x - 10.0, trade.y - 5.0));
     let mut h = Harness::new(options);
     h.frame(&state);
-    pop_out(&mut h, &state, "Allegiance");
-    pop_out(&mut h, &state, "Fellowship");
-    let at = h.ui.hud.log.popped_at(3).unwrap();
+    h.frame(&state);
+    let at = h.ui.hud.log.popped_at(under).unwrap();
     right_click_tab(&mut h, &state, "Allegiance");
     let out = click_menu(&mut h, &state, "Trade");
-    assert_eq!(
-        out.requests,
-        [UiRequest::SetChatWindowFilter {
-            window: chat::WINDOWS[2],
-            mask: group("Allegiance") | group("Trade")
-        }],
+    assert!(
+        out.settings.contains(&(
+            "chat-tab-3-channels".to_owned(),
+            format!("{:x}", group("Allegiance") | group("Trade"))
+        )),
         "the box under the pointer took the press"
     );
-    assert!(
-        out.settings.is_empty(),
-        "the window under it was not let go"
+    assert_eq!(
+        h.ui.hud.log.popped_at(under),
+        Some(at),
+        "the window under it was not moved"
     );
-    assert_eq!(h.ui.hud.log.popped_at(3), Some(at));
 }
 
 #[test]
-fn the_hud_layout_s_reset_puts_the_popped_out_tabs_back_in_their_column() {
+fn the_hud_layout_s_reset_puts_the_windows_back_in_their_column() {
     let state = with_chat_windows();
     let mut options = HorizonOptions::default();
-    options.chat_popped[1] = Some((1300.0, 600.0));
+    let w = in_window(&mut options, 2, (1300.0, 600.0));
     let mut h = Harness::new(options);
     h.frame(&state);
-    pop_out(&mut h, &state, "Combat");
-    assert_eq!(h.ui.hud.log.popped_at(1), Some((1300.0, 600.0)));
+    h.frame(&state);
+    assert_eq!(h.ui.hud.log.popped_at(w), Some((1300.0, 600.0)));
     h.ui.windows.open(WindowId::Layout, -1.0);
     h.frame(&state);
     // The HUD Layout window's middle button, Reset, at the foot of its body; then Save, at its
@@ -1184,43 +1249,35 @@ fn the_hud_layout_s_reset_puts_the_popped_out_tabs_back_in_their_column() {
     out.settings.extend(h.frame(&state).settings);
     assert_eq!(
         out.settings,
-        reset_settings(),
+        reset_settings(&[0, w]),
         "every kept place is forgotten"
     );
-    // The settings taken, as the interface's runtime takes them.
-    for (key, value) in &out.settings {
-        let point = pyreal_horizon::options::parse_point(value);
-        if let Some(slot) = pyreal_horizon::options::popped_slot(key) {
-            h.ui.options.chat_popped[slot] = point;
-        } else {
-            h.ui.options.chat_sizes[pyreal_horizon::options::size_slot(key).unwrap()] = point;
-        }
-    }
+    take(&mut h, &out);
     h.frame(&state);
     let dock = h.ui.hud.log.dock;
-    let (x, _) = h.ui.hud.log.popped_at(1).unwrap();
+    let (x, _) = h.ui.hud.log.popped_at(w).unwrap();
     assert!((x - dock.x).abs() < 0.5, "back over the docked window");
 }
 
 #[test]
-fn a_window_over_a_popped_out_chat_window_takes_the_press() {
+fn a_window_over_a_chat_window_of_its_own_takes_the_press() {
     let state = with_chat_windows();
     // Where Settings shows its Chat tab.
     let h = options_on("Character", &state);
     let chat_tab = control(&h, "Chat");
-    // The Combat tab popped out with its own tab right under Settings' Chat tab.
+    // The Combat tab in a window with its tab right under Settings' Chat tab.
     let mut options = HorizonOptions::default();
-    options.chat_popped[1] = Some((chat_tab.x - 10.0, chat_tab.y - 5.0));
+    let w = in_window(&mut options, 2, (chat_tab.x - 10.0, chat_tab.y - 5.0));
     let mut h = Harness::new(options);
     h.frame(&state);
-    pop_out(&mut h, &state, "Combat");
-    let at = h.ui.hud.log.popped_at(1).unwrap();
+    h.frame(&state);
+    let at = h.ui.hud.log.popped_at(w).unwrap();
     h.ui.windows.open(WindowId::Options, -1.0);
     h.frame(&state);
     let out = click(&mut h, &state, "Chat");
     assert_eq!(h.ui.windows.options_page.tab, 1, "Settings took the press");
     assert!(out.settings.is_empty(), "the chat window was not let go");
-    assert_eq!(h.ui.hud.log.popped_at(1), Some(at));
+    assert_eq!(h.ui.hud.log.popped_at(w), Some(at));
     // Away from Settings, the chat window's tab still takes a drag.
     h.ui.windows.close(WindowId::Options);
     h.frame(&state);
@@ -1231,11 +1288,11 @@ fn a_window_over_a_popped_out_chat_window_takes_the_press() {
     h.frame(&state);
     h.release();
     h.frame(&state);
-    assert_eq!(h.ui.hud.log.popped_at(1), Some((at.0 + 20.0, at.1 + 20.0)));
+    assert_eq!(h.ui.hud.log.popped_at(w), Some((at.0 + 20.0, at.1 + 20.0)));
 }
 
 #[test]
-fn the_hud_layout_window_over_a_popped_out_chat_window_takes_the_press() {
+fn the_hud_layout_window_over_a_chat_window_of_its_own_takes_the_press() {
     let state = with_chat_windows();
     // Where the HUD Layout window shows Reset: the middle of its three buttons.
     let mut h = Harness::new(Default::default());
@@ -1244,29 +1301,28 @@ fn the_hud_layout_window_over_a_popped_out_chat_window_takes_the_press() {
     h.frame(&state);
     let (x, y) = h.ui.windows.state(WindowId::Layout).pos.expect("placed");
     let reset = (x + 240.0, y + 207.0);
-    // The Combat tab popped out with its own tab right under Reset.
+    // The Combat tab in a window with its tab right under Reset.
     let mut options = HorizonOptions::default();
-    options.chat_popped[1] = Some((reset.0 - 10.0, reset.1 - 5.0));
+    let w = in_window(&mut options, 2, (reset.0 - 10.0, reset.1 - 5.0));
     let mut h = Harness::new(options);
     h.frame(&state);
-    pop_out(&mut h, &state, "Combat");
-    let at = h.ui.hud.log.popped_at(1).unwrap();
+    h.frame(&state);
+    let at = h.ui.hud.log.popped_at(w).unwrap();
     h.ui.windows.open(WindowId::Layout, -1.0);
     h.frame(&state);
     let out = click_at(&mut h, &state, reset.0, reset.1);
     assert!(out.settings.is_empty(), "the chat window was not let go");
     assert!(h.ui.hud.layout_unsaved(), "Reset took the press");
     // Not dragged: Reset shows it back in its column over the docked window.
-    let (x, _) = h.ui.hud.log.popped_at(1).unwrap();
+    let (x, _) = h.ui.hud.log.popped_at(w).unwrap();
     assert!((x - h.ui.hud.log.dock.x).abs() < 0.5 && (x - at.0).abs() > 0.5);
 }
 
-/// What HUD Layout's Reset forgets of the log windows: every popped-out tab's place and every
-/// log window's size.
-fn reset_settings() -> Vec<(String, String)> {
-    (0..5)
-        .map(|n| format!("chat-tab-{}-at", n + 1))
-        .chain((0..5).map(|n| format!("chat-tab-{}-size", n + 1)))
+/// What HUD Layout's Reset forgets of log windows `windows`: each one's place and size.
+fn reset_settings(windows: &[u32]) -> Vec<(String, String)> {
+    windows
+        .iter()
+        .flat_map(|w| ["at", "size"].map(|what| pyreal_horizon::chat_tabs::place_key(*w, what)))
         .map(|k| (k, String::new()))
         .collect()
 }
@@ -1304,6 +1360,111 @@ fn taking_hold_of_a_chat_window_by_its_tab_closes_the_filters_menu() {
 }
 
 #[test]
+fn a_tab_dragged_to_another_window_s_row_joins_it_and_dragged_away_takes_a_window_of_its_own() {
+    let state = with_chat_windows();
+    let mut options = HorizonOptions::default();
+    let w = in_window(&mut options, 2, (900.0, 300.0));
+    let mut h = Harness::new(options);
+    h.frame(&state);
+    h.frame(&state);
+    // Allegiance, docked, dragged onto the Combat window's row: after Combat, as it was let go
+    // right of it.
+    let from = middle_of(&h, "Allegiance");
+    let combat = h.ui.hud.log.control("Combat").unwrap();
+    let out = drag(
+        &mut h,
+        &state,
+        from,
+        (combat.right() + 20.0, combat.y + 10.0),
+    );
+    assert_eq!(h.ui.hud.log.window_of(3), Some(w));
+    assert_eq!(h.ui.hud.log.tabs.in_window(w), [2, 3]);
+    assert!(out
+        .settings
+        .contains(&("chat-tab-3-window".to_owned(), w.to_string())));
+    h.frame(&state);
+    // Combat dragged before Allegiance in its own row.
+    let from = middle_of(&h, "Combat");
+    let allegiance = h.ui.hud.log.control("Allegiance").unwrap();
+    drag(
+        &mut h,
+        &state,
+        from,
+        (allegiance.right() - 5.0, allegiance.y + 10.0),
+    );
+    assert_eq!(h.ui.hud.log.tabs.in_window(w), [3, 2]);
+    h.frame(&state);
+    // Fellowship dragged away from every window takes one of its own where it was let go.
+    let from = middle_of(&h, "Fellowship");
+    drag(&mut h, &state, from, (1200.0, 200.0));
+    let mine = h.ui.hud.log.window_of(4).expect("a window");
+    assert!(mine != 0 && mine != w);
+    h.frame(&state);
+    let (x, y) = h.ui.hud.log.popped_at(mine).unwrap();
+    assert!((x - 1180.0).abs() < 0.5 && (y - 188.0).abs() < 0.5);
+    // Main stays: the docked window keeps a tab whatever is dragged.
+    for name in ["Main", "Global"] {
+        let from = middle_of(&h, name);
+        drag(&mut h, &state, from, (1500.0, 500.0));
+        h.frame(&state);
+    }
+    assert!(!h.ui.hud.log.tabs.in_window(0).is_empty());
+}
+
+#[test]
+fn a_new_tab_from_the_rows_plus_opens_its_menu_with_its_name_ready_to_type() {
+    let state = with_chat_windows();
+    let mut h = Harness::new(Default::default());
+    h.frame(&state);
+    let out = click_menu(&mut h, &state, "Add Tab");
+    assert!(out
+        .settings
+        .contains(&("chat-tab-6".to_owned(), "Tab 6".to_owned())));
+    assert!(h.ui.hud.log.filters_open());
+    assert_eq!(h.ui.hud.log.shown_tab(), 6);
+    assert!(h.ui.hud.log.has_text_focus(), "the name box has the keys");
+    // Typing goes into its name and closes nothing.
+    h.input.keys.push(vk::BACK);
+    h.frame(&state);
+    h.input.chars = "Loot".chars().collect();
+    let out = h.frame(&state);
+    assert!(out
+        .settings
+        .contains(&("chat-tab-6".to_owned(), "Tab Loot".to_owned())));
+    assert!(h.ui.hud.log.filters_open());
+    key(&mut h, &state, vk::ENTER);
+    assert!(!h.ui.hud.log.has_text_focus());
+    h.frame(&state);
+    assert!(h.ui.hud.log.control("Tab Loot").is_some());
+}
+
+#[test]
+fn a_world_that_keeps_chat_windows_off_shows_every_tab_docked() {
+    let mut state = with_chat_windows();
+    state.world_policy = deny("chat_windows");
+    let mut options = HorizonOptions::default();
+    in_window(&mut options, 2, (900.0, 300.0));
+    let mut h = Harness::new(options);
+    h.frame(&state);
+    h.frame(&state);
+    assert_eq!(h.ui.hud.log.windows(), [0]);
+    assert_eq!(h.ui.hud.log.window_of(2), Some(0));
+    right_click_tab(&mut h, &state, "Combat");
+    assert!(h.ui.hud.log.control("Window").is_none());
+    assert_eq!(
+        h.ui.options.chat.tab(2).map(|t| t.window),
+        Some(1),
+        "its own window is kept for worlds that allow it"
+    );
+    // The Chat page says why.
+    h.ui.windows.open(WindowId::Options, -1.0);
+    h.frame(&state);
+    click(&mut h, &state, "Chat");
+    chat_tab(&mut h, &state, 2);
+    assert!(h.ui.windows.options_page.control("Window").is_none());
+}
+
+#[test]
 fn every_chat_window_is_sized_by_its_bottom_corner_and_keeps_its_size() {
     let state = with_chat_windows();
     let mut h = Harness::new(Default::default());
@@ -1318,7 +1479,7 @@ fn every_chat_window_is_sized_by_its_bottom_corner_and_keeps_its_size() {
     assert_eq!(
         out.settings,
         [(
-            "chat-tab-1-size".to_owned(),
+            "chat-dock-size".to_owned(),
             format!("{},{}", w + 100.0, hh - 60.0)
         )]
     );
@@ -1331,9 +1492,9 @@ fn every_chat_window_is_sized_by_its_bottom_corner_and_keeps_its_size() {
     let out = drag(&mut h, &state, (grip.x + 5.0, grip.y + 5.0), (0.0, 0.0));
     assert_eq!(
         out.settings,
-        [("chat-tab-1-size".to_owned(), "200,120".to_owned())]
+        [("chat-dock-size".to_owned(), "200,120".to_owned())]
     );
-    // A popped-out tab too, and it comes back at its size, at any scale.
+    // A window of its own too, and it comes back at its size, at any scale.
     pop_out(&mut h, &state, "Combat");
     let (pw, ph) = h.ui.hud.log.window_size(1, 1.0);
     let grip = h.ui.hud.log.control("Resize 2").unwrap();
@@ -1342,7 +1503,7 @@ fn every_chat_window_is_sized_by_its_bottom_corner_and_keeps_its_size() {
     assert_eq!(
         out.settings,
         [(
-            "chat-tab-2-size".to_owned(),
+            "chat-window-1-size".to_owned(),
             format!("{},{}", pw - 50.0, ph + 40.0)
         )]
     );
@@ -1350,13 +1511,14 @@ fn every_chat_window_is_sized_by_its_bottom_corner_and_keeps_its_size() {
         scale: Some(2.0),
         ..HorizonOptions::default()
     };
-    options.chat_sizes[1] = Some((300.0, 150.0));
+    let w = options.chat.move_to(2, None).expect("a window");
+    options.chat.place_mut(w).size = Some((300.0, 150.0));
     let mut h = Harness::new(options);
     // 200% is offered on a 4K window.
     h.screen = (3840.0, 2160.0);
     h.frame(&state);
-    pop_out(&mut h, &state, "Combat");
-    assert_eq!(h.ui.hud.log.window_size(1, 2.0), (600.0, 300.0));
+    h.frame(&state);
+    assert_eq!(h.ui.hud.log.window_size(w, 2.0), (600.0, 300.0));
     let tab = h.ui.hud.log.control("Combat").unwrap();
     let ground = h
         .list
@@ -1401,10 +1563,10 @@ fn the_docked_chat_window_is_sized_from_every_corner_its_opposite_edges_staying_
         out.settings,
         [
             (
-                "chat-tab-1-size".to_owned(),
+                "chat-dock-size".to_owned(),
                 format!("{},{}", w + 15.0, hh + 30.0)
             ),
-            ("chat-tab-1-at".to_owned(), "-15,-30".to_owned()),
+            ("chat-dock-at".to_owned(), "-15,-30".to_owned()),
         ]
     );
     h.frame(&state);
@@ -1433,15 +1595,15 @@ fn the_docked_chat_window_is_sized_from_every_corner_its_opposite_edges_staying_
     let out = drag(&mut h, &state, c, (1900.0, 1070.0));
     assert_eq!(
         out.settings[0],
-        ("chat-tab-1-size".to_owned(), "200,120".to_owned())
+        ("chat-dock-size".to_owned(), "200,120".to_owned())
     );
     h.frame(&state);
     let now = h.ui.hud.log.dock;
     assert!(same(now.right(), was.right()) && same(now.bottom(), was.bottom()));
     // Its place and size come back with the settings.
     let mut options = HorizonOptions::default();
-    options.chat_popped[0] = Some((10.0, -30.0));
-    options.chat_sizes[0] = Some((500.0, 260.0));
+    options.chat.place_mut(0).at = Some((10.0, -30.0));
+    options.chat.place_mut(0).size = Some((500.0, 260.0));
     let mut h = Harness::new(options);
     h.frame(&state);
     h.frame(&state);
@@ -1451,13 +1613,13 @@ fn the_docked_chat_window_is_sized_from_every_corner_its_opposite_edges_staying_
 }
 
 #[test]
-fn a_popped_out_chat_window_is_sized_from_its_top_left_corner_and_keeps_its_place() {
+fn a_chat_window_of_its_own_is_sized_from_its_top_left_corner_and_keeps_its_place() {
     let state = with_chat_windows();
     let mut options = HorizonOptions::default();
-    options.chat_popped[1] = Some((600.0, 400.0));
+    in_window(&mut options, 2, (600.0, 400.0));
     let mut h = Harness::new(options);
     h.frame(&state);
-    pop_out(&mut h, &state, "Combat");
+    h.frame(&state);
     let (x, y) = h.ui.hud.log.popped_at(1).expect("out");
     let (w, hh) = h.ui.hud.log.window_size(1, 1.0);
     let c = middle_of(&h, "Resize 2 Top Left");
@@ -1466,11 +1628,11 @@ fn a_popped_out_chat_window_is_sized_from_its_top_left_corner_and_keeps_its_plac
         out.settings,
         [
             (
-                "chat-tab-2-size".to_owned(),
+                "chat-window-1-size".to_owned(),
                 format!("{},{}", w + 50.0, hh + 40.0)
             ),
             (
-                "chat-tab-2-at".to_owned(),
+                "chat-window-1-at".to_owned(),
                 format!("{},{}", x - 50.0, y - 40.0)
             ),
         ]
@@ -1491,7 +1653,7 @@ fn a_popped_out_chat_window_is_sized_from_its_top_left_corner_and_keeps_its_plac
 }
 
 #[test]
-fn hud_layout_moves_the_log_window_alone_and_each_popped_out_tab_on_its_own() {
+fn hud_layout_moves_the_log_window_alone_and_each_window_of_its_own_on_its_own() {
     let state = with_chat_windows();
     let mut h = Harness::new(Default::default());
     h.frame(&state);
@@ -1529,12 +1691,12 @@ fn hud_layout_moves_the_log_window_alone_and_each_popped_out_tab_on_its_own() {
     let mut out = click_at(&mut h, &state, x + 85.0, y + 207.0);
     out.settings.extend(h.frame(&state).settings);
     assert!(out.settings.contains(&(
-        "chat-tab-2-at".to_owned(),
+        "chat-window-1-at".to_owned(),
         format!("{},{}", at.0 + 50.0, at.1 + 30.0)
     )));
     assert!(out
         .settings
-        .contains(&("chat-tab-2-size".to_owned(), format!("{w2},{h2}"))));
+        .contains(&("chat-window-1-size".to_owned(), format!("{w2},{h2}"))));
 }
 
 /// The Quality Preset's open list is drawn over every row of the page: after them all, and not
@@ -1564,4 +1726,169 @@ fn the_quality_preset_s_open_list_is_drawn_over_every_row_of_the_page() {
         })
         .expect("the list's ground");
     h.assert_over_rows(at, list, "the open list");
+}
+
+#[test]
+fn the_chat_page_s_general_sets_how_the_log_reads_and_a_world_can_grey_it() {
+    let state = with_chat_windows();
+    let mut h = options_on("Chat", &state);
+    scroll_to(&mut h, &state, "Hide Bad Language");
+    let out = click(&mut h, &state, "Hide Bad Language");
+    assert_eq!(
+        out.settings,
+        [("chat-hide-bad-language".to_owned(), "true".to_owned())]
+    );
+    let out = choose(&mut h, &state, "Timestamps", 2);
+    assert!(out
+        .settings
+        .contains(&("chat-timestamps".to_owned(), "seconds".to_owned())));
+    scroll_to(&mut h, &state, "Highlight My Name");
+    let out = click(&mut h, &state, "Highlight My Name");
+    assert_eq!(
+        out.settings,
+        [("chat-highlight-name".to_owned(), "false".to_owned())]
+    );
+    scroll_to(&mut h, &state, "Save Chat to a File");
+    let out = click(&mut h, &state, "Save Chat to a File");
+    assert_eq!(out.settings, [("chat-log".to_owned(), "true".to_owned())]);
+    // A world that turns them off: the controls are greyed, but bad language stays the player's.
+    let mut state = with_chat_windows();
+    state.world_policy = deny("chat_settings");
+    let mut h = options_on("Chat", &state);
+    assert!(h.ui.windows.options_page.control("Timestamps").is_none());
+    assert!(h
+        .ui
+        .windows
+        .options_page
+        .control("Highlight My Name")
+        .is_none());
+    scroll_to(&mut h, &state, "Hide Bad Language");
+}
+
+#[test]
+fn the_rules_page_adds_a_rule_offers_common_ones_and_tries_a_line() {
+    let state = with_chat_windows();
+    let mut h = options_on("Chat", &state);
+    click(&mut h, &state, "Chat Rules");
+    assert!(h.ui.windows.options_page.chat_rules_open);
+    let out = click(&mut h, &state, "Add Rule");
+    assert!(out
+        .settings
+        .contains(&("chat-rule-order".to_owned(), "1".to_owned())));
+    take(&mut h, &out);
+    h.frame(&state);
+    assert_eq!(h.ui.windows.options_page.chat_rule, Some(1));
+    // The new rule's text, typed.
+    click(&mut h, &state, "Rule Text");
+    h.input.chars = "fizzle".chars().collect();
+    let out = h.frame(&state);
+    assert!(out
+        .settings
+        .contains(&("chat-rule-1-text".to_owned(), "fizzle".to_owned())));
+    take(&mut h, &out);
+    h.ui.windows.options_page.chat_rule = None;
+    h.frame(&state);
+    // A common rule, added as an ordinary one after it.
+    let out = choose(&mut h, &state, "Common Rules", 4);
+    assert!(out
+        .settings
+        .contains(&("chat-rule-2-text".to_owned(), "You evaded ".to_owned())));
+    assert!(out
+        .settings
+        .contains(&("chat-rule-2-then".to_owned(), "hide".to_owned())));
+    take(&mut h, &out);
+    h.frame(&state);
+    // A line tried against them.
+    click(&mut h, &state, "Try");
+    h.input.chars = "You evaded Tusker Guard!".chars().collect();
+    h.frame(&state);
+    h.frame(&state);
+    assert_eq!(h.ui.windows.options_page.chat_rule_said, "Rule 2 hides it.");
+    // A world that keeps rules off greys them.
+    let mut state = with_chat_windows();
+    state.world_policy = deny("chat_rules");
+    let mut h = options_on("Chat", &state);
+    click(&mut h, &state, "Chat Rules");
+    assert!(h.ui.windows.options_page.control("Common Rules").is_none());
+    assert!(h.ui.windows.options_page.control("Try").is_none());
+}
+
+#[test]
+fn import_adds_a_picked_chat_file_with_its_tab_and_a_denying_world_offers_no_import() {
+    use pyreal_horizon::ui::panels::file_exchange::{FileRequest, Subject};
+    let state = with_chat_windows();
+    let mut h = options_on("Chat", &state);
+    h.ui.windows.exchange.can_browse = true;
+    click(&mut h, &state, "Chat Rules");
+    click(&mut h, &state, "Import Rules");
+    assert_eq!(
+        h.ui.windows.exchange.requests,
+        [FileRequest::Import(Subject::Chat, &["json"])]
+    );
+    h.ui.windows.exchange.requests.clear();
+    h.ui.windows.exchange.reply = Some((
+        Subject::Chat,
+        Ok(r##"{"version":2,"showTimestamps":true,"filters":[
+            {"pattern":"you find","mode":"contains","action":"move","tab":"Loot","colorMode":"match","color":"#FF0000"},
+            {"pattern":"evaded","action":"hide","when":"type:21"}]}"##
+            .into()),
+    ));
+    let out = h.frame(&state);
+    let has = |k: &str, v: &str| out.settings.contains(&(k.to_owned(), v.to_owned()));
+    assert!(has("chat-rule-1-text", "you find"), "{:?}", out.settings);
+    assert!(has("chat-rule-1-find", "contains"));
+    assert!(has("chat-rule-2-types", "21"));
+    assert!(has("chat-rule-2-in", "Combat"));
+    assert!(out
+        .settings
+        .iter()
+        .any(|(k, v)| k.starts_with("chat-tab-") && v == "Loot"));
+    assert!(has("chat-timestamps", "minutes"));
+    take(&mut h, &out);
+    assert_eq!(h.ui.options.chat_rules.rules.len(), 2);
+    // Export hands the host a settings file to save.
+    click(&mut h, &state, "Export Rules");
+    assert!(matches!(
+        h.ui.windows.exchange.requests.first(),
+        Some(FileRequest::Export { name, .. }) if name == "chat_settings.json"
+    ));
+    // A world that keeps rules off offers no import.
+    let mut state = with_chat_windows();
+    state.world_policy = deny("chat_rules");
+    let mut h = options_on("Chat", &state);
+    click(&mut h, &state, "Chat Rules");
+    assert!(h.ui.windows.options_page.control("Import Rules").is_none());
+}
+
+/// The Interface tab's Colour Scheme row offers Horizon and the four schemes after the original
+/// game, and a choice is sent as the settings file's word; the interface opened with a scheme
+/// draws its art and its text in it.
+#[test]
+fn the_colour_scheme_row_offers_each_scheme_and_a_choice_is_kept_by_its_word() {
+    use pyreal_horizon::ui::scheme::ColourScheme;
+    store::init();
+    let state = in_world();
+    for (n, scheme) in ColourScheme::ALL.into_iter().enumerate().skip(1) {
+        let mut h = options_on("Interface", &state);
+        scroll_to(&mut h, &state, "Colour Scheme");
+        let out = choose(&mut h, &state, "Colour Scheme", n);
+        assert_eq!(
+            out.settings,
+            [("colour-scheme".to_owned(), scheme.word().to_owned())],
+            "{}",
+            scheme.name()
+        );
+    }
+    let leather = ColourScheme::ClassicLeather;
+    let h = Harness::new(HorizonOptions {
+        colour_scheme: leather,
+        ..HorizonOptions::default()
+    });
+    assert_eq!(h.ui.art.scheme(), leather.scheme().as_ref());
+    assert_eq!(
+        h.ui.colours.text(),
+        leather.scheme().map(|s| s.text).unwrap()
+    );
+    let h = Harness::new(HorizonOptions::default());
+    assert!(h.ui.art.scheme().is_none(), "Horizon draws its art as made");
 }

@@ -219,6 +219,12 @@ feedback,channel: 0x1A, text},
                     }
                 }
                 UiRequest::StopLootAll => game.stop_loot_all(),
+                UiRequest::ItemRun { kind, steps } => {
+                    if !game.start_item_run(kind, steps) {
+                        self.stats.requests_refused += 1;
+                    }
+                }
+                UiRequest::StopItemRun => game.stop_item_run(),
                 UiRequest::UnregisterSlumlordRange => game.unregister_slumlord_range_checks(),
                 UiRequest::UnregisterBookRange => game.unregister_book_range_checks(),
                 // The toolbar's Examine button: the complete examination operation.
@@ -1077,6 +1083,10 @@ feedback,channel: 0x1A, text},
                 // mask in the word `apply_player_module` took off `0x0013`, and
                 // `mirror_options_into_module` copies both words back into the retained blob, so
                 // every bit this build does not model survives — bit 25 of the second word included.
+                UiRequest::SetLanguageFilter(on) => {
+                    game.scroll.filter_language_chosen = Some(on);
+                    game.scroll.filter_language = on;
+                }
                 UiRequest::SetPlayerOption(option, value) => {
                     let ordinal = crate::hud::option_ordinal(option);
                     let change = game.player_system.set_option(ordinal, value, now);
@@ -1384,6 +1394,8 @@ feedback,channel: 0x1A, text},
         }
         // The Loot All run sends its next move once the last one is answered.
         game.loot_all_step(&mut req, &mut out, now);
+        // So does an item run.
+        game.item_run_step(&mut req, &mut out, now);
         self.absorb(game, out, req);
         unowned
     }
