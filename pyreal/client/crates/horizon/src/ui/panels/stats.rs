@@ -104,7 +104,7 @@ fn list_margin(p: &Painter<'_>) -> f32 {
 }
 
 /// The inside foot of the sheet's frame at the bottom of `area`.
-fn frame_foot(p: &Painter<'_>, area: Rect) -> f32 {
+pub(super) fn frame_foot(p: &Painter<'_>, area: Rect) -> f32 {
     let k = p.scale;
     let (_, _, _, ib) = kit::panel_inset(p);
     area.bottom() - (ib - 8.0 * k).max(0.0)
@@ -112,7 +112,7 @@ fn frame_foot(p: &Painter<'_>, area: Rect) -> f32 {
 
 /// The top of what the spending footer takes at the bottom of `area`: its rule, with the amounts
 /// under it.
-fn footer_top(p: &Painter<'_>, area: Rect) -> f32 {
+pub(super) fn footer_top(p: &Painter<'_>, area: Rect) -> f32 {
     frame_foot(p, area) - 28.0 * p.scale
 }
 

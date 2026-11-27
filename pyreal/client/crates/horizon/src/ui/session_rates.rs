@@ -1,0 +1,365 @@
+//! The session's experience numbers, for the Experience Tracker and the EXP bar's tooltip, so the
+//! two always agree: experience and luminance earned and per hour, the last five minutes, kills,
+//! experience per kill, time to the next level and deaths, since the character came into the world
+//! or the last Reset.
+//!
+//! The game says nothing about where experience comes from. A rise in total experience within a
+//! few seconds of one of the player's kill lines is that kill's; any other rise (a fellow's share,
+//! allegiance pass-up, a quest) is counted as shared and passed up.
+
+use std::collections::VecDeque;
+
+use crate::ui::game::GameState;
+
+/// The world policy's key for the tracker and the tooltip's rate.
+pub const FEATURE: &str = "tracker";
+
+/// How far apart, in seconds, a kill line and a rise in experience may come and be one kill's.
+pub const KILL_XP_SECONDS: f64 = 3.0;
+
+/// The recent window, in seconds.
+pub const RECENT_SECONDS: f64 = 300.0;
+
+/// How long a session must run, in seconds, before it gives rates per hour.
+pub const RATE_AFTER: f64 = 60.0;
+
+/// The numbers counted since the session began.
+#[derive(Debug, Default)]
+pub struct SessionRates {
+    /// Who the session is for, and when it began.
+    who: Option<String>,
+    began: f64,
+    last_xp: Option<u64>,
+    last_lum: Option<i64>,
+    last_deaths: Option<i32>,
+    /// Experience from the player's own kills, and the rest.
+    own_xp: u64,
+    shared_xp: u64,
+    luminance: u64,
+    kills: u32,
+    /// Kills whose experience came.
+    paid_kills: u32,
+    deaths: u32,
+    /// Kills (by the name the kill line gives) and rises in experience not yet paired, with when
+    /// each came.
+    unpaid_kills: VecDeque<(f64, String)>,
+    unpaired_xp: VecDeque<(f64, u64)>,
+    /// Experience and luminance by when it came, for the recent window.
+    recent_xp: VecDeque<(f64, u64)>,
+    recent_lum: VecDeque<(f64, u64)>,
+}
+
+/// What the tracker and the tooltip show, at one moment.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct Rates {
+    /// Seconds since the session began.
+    pub elapsed: f64,
+    pub xp: u64,
+    pub xp_per_hour: Option<f64>,
+    pub xp_recent: u64,
+    pub kills: u32,
+    pub kills_per_hour: Option<f64>,
+    pub xp_per_kill: Option<u64>,
+    pub shared_xp: u64,
+    pub luminance: u64,
+    pub luminance_per_hour: Option<f64>,
+    pub luminance_recent: u64,
+    pub deaths: u32,
+    /// Seconds to the next level at the session's rate.
+    pub level_in: Option<f64>,
+}
+
+impl SessionRates {
+    /// Begin again at `now`, from the character's numbers as they stand.
+    pub fn reset(&mut self, now: f64) {
+        let who = self.who.take();
+        *self = Self {
+            who,
+            began: now,
+            ..Self::default()
+        };
+    }
+
+    /// Follow the character at `now`, given the names the kill lines this frame give. Returns
+    /// the kills whose experience came this frame, each with its experience.
+    pub fn follow(&mut self, state: &GameState, now: f64, kills: &[String]) -> Vec<(String, u64)> {
+        if !state.in_world || state.name.is_empty() {
+            return Vec::new();
+        }
+        let who = format!("{}|{}", state.address, state.name);
+        if self.who.as_deref() != Some(who.as_str()) {
+            self.who = Some(who);
+            self.reset(now);
+        }
+        for name in kills {
+            self.kills += 1;
+            self.unpaid_kills.push_back((now, name.clone()));
+        }
+        // Experience only rises; a fall (an enlightenment) starts the count from there. The level's
+        // numbers come with the total, so without them the total is not known yet.
+        if state.xp_next.is_some() {
+            if let Some(last) = self.last_xp {
+                if state.total_xp > last {
+                    let gained = state.total_xp - last;
+                    self.unpaired_xp.push_back((now, gained));
+                    self.recent_xp.push_back((now, gained));
+                }
+            }
+            self.last_xp = Some(state.total_xp);
+        }
+        let lum = state.luminance.0;
+        if let Some(last) = self.last_lum {
+            if lum > last {
+                let gained = u64::try_from(lum - last).unwrap_or(0);
+                self.luminance += gained;
+                self.recent_lum.push_back((now, gained));
+            }
+        }
+        self.last_lum = Some(lum);
+        if let Some(d) = state.deaths {
+            if let Some(last) = self.last_deaths {
+                self.deaths += u32::try_from(d - last).unwrap_or(0);
+            }
+            self.last_deaths = Some(d);
+        }
+        let paid = self.pair(now);
+        while self
+            .recent_xp
+            .front()
+            .is_some_and(|(t, _)| now - t > RECENT_SECONDS)
+        {
+            self.recent_xp.pop_front();
+        }
+        while self
+            .recent_lum
+            .front()
+            .is_some_and(|(t, _)| now - t > RECENT_SECONDS)
+        {
+            self.recent_lum.pop_front();
+        }
+        paid
+    }
+
+    /// Pair kills with the rises in experience near them; what is left too long is let go, a
+    /// rise as shared experience.
+    fn pair(&mut self, now: f64) -> Vec<(String, u64)> {
+        let mut paid = Vec::new();
+        while let (Some((kill, _)), Some(&(at, xp))) =
+            (self.unpaid_kills.front(), self.unpaired_xp.front())
+        {
+            if (kill - at).abs() > KILL_XP_SECONDS {
+                break;
+            }
+            if let Some((_, name)) = self.unpaid_kills.pop_front() {
+                paid.push((name, xp));
+            }
+            self.unpaired_xp.pop_front();
+            self.own_xp += xp;
+            self.paid_kills += 1;
+        }
+        while self
+            .unpaired_xp
+            .front()
+            .is_some_and(|(t, _)| now - t > KILL_XP_SECONDS)
+        {
+            if let Some((_, xp)) = self.unpaired_xp.pop_front() {
+                self.shared_xp += xp;
+            }
+        }
+        while self
+            .unpaid_kills
+            .front()
+            .is_some_and(|(t, _)| now - t > KILL_XP_SECONDS)
+        {
+            self.unpaid_kills.pop_front();
+        }
+        paid
+    }
+
+    /// The numbers at `now`, with `state` for the experience the level still wants.
+    #[must_use]
+    pub fn rates(&self, state: &GameState, now: f64) -> Rates {
+        let elapsed = (now - self.began).max(0.0);
+        let pending: u64 = self.unpaired_xp.iter().map(|(_, x)| x).sum();
+        let xp = self.own_xp + self.shared_xp + pending;
+        #[allow(clippy::cast_precision_loss)]
+        let per_hour = |n: u64| (elapsed >= RATE_AFTER).then(|| n as f64 * 3_600.0 / elapsed);
+        let xp_per_hour = per_hour(xp);
+        let level_in = match (xp_per_hour, state.xp_this, state.xp_next) {
+            (Some(rate), Some(into), Some(span)) if rate > 0.0 && !state.xp_capped => {
+                #[allow(clippy::cast_precision_loss)]
+                let left = span.saturating_sub(into) as f64;
+                Some(left / rate * 3_600.0)
+            }
+            _ => None,
+        };
+        Rates {
+            elapsed,
+            xp,
+            xp_per_hour,
+            xp_recent: self.recent_xp.iter().map(|(_, x)| x).sum(),
+            kills: self.kills,
+            kills_per_hour: per_hour(u64::from(self.kills)),
+            xp_per_kill: (self.paid_kills > 0).then(|| self.own_xp / u64::from(self.paid_kills)),
+            shared_xp: self.shared_xp,
+            luminance: self.luminance,
+            luminance_per_hour: per_hour(self.luminance),
+            luminance_recent: self.recent_lum.iter().map(|(_, x)| x).sum(),
+            deaths: self.deaths,
+            level_in,
+        }
+    }
+}
+
+/// A large number shortened: 950, 18.6K, 4.12M, 1.20B.
+#[must_use]
+pub fn short(n: f64) -> String {
+    let n = n.max(0.0);
+    let (v, unit) = if n >= 1e9 {
+        (n / 1e9, "B")
+    } else if n >= 1e6 {
+        (n / 1e6, "M")
+    } else if n >= 1e4 {
+        (n / 1e3, "K")
+    } else {
+        #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+        return crate::ui::hud::grouped(n.round() as u64);
+    };
+    let digits = if v >= 100.0 {
+        format!("{v:.0}")
+    } else if v >= 10.0 {
+        format!("{v:.1}")
+    } else {
+        format!("{v:.2}")
+    };
+    // 60K, not 60.0K.
+    let digits = if digits.contains('.') {
+        digits.trim_end_matches('0').trim_end_matches('.')
+    } else {
+        &digits
+    };
+    format!("{digits}{unit}")
+}
+
+/// Seconds as hours and minutes: 2h 31m, 14m, under a minute.
+#[must_use]
+pub fn span(seconds: f64) -> String {
+    #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+    let m = (seconds.max(0.0) / 60.0).round() as u64;
+    match (m / 60, m % 60) {
+        (0, 0) => "under a minute".to_owned(),
+        (0, m) => format!("{m}m"),
+        (h, m) if h >= 100 => format!("{}d {}h", h / 24, h % 24 + u64::from(m >= 30)),
+        (h, m) => format!("{h}h {m}m"),
+    }
+}
+
+/// The tooltip line the EXP bar adds: the session's rate and the time to the next level, once the
+/// session has run long enough to say.
+#[must_use]
+pub fn tooltip_line(r: &Rates, next_level: u32) -> Option<String> {
+    let rate = r.xp_per_hour.filter(|x| *x > 0.0)?;
+    let mut line = format!("This session: {} XP an hour.", short(rate));
+    if let Some(t) = r.level_in {
+        let when = if t < 60.0 {
+            "in under a minute".to_owned()
+        } else {
+            format!("in about {}", words(t))
+        };
+        line.push_str(&format!(" Level {next_level} {when}."));
+    }
+    Some(line)
+}
+
+/// Seconds in words, for a sentence: 3 minutes, 2 hours and 31 minutes, 4 days.
+fn words(seconds: f64) -> String {
+    #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+    let m = (seconds / 60.0).round() as u64;
+    let plural = |n: u64, w: &str| format!("{n} {w}{}", if n == 1 { "" } else { "s" });
+    match (m / 60, m % 60) {
+        (0, m) => plural(m, "minute"),
+        (h, _) if h >= 48 => plural(h / 24, "day"),
+        (h, 0) => plural(h, "hour"),
+        (h, m) => format!("{} and {}", plural(h, "hour"), plural(m, "minute")),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn at(xp: u64) -> GameState {
+        GameState {
+            in_world: true,
+            name: "Ardent".into(),
+            total_xp: xp,
+            xp_this: Some(40_000),
+            xp_next: Some(100_000),
+            deaths: Some(3),
+            ..GameState::default()
+        }
+    }
+
+    #[test]
+    fn experience_near_a_kill_is_the_kill_s_and_the_rest_is_shared() {
+        let mut r = SessionRates::default();
+        r.follow(&at(1_000), 0.0, &[]);
+        // A kill line, then its experience a moment later.
+        r.follow(&at(1_000), 10.0, &["Drudge Prowler".to_owned()]);
+        r.follow(&at(2_200), 11.0, &[]);
+        // Experience with no kill near it: a fellow's share or pass-up.
+        r.follow(&at(2_500), 30.0, &[]);
+        r.follow(&at(2_500), 40.0, &[]);
+        let rates = r.rates(&at(2_500), 40.0);
+        assert_eq!(rates.kills, 1);
+        assert_eq!(rates.xp_per_kill, Some(1_200));
+        assert_eq!(rates.shared_xp, 300);
+        assert_eq!(rates.xp, 1_500);
+        assert_eq!(rates.xp_per_hour, None, "under a minute gives no rate");
+    }
+
+    #[test]
+    fn rates_come_per_hour_and_the_level_time_from_the_rate() {
+        let mut r = SessionRates::default();
+        r.follow(&at(0), 0.0, &[]);
+        r.follow(&at(0), 1.0, &[]);
+        r.follow(&at(6_000), 360.0, &[]);
+        let rates = r.rates(&at(6_000), 360.0);
+        assert_eq!(rates.xp_per_hour, Some(60_000.0));
+        // 60,000 left at 60,000 an hour.
+        assert_eq!(rates.level_in, Some(3_600.0));
+        assert_eq!(rates.xp_recent, 6_000);
+        assert_eq!(
+            tooltip_line(&rates, 61).as_deref(),
+            Some("This session: 60K XP an hour. Level 61 in about 1 hour.")
+        );
+        // Five minutes on, the recent window has let it go.
+        r.follow(&at(6_000), 700.0, &[]);
+        assert_eq!(r.rates(&at(6_000), 700.0).xp_recent, 0);
+    }
+
+    #[test]
+    fn deaths_count_from_the_game_s_death_count_and_reset_starts_over() {
+        let mut r = SessionRates::default();
+        r.follow(&at(0), 0.0, &[]);
+        let mut died = at(0);
+        died.deaths = Some(4);
+        r.follow(&died, 5.0, &[]);
+        assert_eq!(r.rates(&died, 5.0).deaths, 1);
+        r.reset(6.0);
+        r.follow(&died, 7.0, &["Drudge Prowler".to_owned()]);
+        let rates = r.rates(&died, 7.0);
+        assert_eq!((rates.deaths, rates.kills), (0, 1));
+    }
+
+    #[test]
+    fn numbers_are_shortened_and_spans_worded() {
+        assert_eq!(short(950.0), "950");
+        assert_eq!(short(18_600.0), "18.6K");
+        assert_eq!(short(4_120_000.0), "4.12M");
+        assert_eq!(short(1_200_000.0), "1.2M");
+        assert_eq!(span(9_060.0), "2h 31m");
+        assert_eq!(span(20.0), "under a minute");
+        assert_eq!(words(9_060.0), "2 hours and 31 minutes");
+    }
+}

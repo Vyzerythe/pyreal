@@ -589,6 +589,9 @@ pub struct CharacterInfo {
     /// the luminance rows followed by the augmentation rows; an absent
     /// key and a `0` are the same answer, exactly as they are to the client.
     pub aug_ints: std::collections::BTreeMap<u32, i32>,
+    /// `InqInt(287, 288, 289)`: the character's rank in the Celestial Hand, the Eldrytch Web and
+    /// the Radiant Blood; `1001` is Master.
+    pub society_ranks: [i32; 3],
     /// What `localtime` would add to [`Self::created`] before the sheet's `strftime("%c")`.
     /// See [`GameView::utc_offset_secs`]. `0` renders the born line in UTC.
     pub utc_offset_secs: crate::ctime::UtcOffsetSecs,
@@ -1250,6 +1253,8 @@ pub struct SlotDecoration {
     /// `crate::items::widget::icon_background::enum_index`.
     /// The local player's recipe first substitutes TYPE_CONTAINER, as retail does.
     pub obj_type: u32,
+    /// The public description's bit flags: the healer, lockpick and food bits loot sorting reads.
+    pub bitfield: u32,
 
     // ---- the icon composite ------------------------------------------------------------------
     /// The object icon id: blit **1** of the composite and the one layer this build already drew.
@@ -1538,6 +1543,11 @@ pub struct ShopView {
     /// cash anywhere: with a row's [`ShopRow::unit_value`], what a count of it costs.
     pub sell_rate_bits: u32,
     pub notes_cash_anywhere: bool,
+    /// Whether the stock holds any spell scroll.
+    pub sells_scrolls: bool,
+    /// The scrolls in stock whose spell the character can learn now and neither knows nor carries
+    /// an unread scroll of, less those on the buy list: one per spell, in stock order.
+    pub new_spells: Vec<ObjectId>,
 }
 
 /// One row of either secure-trade item list.
