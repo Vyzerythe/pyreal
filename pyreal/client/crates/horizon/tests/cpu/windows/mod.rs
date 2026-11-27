@@ -4,16 +4,22 @@
 
 mod admin;
 mod books;
+mod bug_report;
 mod character;
+mod dungeon_map;
 mod examine;
 mod frame_art;
 mod info;
 mod lists;
 mod map;
+mod monsters;
 mod notebook;
 mod plugins;
+mod quest_timers;
+mod sense;
 mod settings;
 mod slot_frames;
 mod spellbook;
 mod title_bar;
+mod titles;
 mod world;

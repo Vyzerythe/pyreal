@@ -1,5 +1,7 @@
-//! The main menu's tooltips name the player's key for what they open: "Journal (J)".
+//! The main menu's tooltips name the player's key for what they open: "Journal (J)". The Journal
+//! button opens the Journal at once and System's menu lists its entries in order.
 
+use pyreal_client_contract::actions::pyreal::TOGGLE_SENSE;
 use pyreal_horizon::ui::game::{GameState, KeyBindingsView, KeyRow};
 use pyreal_horizon::ui::hud::{window_key_action, with_shortcut};
 use pyreal_horizon::ui::panels::WindowId;
@@ -20,23 +22,68 @@ fn keys_for(window: WindowId, keys: &[&str]) -> KeyBindingsView {
     }
 }
 
+/// The height of the middle of the menu bar's buttons.
+const BAR_Y: f32 = 1080.0 - 14.0 - 24.0;
+
 /// Every tooltip title the menu bar's buttons show, found by passing the pointer along the bar.
 fn bar_tips(state: &GameState) -> Vec<String> {
     let mut h = Harness::with_built_in_art();
-    let mut seen = Vec::new();
+    bar_tips_at(&mut h, state)
+        .into_iter()
+        .map(|(_, t)| t)
+        .collect()
+}
+
+/// Each tooltip title along the bar with where it first shows.
+fn bar_tips_at(h: &mut Harness, state: &GameState) -> Vec<(f32, String)> {
+    let mut seen: Vec<(f32, String)> = Vec::new();
     let mut x = 1500.0;
     while x < 1910.0 {
-        h.move_to(x, 1080.0 - 14.0 - 24.0);
+        h.move_to(x, BAR_Y);
         h.frame(state);
         h.frame(state);
         if let Some((title, _)) = h.ui.hud.shown_tip() {
-            if !seen.iter().any(|t| t == title) {
-                seen.push(title.to_owned());
+            if !seen.iter().any(|(_, t)| t == title) {
+                seen.push((x, title.to_owned()));
             }
         }
         x += 4.0;
     }
     seen
+}
+
+/// Clicks the bar's button named `button` and returns the harness with its menu open and the
+/// menu's rows, top to bottom, as their tooltips name them, each with where it shows.
+fn open_menu(state: &GameState, button: &str) -> (Harness, Vec<(f32, f32, String)>) {
+    let mut h = Harness::with_built_in_art();
+    let x = bar_tips_at(&mut h, state)
+        .into_iter()
+        .find(|(_, t)| t == button || t.starts_with(&format!("{button} (")))
+        .map(|(x, _)| x + 8.0)
+        .unwrap_or_else(|| panic!("no {button} button on the bar"));
+    h.move_to(x, BAR_Y);
+    h.press();
+    h.frame(state);
+    h.release();
+    h.frame(state);
+    let mut rows: Vec<(f32, f32, String)> = Vec::new();
+    let mut y = 600.0;
+    while y < BAR_Y - 30.0 {
+        h.move_to(x, y);
+        h.frame(state);
+        h.frame(state);
+        if let Some((title, _)) = h.ui.hud.shown_tip() {
+            if !rows.iter().any(|(_, _, t)| t == title) {
+                rows.push((x, y + 4.0, title.to_owned()));
+            }
+        }
+        y += 4.0;
+    }
+    (h, rows)
+}
+
+fn titles(rows: &[(f32, f32, String)]) -> Vec<&str> {
+    rows.iter().map(|(_, _, t)| t.as_str()).collect()
 }
 
 fn world(keys: KeyBindingsView) -> GameState {
@@ -97,20 +144,107 @@ fn an_unbound_item_shows_only_its_name() {
     assert!(!tips.iter().any(|t| t.starts_with("Journal (")));
 }
 
+/// The keys of each window in `rows`, in one key map.
+fn keys_of(rows: &[(WindowId, &[&str])]) -> KeyBindingsView {
+    let mut keys = KeyBindingsView::default();
+    for (window, k) in rows {
+        keys.rows.extend(keys_for(*window, k).rows);
+    }
+    keys
+}
+
+/// A world where the player may use the Admin window, so System's first entry has a key.
+fn admin_world(keys: KeyBindingsView) -> GameState {
+    GameState {
+        is_admin: true,
+        ..world(keys)
+    }
+}
+
 #[test]
-fn a_sub_menu_button_names_the_key_of_its_first_bound_entry() {
-    // Travel holds Map then House; with Map unbound, House's key is the first.
-    let mut keys = keys_for(WindowId::House, &["H"]);
-    keys.rows.extend(keys_for(WindowId::Map, &[]).rows);
-    let travel = [WindowId::Map, WindowId::House].map(window_key_action);
-    assert_eq!(with_shortcut("Travel", Some(&keys), travel), "Travel (H)");
-    assert!(bar_tips(&world(keys)).contains(&"Travel (H)".to_owned()));
-    // With Map bound, its key comes first; with neither, just the name.
-    let mut keys = keys_for(WindowId::Map, &["M"]);
-    keys.rows.extend(keys_for(WindowId::House, &["H"]).rows);
-    assert_eq!(with_shortcut("Travel", Some(&keys), travel), "Travel (M)");
+fn a_sub_menu_button_names_the_key_of_its_main_entry() {
+    // Travel names Map's key even with House bound, and no key with Map unbound.
+    let keys = keys_of(&[(WindowId::Map, &["M"]), (WindowId::House, &["H"])]);
+    assert!(bar_tips(&world(keys)).contains(&"Travel (M)".to_owned()));
+    let tips = bar_tips(&world(keys_of(&[
+        (WindowId::Map, &[]),
+        (WindowId::House, &["H"]),
+    ])));
+    assert!(tips.contains(&"Travel".to_owned()));
+    assert!(!tips.iter().any(|t| t.starts_with("Travel (")));
+    // Character names Character's key, not Inventory's.
+    let keys = keys_of(&[(WindowId::Character, &["C"]), (WindowId::Inventory, &["I"])]);
+    assert!(bar_tips(&world(keys)).contains(&"Character (C)".to_owned()));
+}
+
+#[test]
+fn system_names_the_settings_key() {
+    let keys = keys_of(&[
+        (WindowId::Admin, &["Cmd+Shift+A"]),
+        (WindowId::Options, &["K"]),
+    ]);
+    let tips = bar_tips(&admin_world(keys));
+    assert!(tips.contains(&"System (K)".to_owned()), "{tips:?}");
+    assert!(!tips.iter().any(|t| t.contains("Cmd+Shift+A")));
+}
+
+#[test]
+fn system_names_a_rebound_settings_key() {
+    let keys = keys_of(&[
+        (WindowId::Admin, &["Cmd+Shift+A"]),
+        (WindowId::Options, &["Shift+K"]),
+    ]);
+    let tips = bar_tips(&admin_world(keys));
+    assert!(tips.contains(&"System (Shift+K)".to_owned()), "{tips:?}");
+}
+
+#[test]
+fn system_with_settings_unbound_names_no_key() {
+    let keys = keys_of(&[
+        (WindowId::Admin, &["Cmd+Shift+A"]),
+        (WindowId::Options, &[]),
+    ]);
+    let tips = bar_tips(&admin_world(keys));
+    assert!(tips.contains(&"System".to_owned()), "{tips:?}");
+    assert!(!tips.iter().any(|t| t.starts_with("System (")));
+}
+
+#[test]
+fn the_journal_button_opens_the_journal_at_once() {
+    let state = world(KeyBindingsView::default());
+    let (h, rows) = open_menu(&state, "Journal");
+    assert!(rows.is_empty(), "{rows:?}");
+    assert!(h.ui.windows.is_open(WindowId::Journal));
+}
+
+#[test]
+fn the_journal_button_names_the_journal_key_and_not_the_sense_key() {
+    let mut keys = keys_of(&[(WindowId::Journal, &["J"])]);
+    keys.rows.push(KeyRow {
+        map: 0,
+        action: TOGGLE_SENSE.0,
+        group: 0,
+        caption: String::new(),
+        keys: vec!["Shift+S".to_owned()],
+        changed: false,
+    });
+    let tips = bar_tips(&world(keys));
+    assert!(tips.contains(&"Journal (J)".to_owned()), "{tips:?}");
+    assert!(!tips.iter().any(|t| t.contains("Shift+S")), "{tips:?}");
+}
+
+#[test]
+fn the_system_menu_does_not_list_sense() {
+    let (_, rows) = open_menu(&admin_world(KeyBindingsView::default()), "System");
     assert_eq!(
-        with_shortcut("Travel", Some(&KeyBindingsView::default()), travel),
-        "Travel"
+        titles(&rows),
+        [
+            "Admin",
+            "Settings",
+            "HUD Layout",
+            "Report a Bug",
+            "Log Out",
+            "Exit Game"
+        ]
     );
 }

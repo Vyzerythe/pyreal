@@ -97,6 +97,55 @@ pub fn delta_time_to_string(seconds: i64) -> String {
 /// follows, then a full stop.
 pub const QUEST_AGAIN: &str = "You may complete this quest again in ";
 
+/// One line of a world's answer to `/myquests`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum MyQuestsLine {
+    /// `name - N solves (last)"message" max delta`: a quest, when it was last solved (Unix
+    /// seconds), and its limits.
+    Quest {
+        name: String,
+        solves: u32,
+        last: u64,
+        message: String,
+        max_solves: i32,
+        min_delta: u32,
+    },
+    /// The character holds no quests.
+    Empty,
+    /// The world has the command turned off.
+    Refused,
+}
+
+/// Read `text` as a line of the world's answer to `/myquests`, as ACE words it.
+#[must_use]
+pub fn my_quests_line(text: &str) -> Option<MyQuestsLine> {
+    let text = text.trim();
+    if text == "Quest list is empty." {
+        return Some(MyQuestsLine::Empty);
+    }
+    if text.starts_with("The command \"myquests\" is not currently enabled") {
+        return Some(MyQuestsLine::Refused);
+    }
+    let (name, rest) = text.split_once(" - ")?;
+    let (solves, rest) = rest.split_once(" solves (")?;
+    let (last, rest) = rest.split_once(")\"")?;
+    let (message, rest) = rest.rsplit_once('"')?;
+    let mut tail = rest.split_whitespace();
+    let max_solves = tail.next()?.parse().ok()?;
+    let min_delta = tail.next()?.parse().ok()?;
+    if tail.next().is_some() || name.contains(' ') {
+        return None;
+    }
+    Some(MyQuestsLine::Quest {
+        name: name.to_owned(),
+        solves: solves.trim().parse().ok()?,
+        last: last.trim().parse().ok()?,
+        message: message.to_owned(),
+        max_solves,
+        min_delta,
+    })
+}
+
 /// The seconds a "You may complete this quest again in 1d 2h 3m 4s." line gives, read from
 /// anywhere in `text`; `None` for any other line.
 #[must_use]
@@ -326,6 +375,11 @@ pub struct JournalView {
     pub quests: Vec<QuestTimerView>,
     /// Whether the world sends quest timers.
     pub quests_known: bool,
+    /// When the quests were last read from an answer to `/myquests`, on the wall clock; `None`
+    /// while they come from the world's extension or have not been read.
+    pub quests_read: Option<u64>,
+    /// The world answered `/myquests` that the command is turned off.
+    pub quests_refused: bool,
     /// Quest timers heard in chat this session, newest last.
     pub heard: Vec<HeardTimer>,
     /// The game's clock when the session's first tick came: a timer that was ready before it was

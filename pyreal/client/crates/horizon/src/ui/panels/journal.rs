@@ -45,6 +45,27 @@ pub enum JournalTab {
     Notebook,
     Timers,
     Deaths,
+    Sense,
+    Monsters,
+}
+
+/// The world policy's key for the Timers tab's views, Refresh and notices for every timer.
+pub const QUEST_TIMERS: &str = "quest_timers";
+
+/// The least time, in seconds, between two Refresh presses: servers answer `/myquests` once a
+/// minute.
+pub const REFRESH_SECONDS: f64 = 60.0;
+
+/// What the Timers tab lists.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum TimersView {
+    /// The timers running or lately ready.
+    #[default]
+    Running,
+    /// Every quest the character has a flag for.
+    Every,
+    /// The kill tasks held.
+    Kills,
 }
 
 /// One running or lately ready timer on the Timers tab: what it is called, when it is ready on
@@ -53,10 +74,61 @@ pub enum JournalTab {
 pub struct TimerRow {
     pub title: String,
     pub ready_at: f64,
+    /// How many times it was solved, or a kill task's kills, with the most there are.
+    pub done: String,
+    /// Done for good: no more solves.
     pub from: &'static str,
     pub action: TimerAction,
     /// What the quest tracker pins for it.
     pub pin: Option<super::tracker::Pin>,
+    pub finished: bool,
+}
+
+/// A quest's solves for the Done column: 3, or 3 of 10 where it has a limit.
+#[must_use]
+pub fn done_words(q: &pyreal_client_contract::journal::QuestTimerView) -> String {
+    if q.max_solves > 0 {
+        format!("{} of {}", q.solves, q.max_solves)
+    } else {
+        q.solves.to_string()
+    }
+}
+
+/// Whether a quest is a kill task, by its name.
+#[must_use]
+pub fn is_kill_task(q: &pyreal_client_contract::journal::QuestTimerView) -> bool {
+    q.name.to_lowercase().contains("killtask") || q.title.to_lowercase().contains("kill task")
+}
+
+/// Every quest the character holds, or its kill tasks: ready ones first, then the soonest, then
+/// those done for good.
+#[must_use]
+pub fn quest_rows(state: &GameState, kill_tasks: bool) -> Vec<TimerRow> {
+    let mut rows: Vec<TimerRow> = state
+        .journal
+        .quests
+        .iter()
+        .filter(|q| !kill_tasks || is_kill_task(q))
+        .map(|q| TimerRow {
+            title: q.title.clone(),
+            ready_at: q.ready_at.unwrap_or(f64::INFINITY),
+            done: done_words(q),
+            from: if is_kill_task(q) {
+                "Kill task"
+            } else {
+                "Quest"
+            },
+            action: TimerAction::Track,
+            pin: Some(super::tracker::Pin::Quest(q.name.clone())),
+            finished: q.ready_at.is_none(),
+        })
+        .collect();
+    rows.sort_by(|a, b| {
+        a.ready_at
+            .total_cmp(&b.ready_at)
+            .then_with(|| a.title.to_lowercase().cmp(&b.title.to_lowercase()))
+    });
+    rows
 }
 
 /// A Timers row's button.
@@ -75,6 +147,16 @@ pub enum TimerAction {
 /// since the player arrived; running ones soonest first, then the ready ones, latest first.
 #[must_use]
 pub fn timer_rows(state: &GameState) -> Vec<TimerRow> {
+    timer_rows_with(state, &[])
+}
+
+/// [`timer_rows`], with the quests the world last answered `/myquests` with (`asked`) among the
+/// world's quest timers.
+#[must_use]
+pub fn timer_rows_with(
+    state: &GameState,
+    asked: &[pyreal_client_contract::journal::QuestTimerView],
+) -> Vec<TimerRow> {
     let j = &state.journal;
     let now = state.clock;
     let mut rows: Vec<TimerRow> = j
@@ -91,6 +173,8 @@ pub fn timer_rows(state: &GameState) -> Vec<TimerRow> {
             from: "Notebook page",
             action: TimerAction::Open(p.page_number),
             pin: super::tracker::Pin::page(p),
+            done: String::new(),
+            finished: false,
         })
         .collect();
     rows.extend(state.contracts.iter().filter_map(|c| {
@@ -100,6 +184,8 @@ pub fn timer_rows(state: &GameState) -> Vec<TimerRow> {
             from: "Contract",
             action: TimerAction::Contracts,
             pin: Some(super::tracker::Pin::Contract(c.contract_id)),
+            done: String::new(),
+            finished: false,
         })
     }));
     let tracked = |title: &str| {
@@ -107,14 +193,20 @@ pub fn timer_rows(state: &GameState) -> Vec<TimerRow> {
             .iter()
             .any(|p| p.timer_running && p.name().eq_ignore_ascii_case(title))
     };
-    rows.extend(j.quests.iter().filter_map(|q| {
+    rows.extend(j.quests.iter().chain(asked).filter_map(|q| {
         let at = q.ready_at?;
         (q.min_delta > 0 && at > j.since && !tracked(&q.title)).then(|| TimerRow {
             title: q.title.clone(),
             ready_at: at,
-            from: "Quest",
+            from: if is_kill_task(q) {
+                "Kill task"
+            } else {
+                "Quest"
+            },
             action: TimerAction::Track,
             pin: Some(super::tracker::Pin::Quest(q.name.clone())),
+            done: done_words(q),
+            finished: false,
         })
     }));
     rows.extend(
@@ -127,6 +219,8 @@ pub fn timer_rows(state: &GameState) -> Vec<TimerRow> {
                 from: "Heard in chat",
                 action: TimerAction::Track,
                 pin: Some(super::tracker::Pin::Heard(h.title.clone())),
+                done: String::new(),
+                finished: false,
             }),
     );
     rows.sort_by(|a, b| {
@@ -142,13 +236,21 @@ pub fn timer_rows(state: &GameState) -> Vec<TimerRow> {
 
 impl Windows {
     /// The Journal's tabs, in order: the contracts where the world has them, the notebook, the
-    /// timers and the deaths.
+    /// timers, the deaths, Sense, and the monsters where allowed.
     fn journal_tabs(&self) -> Vec<JournalTab> {
-        let mut tabs = Vec::with_capacity(4);
+        let mut tabs = Vec::with_capacity(6);
         if self.has_contracts() {
             tabs.push(JournalTab::Contracts);
         }
-        tabs.extend([JournalTab::Notebook, JournalTab::Timers, JournalTab::Deaths]);
+        tabs.extend([
+            JournalTab::Notebook,
+            JournalTab::Timers,
+            JournalTab::Deaths,
+            JournalTab::Sense,
+        ]);
+        if self.monsters_allowed {
+            tabs.push(JournalTab::Monsters);
+        }
         tabs
     }
 
@@ -168,7 +270,7 @@ impl Windows {
         }
     }
 
-    /// The Journal: the contracts, the notebook, the timers and the deaths, a tab each.
+    /// The Journal: the contracts, the notebook, the timers, the deaths and Sense, a tab each.
     pub(super) fn journal(
         &mut self,
         p: &mut Painter<'_>,
@@ -180,7 +282,7 @@ impl Windows {
         let k = p.scale;
         let strip = Rect::new(body.x, body.y, body.w, 26.0 * k);
         let tabs = self.journal_tabs();
-        let ready = timer_rows(state)
+        let ready = timer_rows_with(state, &self.asked_quests)
             .iter()
             .filter(|r| r.ready_at <= state.clock)
             .count();
@@ -196,6 +298,8 @@ impl Windows {
                 JournalTab::Notebook => "Notebook",
                 JournalTab::Timers => timers.as_str(),
                 JournalTab::Deaths => "Deaths",
+                JournalTab::Monsters => "Monsters",
+                JournalTab::Sense => "Sense",
             })
             .collect();
         self.journal_tab = self.journal_tab.min(tabs.len() - 1);
@@ -206,6 +310,8 @@ impl Windows {
             JournalTab::Notebook => self.notebook(p, ctx, state, body, out),
             JournalTab::Timers => self.journal_timers(p, ctx, state, body, out),
             JournalTab::Deaths => self.journal_deaths(p, ctx, state, body),
+            JournalTab::Monsters => self.journal_monsters(p, ctx, state, body),
+            JournalTab::Sense => self.sense_tab(p, ctx, state, body, out),
         }
     }
 
@@ -222,26 +328,52 @@ impl Windows {
         let k = p.scale;
         let name = TextStyle::new(Family::Body, 13.0, ctx.colours.text()).edge(ctx.colours.edge());
         let dim = TextStyle::new(Family::Body, 12.0, ctx.colours.dim()).edge(ctx.colours.edge());
-        let rows = timer_rows(state);
+        // With the world's leave, the views, the Done column, Refresh and the notice setting.
+        let more = state.allows_feature(QUEST_TIMERS);
+        let body = if more {
+            self.timers_strip(
+                p,
+                ctx,
+                state,
+                Rect::new(body.x, body.y, body.w, 24.0 * k),
+                out,
+            );
+            Rect::new(body.x, body.y + 32.0 * k, body.w, body.h - 32.0 * k)
+        } else {
+            self.timers_view = TimersView::Running;
+            body
+        };
+        let rows = match self.timers_view {
+            TimersView::Running => timer_rows_with(state, &self.asked_quests),
+            TimersView::Every => quest_rows(state, false),
+            TimersView::Kills => quest_rows(state, true),
+        };
         let (from_w, button_w, pin_w) = (120.0 * k, 96.0 * k, 64.0 * k);
+        let done_w = if more { 84.0 * k } else { 0.0 };
         let cols = |r: Rect| {
             let button = Rect::new(r.right() - button_w, r.y, button_w, r.h);
             let pin = Rect::new(button.x - pin_w - 4.0 * k, r.y, pin_w, r.h);
             let from = Rect::new(pin.x - from_w - 8.0 * k, r.y, from_w, r.h);
             let left = Rect::new(from.x - 100.0 * k, r.y, 92.0 * k, r.h);
-            let title = Rect::new(r.x + 8.0 * k, r.y, left.x - r.x - 16.0 * k, r.h);
-            (title, left, from, pin, button)
+            let done = Rect::new(left.x - done_w, r.y, done_w, r.h);
+            let title = Rect::new(r.x + 8.0 * k, r.y, done.x - r.x - 16.0 * k, r.h);
+            (title, done, left, from, pin, button)
         };
         let head = Rect::new(body.x, body.y, body.w, 22.0 * k);
-        let (t, l, f, _, _) = cols(head);
+        let (t, d, l, f, _, _) = cols(head);
         p.text_in(&dim, t, Align::Left, "Timer");
+        if more {
+            p.text_in(&dim, d, Align::Left, "Done");
+        }
         p.text_in(&dim, l, Align::Left, "Ready in");
         p.text_in(&dim, f, Align::Left, "From");
         p.fill(
             Rect::new(head.x, head.bottom(), head.w, k.max(1.0)),
             0x80B3_9555,
         );
-        let foot_h = if state.journal.quests_known {
+        let foot_h = if more {
+            36.0 * k
+        } else if state.journal.quests_known {
             0.0
         } else {
             40.0 * k
@@ -256,7 +388,11 @@ impl Windows {
         if rows.is_empty() {
             let lines = p.wrap(
                 &dim,
-                "No timers are running. Start one on a notebook page, or follow a quest timer from chat.",
+                match self.timers_view {
+                    TimersView::Running => "No timers are running. Start one on a notebook page, or follow a quest timer from chat.",
+                    TimersView::Every => "No quests are known yet.",
+                    TimersView::Kills => "No kill tasks are held.",
+                },
                 list.w - 60.0 * k,
             );
             let lh = p.line_height(&dim);
@@ -277,11 +413,16 @@ impl Windows {
             if ctx.input.hover(&r) {
                 crate::ui::pregame::list_highlight(p, r, false);
             }
-            let (t, l, f, pin, b) = cols(r);
+            let (t, d, l, f, pin, b) = cols(r);
             let title = kit::middle_ellipsis(p, &name, &row.title, t.w);
             p.text_in(&name, t, Align::Left, &title);
+            if more {
+                p.text_in(&dim, d, Align::Left, &row.done);
+            }
             let left = row.ready_at - state.clock;
-            let (words, colour) = if left <= 0.0 {
+            let (words, colour) = if row.finished {
+                ("Finished".to_owned(), ctx.colours.dim())
+            } else if left <= 0.0 {
                 ("Ready".to_owned(), super::notebook::READY_COLOUR)
             } else {
                 (
@@ -324,7 +465,29 @@ impl Windows {
             }
         }
         scroll.end(p, ctx);
-        if foot_h > 0.0 {
+        if more {
+            let r = Rect::new(
+                body.x + 4.0 * k,
+                list.bottom() + 8.0 * k,
+                body.w - 8.0 * k,
+                24.0 * k,
+            );
+            p.fill(
+                Rect::new(body.x, list.bottom() + 3.0 * k, body.w, 1.0 * k),
+                0x60C8_B27A,
+            );
+            if let Some(on) = kit::check_row(
+                p,
+                ctx,
+                r,
+                self.quest_notices_all,
+                &name,
+                "Tell me when every quest timer is ready",
+            ) {
+                out.settings
+                    .push((super::tracker::NOTICES_ALL_KEY.into(), on.to_string()));
+            }
+        } else if foot_h > 0.0 {
             let note = Rect::new(body.x, list.bottom() + 4.0 * k, body.w, foot_h - 4.0 * k);
             for (n, l) in p
                 .wrap(
@@ -339,6 +502,149 @@ impl Windows {
                 #[allow(clippy::cast_precision_loss)]
                 p.text(&dim, note.x, note.y + n as f32 * 16.0 * k, &l);
             }
+        }
+    }
+
+    /// A quiet ask for the character's quests ended: its quests for the Timers tab, and what the
+    /// tab says of it.
+    pub fn answered(&mut self, answer: &crate::ui::quiet::Answer, state: &GameState) {
+        use crate::ui::quiet::{quest_line, Ask};
+        if answer.ask != Ask::Quests {
+            return;
+        }
+        let now = i64::try_from(state.wall).unwrap_or(0);
+        let at = crate::chat_settings::Timestamps::Minutes
+            .write(now + i64::from(state.utc_offset))
+            .unwrap_or_default();
+        let quests: Vec<_> = answer
+            .lines
+            .iter()
+            .filter_map(|l| quest_line(l))
+            .map(|q| {
+                let title = if q.message.trim().is_empty() || q.message.chars().count() > 40 {
+                    q.name.clone()
+                } else {
+                    q.message.trim().to_owned()
+                };
+                #[allow(clippy::cast_precision_loss)]
+                let ready_at = (q.min_delta > 0 && q.last > 0)
+                    .then(|| state.clock + (q.last + i64::from(q.min_delta) - now) as f64);
+                pyreal_client_contract::journal::QuestTimerView {
+                    name: q.name,
+                    title,
+                    solves: q.solves,
+                    max_solves: q.max_solves,
+                    min_delta: q.min_delta,
+                    ready_at,
+                }
+            })
+            .collect();
+        let refused = answer
+            .lines
+            .iter()
+            .any(|l| l.starts_with("The command \"myquests\"") || l.starts_with("Unknown command"));
+        let quietly = if self.asked_quiet {
+            " Nothing was added to your chat."
+        } else {
+            " This world shows the answer in your chat."
+        };
+        self.asked_note = Some(if answer.gave_up {
+            "The world did not answer. An answer it sends later shows in your chat.".to_owned()
+        } else if refused {
+            "This world does not answer quest questions.".to_owned()
+        } else if quests.is_empty() {
+            format!("Asked at {at}. The world has no quests for this character yet.{quietly}")
+        } else {
+            format!("Asked at {at}.{quietly}")
+        });
+        if !answer.gave_up && !refused {
+            self.asked_quests = quests;
+        }
+    }
+
+    /// The Timers tab's top: the views, and on a world without the quest-timers extension when
+    /// the quests were read and Refresh, which sends `/myquests` at most once a minute.
+    fn timers_strip(
+        &mut self,
+        p: &mut Painter<'_>,
+        ctx: &mut Ctx<'_>,
+        state: &GameState,
+        strip: Rect,
+        out: &mut Outcome,
+    ) {
+        let k = p.scale;
+        let dim = TextStyle::new(Family::Body, 12.0, ctx.colours.dim()).edge(ctx.colours.edge());
+        let j = &state.journal;
+        let kills = j.quests.iter().filter(|q| is_kill_task(q)).count();
+        let mut views = vec![("Running and ready".to_owned(), TimersView::Running)];
+        if j.quests_known {
+            views.push((
+                format!("Every quest ({})", j.quests.len()),
+                TimersView::Every,
+            ));
+        }
+        if kills > 0 {
+            views.push((format!("Kill tasks ({kills})"), TimersView::Kills));
+        }
+        if !views.iter().any(|(_, v)| *v == self.timers_view) {
+            self.timers_view = TimersView::Running;
+        }
+        let mut cx = strip.x + 4.0 * k;
+        for (caption, view) in &views {
+            let w = p.measure(&dim, caption) + 16.0 * k;
+            let chip = Rect::new(cx, strip.y + 2.0 * k, w, 20.0 * k);
+            let on = self.timers_view == *view;
+            p.fill(chip, if on { 0xFF8A_7440 } else { 0xFF5A_5040 });
+            if !on && ctx.input.hover(&chip) {
+                p.fill(chip, 0x30FF_FFFF);
+            }
+            p.text_in(&dim, chip, Align::Centre, caption);
+            if ctx.over(&chip) && ctx.input.clicked(&chip) {
+                self.timers_view = *view;
+                self.timers_scroll = 0.0;
+            }
+            cx += w + 4.0 * k;
+        }
+        // The world's extension sends the timers itself; elsewhere they are read with /myquests.
+        let extension = j.quests_known && j.quests_read.is_none();
+        if extension {
+            return;
+        }
+        let caption = "Refresh";
+        let bw = kit::button_label_width(p, caption) + 24.0 * k;
+        let button = Rect::new(strip.right() - bw, strip.y, bw, strip.h);
+        let wait = self
+            .my_quests_asked
+            .map_or(0.0, |at| REFRESH_SECONDS - (ctx.time - at))
+            .max(0.0);
+        let status = if j.quests_refused {
+            "This world has /myquests turned off.".to_owned()
+        } else if wait > 0.0 {
+            format!("Refresh works again in {} seconds.", wait.ceil())
+        } else if let Some(at) = j.quests_read {
+            format!(
+                "Read with /myquests {}",
+                super::monsters_tab::ago(state.wall.saturating_sub(at))
+            )
+        } else {
+            "Press Refresh to read your quests with /myquests.".to_owned()
+        };
+        let sw = p.measure(&dim, &status);
+        p.text_in(
+            &dim,
+            Rect::new(button.x - sw - 10.0 * k, strip.y, sw, strip.h),
+            Align::Left,
+            &status,
+        );
+        if ctx.input.hover(&button) {
+            self.tip = Some((
+                caption.to_owned(),
+                vec!["Sends /myquests to the world and reads your quests from its answer, which shows in chat.".to_owned()],
+            ));
+        }
+        if kit::button(p, ctx, button, caption, wait <= 0.0 && !j.quests_refused) {
+            self.my_quests_asked = Some(ctx.time);
+            out.chat.push("/myquests".to_owned());
         }
     }
 
@@ -556,10 +862,42 @@ impl Windows {
             row(p, y, name, &innate);
             y += 26.0 * k;
         }
+        y = self.enlightenment_section(p, ctx, state, area, y);
         // The titles: the one shown, and a list to choose another from.
         let titles = &state.titles;
         if titles.titles.is_empty() || self.refuses(pyreal_client_contract::era::EraSurface::Titles)
         {
+            return;
+        }
+        // With the Titles tab, the title shown and a way there; else the list, as retail has it.
+        if self.titles_tab_shown(state) {
+            p.text(&section, area.x + 14.0 * k, y, "TITLE");
+            y += 26.0 * k;
+            let caption = "Choose Title";
+            let bw = kit::button_label_width(p, caption) + 24.0 * k;
+            let button = Rect::new(area.right() - 20.0 * k - bw, y - 3.0 * k, bw, 24.0 * k);
+            let shown = titles
+                .titles
+                .iter()
+                .find(|(id, _)| *id == titles.display)
+                .map_or("None", |(_, n)| n.as_str());
+            let held = match titles.titles.len() {
+                1 => "your only title".to_owned(),
+                n => format!("one of {n}"),
+            };
+            let tx = area.x + 20.0 * k;
+            let top = super::stats::centred_top(p, &value, Rect::new(tx, button.y, 0.0, button.h));
+            p.text(&value, tx, top, shown);
+            let after = tx + p.measure(&value, shown) + 8.0 * k;
+            p.text(
+                &label,
+                after,
+                super::stats::beside_top(p, &value, top, &label),
+                &held,
+            );
+            if kit::button(p, ctx, button, caption, true) {
+                self.character_tab = super::titles::TAB;
+            }
             return;
         }
         p.text(&section, area.x + 14.0 * k, y, "TITLES");
@@ -573,26 +911,24 @@ impl Windows {
             area.bottom() - y - 4.0 * k,
         );
         let row_h = 22.0 * k;
-        #[allow(clippy::cast_precision_loss)]
-        let content = row_h * titles.titles.len() as f32;
-        let offset = kit::scroll(p, ctx, list, content, &mut self.titles_scroll);
+        // The rows end before the scrollbar.
+        let scroll = kit::ScrollList::begin(
+            p,
+            ctx,
+            list,
+            titles.titles.len(),
+            row_h,
+            &mut self.titles_scroll,
+        );
         // For the pad the titles are the page's one list of rows.
         {
             let input = &mut *ctx.input;
             input.nav.list_of_rows(list, &input.occluders);
         }
-        p.list.push_clip(list);
         for (i, (id, name)) in titles.titles.iter().enumerate() {
-            #[allow(clippy::cast_precision_loss)]
-            let r = Rect::new(
-                list.x,
-                list.y + i as f32 * row_h - offset,
-                list.w - 8.0 * k,
-                row_h,
-            );
-            if r.bottom() < list.y || r.y > list.bottom() {
+            let Some(r) = scroll.row(i, row_h) else {
                 continue;
-            }
+            };
             let on = *id == titles.display;
             if on || ctx.input.hover(&r) {
                 crate::ui::pregame::list_highlight(p, r, on);
@@ -604,12 +940,47 @@ impl Windows {
                     .push(UiRequest::SetDisplayCharacterTitle { title_id: *id });
             }
         }
-        p.list.pop_clip();
+        scroll.end(p, ctx);
     }
 }
 
 #[cfg(test)]
 mod tests {
+    use super::{quest_rows, TimerAction};
+    use crate::ui::game::GameState;
+    use pyreal_client_contract::journal::QuestTimerView;
+
+    #[test]
+    fn every_quest_lists_ready_ones_first_and_kill_tasks_on_their_own() {
+        let q = |name: &str, solves, max, ready| QuestTimerView {
+            name: name.into(),
+            title: name.into(),
+            solves,
+            max_solves: max,
+            min_delta: 100,
+            ready_at: ready,
+        };
+        let mut state = GameState {
+            clock: 50.0,
+            ..GameState::default()
+        };
+        state.journal.quests = vec![
+            q("colosseum", 41, -1, Some(500.0)),
+            q("olthoikilltask", 12, 30, Some(90.0)),
+            q("aerbax", 3, -1, Some(f64::NEG_INFINITY)),
+            q("academy", 1, 1, None),
+        ];
+        let every = quest_rows(&state, false);
+        let names: Vec<&str> = every.iter().map(|r| r.title.as_str()).collect();
+        assert_eq!(names, ["aerbax", "olthoikilltask", "colosseum", "academy"]);
+        assert!(every[3].finished);
+        assert_eq!(every[1].done, "12 of 30");
+        assert_eq!(every[1].from, "Kill task");
+        assert!(matches!(every[0].action, TimerAction::Track));
+        let kills = quest_rows(&state, true);
+        assert_eq!(kills.len(), 1);
+    }
+
     #[test]
     fn an_age_is_worded_largest_first_without_its_zero_parts() {
         assert_eq!(

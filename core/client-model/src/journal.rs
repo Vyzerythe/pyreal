@@ -26,6 +26,8 @@ pub struct JournalStore {
     last_tick: Option<f64>,
     /// The wall clock at the last [`Self::tick`], in Unix seconds, for a page's dates.
     wall: u64,
+    /// The game's clock at the last line of an answer to `/myquests`.
+    my_quests_at: Option<f64>,
 }
 
 impl JournalStore {
@@ -117,6 +119,7 @@ impl JournalStore {
     /// `now`.
     pub fn set_quest_timers(&mut self, m: &pyreal_protocol::extensions::QuestTimers, now: f64) {
         self.state.quests_known = true;
+        self.state.quests_read = None;
         if m.whole {
             self.state.quests.clear();
         }
@@ -147,6 +150,71 @@ impl JournalStore {
             }
         }
         self.changed();
+    }
+
+    /// A chat line from the world read as a line of its answer to `/myquests` at the game's
+    /// `now`: a quest's timer kept for the Timers tab. Lines more than a few seconds after the
+    /// last begin a new answer, which replaces the list. Whether it was one.
+    pub fn read_my_quests(&mut self, text: &str, now: f64) -> bool {
+        use pyreal_client_contract::journal::{my_quests_line, MyQuestsLine};
+        let Some(line) = my_quests_line(text) else {
+            return false;
+        };
+        let fresh = self.my_quests_at.is_none_or(|at| now - at > 5.0);
+        self.my_quests_at = Some(now);
+        let wall = self.wall;
+        match line {
+            MyQuestsLine::Refused => self.state.quests_refused = true,
+            MyQuestsLine::Empty => {
+                self.state.quests.clear();
+                self.state.quests_known = true;
+                self.state.quests_read = Some(wall);
+            }
+            MyQuestsLine::Quest {
+                name,
+                solves,
+                last,
+                message,
+                max_solves,
+                min_delta,
+            } => {
+                if fresh {
+                    self.state.quests.clear();
+                }
+                self.state.quests_known = true;
+                self.state.quests_refused = false;
+                self.state.quests_read = Some(wall);
+                let done = max_solves >= 0 && i64::from(solves) >= i64::from(max_solves);
+                let ready = last.saturating_add(u64::from(min_delta));
+                #[allow(clippy::cast_precision_loss)]
+                let ready_at = if done {
+                    None
+                } else if ready <= wall {
+                    Some(f64::NEG_INFINITY)
+                } else {
+                    Some(now + (ready - wall) as f64)
+                };
+                let view = QuestTimerView {
+                    title: pyreal_client_contract::journal::quest_title(&name, &message),
+                    name,
+                    solves,
+                    max_solves,
+                    min_delta,
+                    ready_at,
+                };
+                match self
+                    .state
+                    .quests
+                    .iter_mut()
+                    .find(|q| q.name.eq_ignore_ascii_case(&view.name))
+                {
+                    Some(q) => *q = view,
+                    None => self.state.quests.push(view),
+                }
+            }
+        }
+        self.changed();
+        true
     }
 
     /// A chat line from the world: a quest timer when it is one, called `title` (who the player
@@ -861,5 +929,36 @@ mod tests {
             1_100.0,
         );
         assert_eq!(store.view().quests.len(), 2);
+    }
+
+    #[test]
+    fn an_answer_to_my_quests_fills_the_quest_timers() {
+        let mut store = JournalStore::default();
+        store.tick(100.0, 1_000_000);
+        // Solved at 999,000 with a day's wait: ready 85,400 seconds on.
+        assert!(store.read_my_quests(
+            "colosseum - 41 solves (999000)\"Colosseum\" -1 86400",
+            100.0
+        ));
+        assert!(store.read_my_quests(
+            "olthoisoldierkilltask - 30 solves (990000)\"\" 30 72000",
+            100.5
+        ));
+        assert!(!store.read_my_quests("You say, \"hello\"", 101.0));
+        let view = store.view();
+        assert!(view.quests_known);
+        assert_eq!(view.quests_read, Some(1_000_000));
+        assert_eq!(view.quests[0].ready_at, Some(100.0 + 85_400.0));
+        assert_eq!(view.quests[1].ready_at, None, "done for good");
+        // A later answer replaces the list.
+        store.read_my_quests("aerbaxdefeat - 3 solves (900000)\"\" -1 72000", 200.0);
+        let view = store.view();
+        assert_eq!(view.quests.len(), 1);
+        assert_eq!(view.quests[0].ready_at, Some(f64::NEG_INFINITY));
+        store.read_my_quests(
+            "The command \"myquests\" is not currently enabled on this server.",
+            300.0,
+        );
+        assert!(store.view().quests_refused);
     }
 }

@@ -592,6 +592,7 @@ impl Hud {
                         world
                             .journal
                             .hear(&body, self.server_now().0, dealing_with.as_deref());
+                        world.journal.read_my_quests(&body, self.server_now().0);
                         chat.push(ChatMessage {
                             feedback: pyreal_client_contract::feedback::Feedback::ORDINARY,
                             ty: u8::try_from(ty).unwrap_or(0),
@@ -1787,6 +1788,11 @@ impl Hud {
                     Ok(m) => {
                         self.stats.player_deaths += 1;
                         let ours = world.is_the_player(m.killed) || world.is_the_player(m.killer);
+                        if world.is_the_player(m.killed) {
+                            world.interrupt_learning(
+                                pyreal_client_model::inventory::item_run::ItemRunEnd::Died,
+                            );
+                        }
                         // The player's own death, for the interface's death recap: the killer by
                         // its id, which the line's text only names.
                         if world.is_the_player(m.killed) && self.pending_deaths.len() < 8 {

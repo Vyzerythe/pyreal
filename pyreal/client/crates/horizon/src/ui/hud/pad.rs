@@ -559,16 +559,16 @@ impl Hud {
             return;
         };
         let from = p.list.mark();
-        Self::ring_at(p, ctx, (x, y));
+        Self::ring_at(p, ctx, (x, y), 1.0);
         // Drawn from where its object stood when the last frame was drawn: moved to where it
         // stands when this one is.
         p.list
             .anchor(alt, crate::draw::Anchor::Origin, from, (x, y), (x, y));
     }
 
-    /// The turning marks of the alternate selection's ring round `(x, y)`.
-    fn ring_at(p: &mut Painter<'_>, ctx: &Ctx<'_>, (x, y): (f32, f32)) {
-        let k = p.scale;
+    /// The turning marks of the alternate selection's ring round `(x, y)`, `size` times its own.
+    pub(super) fn ring_at(p: &mut Painter<'_>, ctx: &Ctx<'_>, (x, y): (f32, f32), size: f32) {
+        let k = p.scale * size;
         let radius = (34.0 + 4.0 * crate::ui::wave(ctx.time, 4.0)) * k;
         let turn = crate::ui::narrow(ctx.time * 2.0);
         // The ring: its outer layer turning one way (drawn twice, so its light stands out over
