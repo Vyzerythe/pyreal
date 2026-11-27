@@ -58,6 +58,36 @@ pub struct Gpu {
     cache_file: Option<Arc<std::path::PathBuf>>,
     /// How the cache started: read from its file, empty, or its file refused.
     pub cache_start: crate::pipeline_cache::Start,
+    /// Why the backends tried first gave no device, when they did not.
+    pub passed_over: Option<String>,
+}
+
+/// The backends tried in turn: `WGPU_BACKEND`'s when set; on Windows otherwise Direct3D 12 (an
+/// integrated GPU's Vulkan device memory is only its small reserved part), then every backend.
+#[must_use]
+pub fn backend_order() -> Vec<Option<wgpu::Backends>> {
+    if cfg!(windows) && wgpu::Backends::from_env().is_none() {
+        vec![Some(wgpu::Backends::DX12), None]
+    } else {
+        vec![None]
+    }
+}
+
+/// What [`Gpu::first_of`] makes: a device, or a device and its window's surface.
+trait AsGpu {
+    fn gpu(&mut self) -> &mut Gpu;
+}
+
+impl AsGpu for Gpu {
+    fn gpu(&mut self) -> &mut Gpu {
+        self
+    }
+}
+
+impl AsGpu for (Gpu, wgpu::Surface<'static>) {
+    fn gpu(&mut self) -> &mut Gpu {
+        &mut self.0
+    }
 }
 
 impl Gpu {
@@ -71,6 +101,16 @@ impl Gpu {
         instance: wgpu::Instance,
         surface: Option<&wgpu::Surface<'_>>,
     ) -> Result<Self, EngineError> {
+        Self::pick(instance, surface, false)
+    }
+
+    /// [`Self::new`]; with `only_preferred`, an unfit high-performance adapter is an error rather
+    /// than passed over for another of the instance's.
+    fn pick(
+        instance: wgpu::Instance,
+        surface: Option<&wgpu::Surface<'_>>,
+        only_preferred: bool,
+    ) -> Result<Self, EngineError> {
         let adapter = pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions {
             power_preference: wgpu::PowerPreference::HighPerformance,
             force_fallback_adapter: false,
@@ -80,6 +120,12 @@ impl Gpu {
         .map_err(|e| EngineError::Device(format!("no GPU adapter: {e}")))?;
         let adapter = match unfit(adapter.features(), &adapter.limits()) {
             None => adapter,
+            Some(why) if only_preferred => {
+                return Err(EngineError::Device(format!(
+                    "the adapter {} cannot run the engine ({why})",
+                    adapter.get_info().name
+                )));
+            }
             Some(why) => {
                 let rank = |a: &wgpu::Adapter| match a.get_info().device_type {
                     wgpu::DeviceType::DiscreteGpu => 0,
@@ -143,6 +189,7 @@ impl Gpu {
             cache,
             cache_file,
             cache_start,
+            passed_over: None,
         })
     }
 
@@ -191,7 +238,7 @@ impl Gpu {
     }
 
     /// A device drawing to the window `display`/`window` names, and the window's surface (not
-    /// yet configured).
+    /// yet configured), on the first of [`backend_order`] that gives one.
     ///
     /// # Errors
     /// No surface for the window, or as [`Self::new`].
@@ -199,30 +246,58 @@ impl Gpu {
         display: wgpu::rwh::RawDisplayHandle,
         window: wgpu::rwh::RawWindowHandle,
     ) -> Result<(Self, wgpu::Surface<'static>), EngineError> {
-        let instance =
-            wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env());
-        // SAFETY: the handles are the live window's, and the window outlives the surface: the
-        // client drops its presentation before the window it was made from.
-        #[allow(unsafe_code)]
-        let surface = unsafe {
-            instance.create_surface_unsafe(wgpu::SurfaceTargetUnsafe::RawHandle {
-                raw_display_handle: Some(display),
-                raw_window_handle: window,
-            })
-        }
-        .map_err(|e| EngineError::Device(format!("no surface: {e}")))?;
-        let gpu = Self::new(instance, Some(&surface))?;
-        Ok((gpu, surface))
+        Self::first_of(|instance, only_preferred| {
+            // SAFETY: the handles are the live window's, and the window outlives the surface: the
+            // client drops its presentation before the window it was made from.
+            #[allow(unsafe_code)]
+            let surface = unsafe {
+                instance.create_surface_unsafe(wgpu::SurfaceTargetUnsafe::RawHandle {
+                    raw_display_handle: Some(display),
+                    raw_window_handle: window,
+                })
+            }
+            .map_err(|e| EngineError::Device(format!("no surface: {e}")))?;
+            let gpu = Self::pick(instance, Some(&surface), only_preferred)?;
+            Ok((gpu, surface))
+        })
     }
 
-    /// An offscreen device, from an instance configured by the `WGPU_*` environment.
+    /// An offscreen device, from an instance configured by the `WGPU_*` environment, on the first
+    /// of [`backend_order`] that gives one.
     ///
     /// # Errors
     /// As [`Self::new`].
     pub fn headless() -> Result<Self, EngineError> {
-        let instance =
-            wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env());
-        Self::new(instance, None)
+        Self::first_of(|instance, only_preferred| Self::pick(instance, None, only_preferred))
+    }
+
+    /// `make` on each of [`backend_order`]'s instances in turn, until one gives a device; a
+    /// later one is told why the earlier failed ([`Self::passed_over`]).
+    fn first_of<T: AsGpu>(
+        mut make: impl FnMut(wgpu::Instance, bool) -> Result<T, EngineError>,
+    ) -> Result<T, EngineError> {
+        let order = backend_order();
+        let mut passed_over = None;
+        for (k, backends) in order.iter().enumerate() {
+            let mut desc = wgpu::InstanceDescriptor::new_without_display_handle_from_env();
+            if let Some(b) = backends {
+                desc.backends = *b;
+            }
+            let last = k + 1 == order.len();
+            match make(wgpu::Instance::new(desc), !last) {
+                Ok(mut made) => {
+                    made.gpu().passed_over = passed_over;
+                    return Ok(made);
+                }
+                Err(e) if !last => {
+                    let tried =
+                        backends.map_or_else(|| "every backend".into(), |b| format!("{b:?}"));
+                    passed_over = Some(format!("{tried}: {e}"));
+                }
+                Err(e) => return Err(e),
+            }
+        }
+        Err(EngineError::Device("no graphics backend to try".into()))
     }
 
     pub fn has(&self, f: wgpu::Features) -> bool {

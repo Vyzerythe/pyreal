@@ -863,9 +863,10 @@ fn stale_source_citations(
         .collect()
 }
 
-/// Scan the workspace at `root`, test code left out; every finding, before the allowlist.
+/// Scan the workspace at `root`, test code and `third_party` (upstream's comments) left out;
+/// every finding, before the allowlist.
 pub fn scan_workspace(root: &Path) -> (Vec<Finding>, usize) {
-    let mut files: Vec<PathBuf> = crate::util::source_files(root, &[])
+    let mut files: Vec<PathBuf> = crate::util::source_files(root, &["third_party"])
         .into_iter()
         .filter(|p| {
             p.extension()

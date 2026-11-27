@@ -183,6 +183,8 @@ jobs:
       PYREAL_BUILD_SOURCE_URL: https://github.com/jacobjohnston/pyreal
       # The website's copy of the latest release.json, which the update check reads first.
       PYREAL_BUILD_UPDATE_URL: https://pyrealclient.app/release.json
+      # The bug report service Report a Bug sends to; a build without it can't send reports.
+      PYREAL_BUILD_REPORT_URL: https://report.pyrealclient.app
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:

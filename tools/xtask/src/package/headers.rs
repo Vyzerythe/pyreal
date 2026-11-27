@@ -147,6 +147,97 @@ pub fn parse_pe(b: &[u8]) -> Result<Pe, String> {
     })
 }
 
+/// Where the optional header's checksum and the certificate table's directory entry are, and
+/// the certificate table's file offset and size (zero when the file carries no signature).
+fn pe_signature_fields(b: &[u8]) -> Result<(usize, usize, u32, u32), String> {
+    let pe = u32_at(b, 0x3C)? as usize;
+    if b.get(..2) != Some(b"MZ") || b.get(pe..pe + 4) != Some(b"PE\0\0") {
+        return Err("not a PE file".to_owned());
+    }
+    let opt = pe + 24;
+    let (count_off, dirs_off) = if u16_at(b, opt)? == 0x20B {
+        (108, 112)
+    } else {
+        (92, 96)
+    };
+    if (u32_at(b, opt + count_off)? as usize) <= 4 {
+        return Ok((opt + 64, 0, 0, 0));
+    }
+    let entry = opt + dirs_off + 4 * 8;
+    Ok((opt + 64, entry, u32_at(b, entry)?, u32_at(b, entry + 4)?))
+}
+
+/// Whether the PE file carries an Authenticode signature (a certificate table).
+pub fn pe_is_signed(b: &[u8]) -> Result<bool, String> {
+    Ok(pe_signature_fields(b)?.3 != 0)
+}
+
+/// Check that `signed` is `unsigned` with only an Authenticode signature added: the same bytes
+/// apart from the checksum, the certificate table's entry, up to 7 bytes of zero padding and the
+/// appended certificate table.
+pub fn same_program_signed(unsigned: &[u8], signed: &[u8]) -> Result<(), String> {
+    let (sum, entry, offset, size) = pe_signature_fields(signed)?;
+    if size == 0 {
+        return Err("the signed copy carries no signature".to_owned());
+    }
+    let (u_sum, u_entry, _, u_size) = pe_signature_fields(unsigned)?;
+    if u_size != 0 {
+        return Err("the program it is checked against is already signed".to_owned());
+    }
+    if (sum, entry) != (u_sum, u_entry) {
+        return Err("the signed copy's headers are laid out differently".to_owned());
+    }
+    let offset = offset as usize;
+    if offset.checked_add(size as usize) != Some(signed.len()) || offset < unsigned.len() {
+        return Err("the signature is not one table appended at the end".to_owned());
+    }
+    let padding = &signed[unsigned.len()..offset];
+    if padding.len() > 7 || padding.iter().any(|&b| b != 0) {
+        return Err("bytes other than padding come before the signature".to_owned());
+    }
+    let cleared = |b: &[u8]| {
+        let mut v = b[..unsigned.len()].to_vec();
+        v[sum..sum + 4].fill(0);
+        v[entry..entry + 8].fill(0);
+        v
+    };
+    if cleared(signed) != cleared(unsigned) {
+        return Err("the signed copy is a different program".to_owned());
+    }
+    Ok(())
+}
+
+/// The value of the version resource's string `key` (`ProductName`, `ProductVersion`...): a
+/// `String` record found by its UTF-16 key, its type (text) and its value's length.
+pub fn pe_version_string(b: &[u8], key: &str) -> Option<String> {
+    let needle: Vec<u8> = key
+        .encode_utf16()
+        .chain([0])
+        .flat_map(u16::to_le_bytes)
+        .collect();
+    (6..b.len().saturating_sub(needle.len()))
+        .step_by(2)
+        .filter(|&at| b[at..at + needle.len()] == needle[..])
+        .find_map(|at| {
+            let (value_len, kind) = (u16_at(b, at - 4).ok()?, u16_at(b, at - 2).ok()?);
+            if kind != 1 || value_len < 2 {
+                return None;
+            }
+            let value: Vec<u16> = b[at + needle.len()..]
+                .as_chunks::<2>()
+                .0
+                .iter()
+                .map(|c| u16::from_le_bytes(*c))
+                .skip_while(|&u| u == 0)
+                .take_while(|&u| u != 0)
+                .take(256)
+                .collect();
+            let words = value.len() + 1;
+            (usize::from(value_len) == words || usize::from(value_len) == words - 1)
+                .then(|| String::from_utf16_lossy(&value))
+        })
+}
+
 /// A DLL that belongs to the Visual C++ runtime rather than to Windows itself.
 pub fn is_c_runtime_dll(name: &str) -> bool {
     let n = name.to_ascii_lowercase();
@@ -474,9 +565,14 @@ pub fn check_app_binary(
                 return Err(problems);
             }
             Ok(format!(
-                "PE32+ machine {:#06x}, windowed; imports {}; resources",
+                "PE32+ machine {:#06x}, windowed; imports {}; resources{}",
                 pe.machine,
-                pe.imports.join(", ")
+                pe.imports.join(", "),
+                if pe_is_signed(bytes).unwrap_or(false) {
+                    "; signed"
+                } else {
+                    ""
+                }
             ))
         }
         Os::Linux => check_desktop_elf(bytes, target, glibc_floor),

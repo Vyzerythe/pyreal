@@ -14,6 +14,10 @@ pub mod version;
 // The build hash's rule, shared with the client's build script.
 #[path = "../../../../pyreal/client/build_hash.rs"]
 pub mod build_hash;
+// The Windows version resource, shared with the client's build script; the tests read its script.
+#[cfg_attr(not(test), allow(dead_code))]
+#[path = "../../../../pyreal/client/build_version.rs"]
+pub mod build_version;
 
 #[cfg(test)]
 mod pyreal_tests;

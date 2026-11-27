@@ -3,6 +3,7 @@
 //!
 //! ```text
 //! cargo xtask package pyreal [--base-pack <file>] [--target <triple>]... [--out <dir>] [--allow-dirty]
+//!                             [--signed-client <file>]
 //! cargo xtask package pyreal --gather <dir>
 //! ```
 //!
@@ -31,6 +32,12 @@
 //! chooses. Without it the client draws without one. It is the one data file the deny scan lets
 //! in, and only when its header is a packed art pack's. It has no size cap: it is as large as the
 //! art needs.
+//!
+//! **Windows signing.** `--signed-client <file>` packages a signed copy of the client in place of
+//! the one just built, after checking it is that program with only an Authenticode signature
+//! added ([`headers::same_program_signed`]). The release workflow builds once, has the client
+//! signed, and packages again with this. The Windows client must also carry the version resource
+//! with this version ([`build_version`](super::build_version)).
 //!
 //! **macOS:** the bundle is laid out as `bundle-macos` lays it out ([`crate::bundle::lay_out`])
 //! and signed with the identity in `APPLE_SIGNING_IDENTITY`, under the hardened runtime, or ad
@@ -314,9 +321,10 @@ pub(super) struct Options {
     pub gather: Option<PathBuf>,
     pub allow_dirty: bool,
     pub base_pack: Option<PathBuf>,
+    pub signed_client: Option<PathBuf>,
 }
 
-pub const USAGE: &str = "usage: cargo xtask package pyreal [--base-pack <file>] [--target <triple>]... [--out <dir>] [--allow-dirty]
+pub const USAGE: &str = "usage: cargo xtask package pyreal [--base-pack <file>] [--target <triple>]... [--out <dir>] [--allow-dirty] [--signed-client <file>]
        cargo xtask package pyreal --gather <dir>";
 
 pub(super) fn parse_options(args: &[String]) -> Result<Options, String> {
@@ -334,12 +342,23 @@ pub(super) fn parse_options(args: &[String]) -> Result<Options, String> {
             "--gather" => o.gather = Some(PathBuf::from(value()?)),
             "--base-pack" => o.base_pack = Some(PathBuf::from(value()?)),
             "--allow-dirty" => o.allow_dirty = true,
+            "--signed-client" => o.signed_client = Some(PathBuf::from(value()?)),
             other => return Err(format!("unexpected argument `{other}`\n{USAGE}")),
         }
     }
-    if o.gather.is_some() && (!o.targets.is_empty() || o.out.is_some() || o.base_pack.is_some()) {
+    if o.gather.is_some()
+        && (!o.targets.is_empty()
+            || o.out.is_some()
+            || o.base_pack.is_some()
+            || o.signed_client.is_some())
+    {
         return Err(format!(
-            "--gather builds nothing: it takes no --target, --out or --base-pack\n{USAGE}"
+            "--gather builds nothing: it takes no --target, --out, --base-pack or --signed-client\n{USAGE}"
+        ));
+    }
+    if o.signed_client.is_some() && o.targets.len() > 1 {
+        return Err(format!(
+            "--signed-client is one target's client: it takes one --target at most\n{USAGE}"
         ));
     }
     Ok(o)
@@ -375,6 +394,7 @@ pub fn package(args: &[String]) -> i32 {
                 options.out.as_deref(),
                 options.allow_dirty,
                 options.base_pack.as_deref(),
+                options.signed_client.as_deref(),
             )
         }
     };
@@ -407,6 +427,7 @@ pub fn build_packages(
     out: Option<&Path>,
     allow_dirty: bool,
     base_pack: Option<&Path>,
+    signed_client: Option<&Path>,
 ) -> Result<PathBuf, String> {
     let version = Product::Pyreal.version(ws)?;
     version::parse_release_version(&version)?;
@@ -430,6 +451,9 @@ pub fn build_packages(
     }
     if let Some(Err(e)) = base_pack.map(check_base_pack) {
         refusals.push(format!("  {e}"));
+    }
+    if signed_client.is_some() && plans.iter().any(|t| t.os != Os::Windows) {
+        refusals.push("  --signed-client is for a Windows client only".to_owned());
     }
     if !refusals.is_empty() {
         return Err(format!(
@@ -455,6 +479,7 @@ pub fn build_packages(
             out_dir: &out_dir,
             stage: &stage,
             base_pack,
+            signed_client,
         };
         job.run()?;
     }
@@ -610,11 +635,19 @@ struct Job<'a> {
     /// This target's staging folder, made anew.
     stage: &'a Path,
     base_pack: Option<&'a Path>,
+    /// A signed copy of the client to package in place of the one built.
+    signed_client: Option<&'a Path>,
 }
 
 impl Job<'_> {
     fn run(&self) -> Result<(), String> {
-        let client = self.build_program(CLIENT, CLIENT_BINARY)?;
+        let mut client = self.build_program(CLIENT, CLIENT_BINARY)?;
+        if let Some(signed) = self.signed_client {
+            headers::same_program_signed(&read(&client)?, &read(signed)?)
+                .map_err(|e| format!("--signed-client {}: {e}", signed.display()))?;
+            println!("  {}: the built client, signed", signed.display());
+            client = signed.to_path_buf();
+        }
         let notices = self.notices()?;
         let t = self.target;
         let root = archive_root(t, self.version);
@@ -690,17 +723,26 @@ impl Job<'_> {
         Ok(staged)
     }
 
-    /// The client's header, checked as a windowed program's.
+    /// The client's header, checked as a windowed program's, and on Windows its version
+    /// resource ([`check_version_resource`]).
     fn check_client(&self, bytes: &[u8]) -> Result<String, String> {
-        headers::check_app_binary(bytes, self.target, targets::PYREAL_GLIBC_FLOOR).map_err(
-            |problems| {
-                format!(
-                    "the header check refused the client for {}:\n  {}",
-                    self.target.triple,
-                    problems.join("\n  ")
-                )
-            },
-        )
+        let mut checked =
+            headers::check_app_binary(bytes, self.target, targets::PYREAL_GLIBC_FLOOR);
+        if self.target.os == Os::Windows {
+            if let Err(p) = check_version_resource(bytes, self.version) {
+                match &mut checked {
+                    Ok(_) => checked = Err(vec![p]),
+                    Err(problems) => problems.push(p),
+                }
+            }
+        }
+        checked.map_err(|problems| {
+            format!(
+                "the header check refused the client for {}:\n  {}",
+                self.target.triple,
+                problems.join("\n  ")
+            )
+        })
     }
 
     /// `LICENSE`, `NOTICE.txt` and `THIRD-PARTY-LICENSES.html`: the folder they are written in.
@@ -888,6 +930,25 @@ impl Job<'_> {
             &self.out_dir.join(format!("{file}.manifest")),
             text.as_bytes(),
         )
+    }
+}
+
+/// The Windows client's version resource names Pyreal and `version`, as code signing checks.
+pub fn check_version_resource(bytes: &[u8], version: &str) -> Result<(), String> {
+    let name = headers::pe_version_string(bytes, "ProductName");
+    let product = headers::pe_version_string(bytes, "ProductVersion");
+    let file = headers::pe_version_string(bytes, "FileVersion");
+    let want = Some(version.to_owned());
+    if name.as_deref() == Some(super::build_version::PRODUCT_NAME)
+        && product == want
+        && file == want
+    {
+        Ok(())
+    } else {
+        Err(format!(
+            "the version resource names {name:?} {product:?} (file {file:?}), not {} {version}",
+            super::build_version::PRODUCT_NAME
+        ))
     }
 }
 

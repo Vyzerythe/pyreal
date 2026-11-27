@@ -1,4 +1,5 @@
 use super::archive::{self, Member};
+use super::build_version;
 use super::guard::{self, Entry, Kind};
 use super::headers;
 use super::pyreal::{self, Asset};
@@ -448,4 +449,153 @@ fn every_horizon_typeface_has_its_open_font_licence_beside_the_glyph_pages() {
             "{name}: the OFL"
         );
     }
+}
+
+// ---------------------------------------------------------------- Windows signing
+
+/// A version resource `String` record: lengths, the text type, the key and the value in UTF-16.
+fn version_record(key: &str, value: &str) -> Vec<u8> {
+    let utf16 = |s: &str| -> Vec<u8> {
+        s.encode_utf16()
+            .chain([0])
+            .flat_map(u16::to_le_bytes)
+            .collect()
+    };
+    let mut body = utf16(key);
+    while !(6 + body.len()).is_multiple_of(4) {
+        body.push(0);
+    }
+    body.extend(utf16(value));
+    let words = u16::try_from(value.encode_utf16().count() + 1).expect("short");
+    let mut r = Vec::new();
+    r.extend(u16::try_from(6 + body.len()).expect("short").to_le_bytes());
+    r.extend(words.to_le_bytes());
+    r.extend(1u16.to_le_bytes());
+    r.extend(body);
+    r
+}
+
+/// A windowed client with its icon and the version records given.
+fn client_with_version(records: &[(&str, &str)]) -> Vec<u8> {
+    let mut b = pe(0x8664, 2, &["KERNEL32.dll"], &[], true);
+    for (k, v) in records {
+        b.extend(version_record(k, v));
+    }
+    b
+}
+
+/// `unsigned` with an Authenticode-shaped signature added as signing tools add it: a new
+/// checksum, padding to eight bytes, the certificate table appended and its directory entry set.
+fn signed_copy(unsigned: &[u8]) -> Vec<u8> {
+    let mut b = unsigned.to_vec();
+    let opt = 0x98;
+    b[opt + 64..opt + 68].copy_from_slice(&0x1234_5678u32.to_le_bytes());
+    while !b.len().is_multiple_of(8) {
+        b.push(0);
+    }
+    let offset = u32::try_from(b.len()).expect("small");
+    let table = [0xA5u8; 64];
+    b.extend(table);
+    b[opt + 112 + 32..opt + 112 + 36].copy_from_slice(&offset.to_le_bytes());
+    b[opt + 112 + 36..opt + 112 + 40].copy_from_slice(&64u32.to_le_bytes());
+    b
+}
+
+/// The version resource script names Pyreal, the version in numbers and in full, and the
+/// licence's copyright line; a pre-release keeps its numbers.
+#[test]
+fn the_version_resource_names_pyreal_and_the_version() {
+    let s =
+        build_version::resource_script("0.4.0-rc.1", "Copyright (c) 2026 the dereth contributors");
+    assert!(s.contains("FILEVERSION 0,4,0,0\n"), "{s}");
+    assert!(s.contains("PRODUCTVERSION 0,4,0,0\n"), "{s}");
+    assert!(s.contains("VALUE \"ProductName\", \"Pyreal\""), "{s}");
+    assert!(
+        s.contains("VALUE \"ProductVersion\", \"0.4.0-rc.1\""),
+        "{s}"
+    );
+    assert!(s.contains("VALUE \"FileVersion\", \"0.4.0-rc.1\""), "{s}");
+    assert!(
+        s.contains("\"Copyright (c) 2026 the dereth contributors\""),
+        "{s}"
+    );
+    let licence = std::fs::read_to_string(workspace_root().join("LICENSE")).expect("LICENSE");
+    assert!(build_version::copyright_line(&licence).starts_with("Copyright"));
+    assert_eq!(build_version::copyright_line("MIT"), "MIT License");
+}
+
+/// The packaging reads the client's version resource and refuses a client that names another
+/// product or version, or carries none.
+#[test]
+fn a_windows_client_must_carry_its_name_and_version() {
+    let good = client_with_version(&[
+        ("FileVersion", V),
+        ("ProductName", "Pyreal"),
+        ("ProductVersion", V),
+    ]);
+    assert_eq!(
+        headers::pe_version_string(&good, "ProductName").as_deref(),
+        Some("Pyreal")
+    );
+    assert_eq!(
+        headers::pe_version_string(&good, "ProductVersion").as_deref(),
+        Some(V)
+    );
+    pyreal::check_version_resource(&good, V).expect("passes");
+    assert!(pyreal::check_version_resource(&good, "0.2.1").is_err());
+    let other = client_with_version(&[
+        ("FileVersion", V),
+        ("ProductName", "Other"),
+        ("ProductVersion", V),
+    ]);
+    assert!(pyreal::check_version_resource(&other, V).is_err());
+    let bare = client_with_version(&[]);
+    assert!(pyreal::check_version_resource(&bare, V).is_err());
+}
+
+/// A signed copy of the built client is accepted; a changed program, an unsigned copy or bytes
+/// slipped in before the signature are refused.
+#[test]
+fn a_signed_client_must_be_the_built_one_with_only_a_signature_added() {
+    let built = client_with_version(&[("ProductName", "Pyreal")]);
+    let signed = signed_copy(&built);
+    assert!(!headers::pe_is_signed(&built).expect("parses"));
+    assert!(headers::pe_is_signed(&signed).expect("parses"));
+    headers::same_program_signed(&built, &signed).expect("the same program");
+    let d = headers::check_app_binary(&signed, target(WINDOWS), targets::PYREAL_GLIBC_FLOOR)
+        .expect("passes");
+    assert!(d.ends_with("; signed"), "{d}");
+
+    let mut changed = built.clone();
+    changed[0x300] ^= 1;
+    let e = headers::same_program_signed(&built, &signed_copy(&changed)).expect_err("changed");
+    assert!(e.contains("different program"), "{e}");
+    assert!(headers::same_program_signed(&built, &built).is_err());
+    assert!(headers::same_program_signed(&signed, &signed).is_err());
+
+    let mut extra = built.clone();
+    extra.extend(b"extra!!!");
+    assert!(headers::same_program_signed(&built, &signed_copy(&extra)).is_err());
+}
+
+/// `--signed-client` names one target's client and is no part of gathering.
+#[test]
+fn the_signed_client_is_one_targets_and_no_part_of_gathering() {
+    let args = |a: &[&str]| a.iter().map(|s| (*s).to_owned()).collect::<Vec<_>>();
+    let one = pyreal::parse_options(&args(&["--target", WINDOWS, "--signed-client", "s.exe"]))
+        .expect("one target");
+    assert_eq!(
+        one.signed_client.as_deref(),
+        Some(std::path::Path::new("s.exe"))
+    );
+    assert!(pyreal::parse_options(&args(&[
+        "--target",
+        WINDOWS,
+        "--target",
+        LINUX,
+        "--signed-client",
+        "s.exe"
+    ]))
+    .is_err());
+    assert!(pyreal::parse_options(&args(&["--gather", "d", "--signed-client", "s.exe"])).is_err());
 }

@@ -145,7 +145,10 @@ checks run before the push.
   player's game folder and art packs wherever they are.
 - `python3 build.py` makes the same disk image locally, signed with `build.ini`'s identity and
   not notarized, and copies `Pyreal.app` out of it.
-- The Windows zip and the Linux tarball are not signed.
+- The Windows zip and the Linux tarball are not signed. Every Windows client carries a version
+  resource naming Pyreal and its version, which the packager checks, and
+  `cargo xtask package pyreal --signed-client <file>` packages a copy signed elsewhere after
+  checking it is the built client with only a signature added.
 
 ## Mac signing secrets
 

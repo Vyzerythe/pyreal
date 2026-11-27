@@ -104,7 +104,7 @@ graphics cards, and everything below comes from it.
   feel of their own time, with every enhancement on top.
 - **Sound.** An Enhanced sound style that plays many more sounds at once, places them all around
   you, echoes indoors and loops the background smoothly.
-- **Your choice of look.** Quality presets from Low to Ultra and a setting for each effect, so it
+- **Your choice of look.** Quality presets from Very Low to Ultra and a setting for each effect, so it
   runs nicely on a laptop and looks its best on a desktop. You can add other art packs and switch
   between them whenever you like.
 
@@ -174,6 +174,18 @@ walk you through it.
 When Pyreal opens, it checks pyrealclient.app for a newer release, and GitHub when the site does not
 answer, at most once a day. The world list tells you when one is out. The check is a plain request
 that sends only Pyreal's name and version, and nothing about you or your computer.
+
+## Privacy
+
+Pyreal sends nothing about you or your computer unless you ask it to. It connects only to these:
+
+- The world you choose to play on.
+- pyrealclient.app, or GitHub when the site does not answer, at most once a day to see whether a
+  newer Pyreal is out. The request carries only Pyreal's name and version.
+- The Dereth Network hub at hub.dereth.network, or the community's world list on GitHub when the
+  hub does not answer, at most once a day for the list of worlds.
+- The plugin list at plugins.dereth.network, to show and install plugins.
+- report.pyrealclient.app, only when you write a report with Report a Bug and press Send.
 
 ## License
 

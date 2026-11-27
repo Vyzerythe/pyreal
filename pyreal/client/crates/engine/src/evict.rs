@@ -12,7 +12,7 @@
 use std::collections::HashSet;
 
 use crate::asset::material::NO_TEXTURE;
-use crate::scene::{MeshId, LOD_NOTHING};
+use crate::scene::{MeshId, PoolSizes, LOD_NOTHING};
 use crate::world::{AssetLoader, PlacedGround};
 use crate::Engine;
 
@@ -37,6 +37,22 @@ impl Default for Budget {
 }
 
 impl Budget {
+    /// The default for [`PoolSizes::for_device`]'s pools: as many vertices and indices held
+    /// before freeing as the default pools' quarter, and 512 MiB of pictures on an integrated GPU.
+    #[must_use]
+    #[allow(clippy::cast_precision_loss)]
+    pub fn for_device(kind: wgpu::DeviceType) -> Self {
+        let (full, sizes) = (PoolSizes::default(), PoolSizes::for_device(kind));
+        let mut b = Self::default();
+        let keep = |share: f32, of: u64, now: u64| (share * of as f32 / now as f32).min(1.0);
+        b.vertices = keep(b.vertices, full.vertices, sizes.vertices);
+        b.indices = keep(b.indices, full.indices, sizes.indices);
+        if kind == wgpu::DeviceType::IntegratedGpu {
+            b.texture_bytes = 512 << 20;
+        }
+        b
+    }
+
     /// `share` of every pool and `texture_bytes` of pictures.
     #[must_use]
     pub fn share(share: f32, texture_bytes: u64) -> Self {

@@ -1,4 +1,4 @@
-//! Compile the Windows resources: the application icon.
+//! Compile the Windows resources: the application icon and the version ([`build_version`]).
 //!
 //! The icon has to be a linked resource rather than a file the client loads, because Explorer,
 //! the taskbar and Alt-Tab all read it straight out of the executable before any of our code runs.
@@ -17,6 +17,8 @@ use std::path::{Path, PathBuf};
 
 #[path = "build_hash.rs"]
 mod build_hash;
+#[path = "build_version.rs"]
+mod build_version;
 
 fn main() {
     if build_commit() | build_hash() {
@@ -42,7 +44,32 @@ fn main() {
         )
         .manifest_optional()
         .expect("the icon resource must compile");
+        version_resource();
     }
+}
+
+/// The version resource, written into `OUT_DIR` from the package version and the licence's
+/// copyright line, and compiled on its own.
+fn version_resource() {
+    let licence: PathBuf = [env!("CARGO_MANIFEST_DIR"), "..", "..", "LICENSE"]
+        .iter()
+        .collect();
+    println!("cargo:rerun-if-changed={}", licence.display());
+    let text = std::fs::read_to_string(&licence).unwrap_or_default();
+    let script = build_version::resource_script(
+        env!("CARGO_PKG_VERSION"),
+        &build_version::copyright_line(&text),
+    );
+    let out: PathBuf = [
+        std::env::var("OUT_DIR").expect("OUT_DIR"),
+        "pyreal_version.rc".into(),
+    ]
+    .iter()
+    .collect();
+    std::fs::write(&out, script).expect("the version resource must be written");
+    embed_resource::compile(&out, embed_resource::NONE)
+        .manifest_optional()
+        .expect("the version resource must compile");
 }
 
 /// `git` in the crate's folder: its trimmed output, or `None` where git cannot say.

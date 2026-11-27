@@ -1,4 +1,5 @@
-//! The pipelines' cache kept between runs, where the device keeps one (Vulkan's).
+//! The pipelines' cache kept between runs, where the device keeps one (Vulkan's), and the folder
+//! Direct3D 12's compiled shaders are kept in (wgpu-hal's `disk_cache`, `third_party/wgpu-hal`).
 //!
 //! The driver keeps its own cache of compiled pipelines, which it may throw away (a driver update,
 //! a full disk, a cleaned cache). This one is the engine's: what the device compiled the last
@@ -24,7 +25,20 @@ const HEADER: usize = 8 + 8 + 8;
 /// Keep the cache in `dir`, for Pyreal `version` (anything that changes with a build: its version
 /// and commit). Set once, before the device is made; a run that never sets it keeps no file.
 pub fn set_dir(dir: impl Into<PathBuf>, version: &str) {
-    let _ = PLACE.set((dir.into(), version.to_owned()));
+    let dir = dir.into();
+    #[cfg(windows)]
+    wgpu::hal::dx12::disk_cache::set_dir(dir.join("dxil"));
+    let _ = PLACE.set((dir, version.to_owned()));
+}
+
+/// How many Direct3D 12 shaders this run read from the DXIL kept in [`set_dir`]'s folder, and
+/// how many it compiled: `None` off Windows.
+#[must_use]
+pub fn dxil_counts() -> Option<(u32, u32)> {
+    #[cfg(windows)]
+    return Some(wgpu::hal::dx12::disk_cache::counts());
+    #[cfg(not(windows))]
+    None
 }
 
 /// The file the cache of the adapter `info` is kept in, under `dir` for `version`: `None` for a
