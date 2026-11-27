@@ -1,6 +1,7 @@
 # The Dereth Network
 
-What a world on the Dereth Network sends this client, and what the client sends it.
+What a world on the Dereth Network sends this client, what the client sends it, and what the client
+reads from the hub.
 
 **Provenance:** the network's specification, kept with Empyrean in the Dereth fork
 (`docs/network/`, chiefly `01-addresses-and-settings.md` and `03-world-behaviour.md`), and
@@ -56,8 +57,13 @@ a link that tells them by name. Only a sender with a stand-in id whose name is a
 is drawn this way (`pyreal_client_model::chat::composition::network_channel`). A reply goes to the
 channel by its id.
 
-## 5. What this client does not do
+## 5. What this client reads from the hub
 
-Pyreal reports nothing to the hub and fetches nothing from it: no player count at login, and no
-world list or character directory from the hub. A player reaches everything of the network through
-their world, with `@dn help`.
+Pyreal is made to work with the Dereth Network. Besides the retail messages above, it reads one
+thing from the hub itself: the world list. The server screen reads the hub's `/v1/servers` a page at
+a time, which carries the community's `Servers.xml` and the worlds registered at the hub, and reads
+`Servers.xml` itself when the hub does not answer (`pyreal/client/crates/launch/src/serverlist.rs`, `read_list`). The list
+is kept for a day.
+
+It sends the hub nothing yet: no player count at login and no character directory. A player
+reaches the rest of the network through their world, with `@dn help`.

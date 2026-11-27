@@ -94,10 +94,12 @@ fn press_screenshot(app: &mut pyreal_client::app::App) {
     app.frame();
 }
 
+/// The screenshot files in `dir`; the interface keeps its own settings file there too.
 fn names_in(dir: &Path) -> Vec<String> {
     let mut v: Vec<String> = std::fs::read_dir(dir)
         .expect("the scratch directory")
         .filter_map(|e| e.ok().map(|e| e.file_name().to_string_lossy().into_owned()))
+        .filter(|n| n.starts_with("ScreenShot"))
         .collect();
     v.sort();
     v
@@ -157,7 +159,10 @@ fn the_shipped_numpad_star_resolves_to_capture_screenshot() {
 fn the_screenshot_lands_beside_the_preferences_file_as_screenshot00000() {
     let dir = scratch("first");
     let mut app = app_in_gameplay(&dir);
-    assert!(names_in(&dir).is_empty(), "premise: the directory is empty");
+    assert!(
+        names_in(&dir).is_empty(),
+        "premise: the directory holds no screenshot"
+    );
     let before = app.objects().world.scroll.added;
 
     press_screenshot(&mut app);

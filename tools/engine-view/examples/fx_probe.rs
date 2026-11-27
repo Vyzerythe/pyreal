@@ -1,5 +1,5 @@
 //! Lists a setup's particle hooks: its default script's, its motion table's animations' and its
-//! physics script table's, with each emitter's slot id, part and picture.
+//! physics script table's, with each emitter's slot id, part, offset and picture.
 //!
 //! Usage: `fx_probe DAT_DIR SETUP[:PHS_TABLE[:MOTION_TABLE]]...`
 
@@ -36,10 +36,13 @@ fn hooks(a: &dyn AnimAssets, kind: &HookKind, at: &str, depth: u32) {
             });
             let blocking = matches!(kind, HookKind::CreateBlockingParticle(_));
             println!(
-                "{at}  create{} slot {} part {} info {:#010X} sprite {spr:#010X} {info}",
+                "{at}  create{} slot {} part {} at [{:.2} {:.2} {:.2}] info {:#010X} sprite {spr:#010X} {info}",
                 if blocking { "(blocking)" } else { "" },
                 c.emitter_id,
                 c.part_index,
+                c.offset.origin.x,
+                c.offset.origin.y,
+                c.offset.origin.z,
                 c.emitter_info_id.0
             );
         }

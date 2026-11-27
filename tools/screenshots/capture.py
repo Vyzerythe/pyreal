@@ -58,9 +58,10 @@ HOURS = ["Darktide", "Darktide-and-Half", "Foredawn", "Foredawn-and-Half", "Dawn
 # The retail look: no pack, the client's own light, and every Pyreal addition off.
 RETAIL = ["--retail", "--no-surfaces", "--no-shadows", "--no-ao", "--no-bounce", "--no-cover",
           "--no-lamp-rays", "--no-water", "--clouds", "0", "--no-volumes", "--no-webs",
-          "--no-face-detail", "--no-weather", "--lod-bias", "0"]
+          "--no-face-detail", "--no-weather", "--retail-falls", "--lod-bias", "0", "--warm", "3"]
 # engine-view keeps every model at its finest level (--lod-bias 0): a still would catch the screen
-# door two levels crossfade through half done.
+# door two levels crossfade through half done. Its particles run 3 s first (--warm), so a fall's
+# cards and spray are out.
 # The Ultra preset: the client's settings, and engine-view as near them as it goes.
 ULTRA = ["Render.LandscapeDrawDistance=127", "Fidelity.CloudDetail=2", "Fidelity.WaterDetail=2",
          "Fidelity.GroundCoverDrawDistance=500", "Fidelity.LightDrawDistance=500",

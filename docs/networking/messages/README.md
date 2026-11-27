@@ -22,7 +22,7 @@ ordered wrappers, the ordering rules, and the full 352-opcode table. Every other
 | [10-trade-housing-vendor.md](10-trade-housing-vendor.md) | Trading, vendors, housing, board games, books. |
 | [11-game-actions.md](11-game-actions.md) | How the client frames everything it sends. |
 | [12-admin-and-misc.md](12-admin-and-misc.md) | Progression, personal queries, administration, data patching. |
-| [13-dereth-network.md](13-dereth-network.md) | How a world on the Dereth Network uses the retail messages: addresses, stand-in ids, `@dn`, the Global room, remote friends. |
+| [13-dereth-network.md](13-dereth-network.md) | How a world on the Dereth Network uses the retail messages: addresses, stand-in ids, `@dn`, the Global room, remote friends, the hub's world list. |
 
 ## How to read these pages
 

@@ -287,7 +287,7 @@ impl<S: Shell> App<S> {
             .unwrap_or_else(|| name(99_999))
     }
 
-    /// `--capture-at` and `--set-at`, at the top of a frame. A picture is taken once its frame has
+    /// `--capture-at`, `--set-at` and `--perf-capture-at`, at the top of a frame. A picture is taken once its frame has
     /// been drawn, so it is the last presented frame; a setting is made as its frame starts, the
     /// way an options page's change is, and its owner applies it in this frame's drains.
     pub(super) fn scripted_use_time(&mut self) {
@@ -295,6 +295,7 @@ impl<S: Shell> App<S> {
         if self.cfg.capture_at.is_empty()
             && self.cfg.set_at.is_empty()
             && self.cfg.action_at.is_empty()
+            && self.cfg.perf_capture_at.is_empty()
         {
             return;
         }
@@ -326,6 +327,14 @@ impl<S: Shell> App<S> {
             self.scripted_actions
                 .push(pyreal_client_contract::actions::ActionId(action));
         }
+        let starting = drawn + 1;
+        let captures = self
+            .cfg
+            .perf_capture_at
+            .iter()
+            .filter(|(f, _)| *f == starting);
+        self.scripted_perf_captures
+            .extend(captures.map(|&(_, frames)| (starting, frames)));
         let settings: Vec<String> = self
             .cfg
             .set_at

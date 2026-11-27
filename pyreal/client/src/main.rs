@@ -128,6 +128,14 @@ fn run_with(
     // The art pack chosen over the base pack (none by default), or the one `PYREAL_ART_PACK`
     // names.
     let mut packs = pyreal_client::art_packs::ArtPacks::open(&settings);
+    // Report a Bug, sent to the service a release build names.
+    let mut reports = pyreal_client::bug_report::BugReports::open(
+        &settings,
+        pyreal_desktop::folders::crash_log_dir(
+            <pyreal_client::Pyreal as pyreal_desktop::Product>::SETTINGS_DIR_NAME,
+        ),
+        pyreal_client::bug_report::REPORT_URL,
+    );
     // The old Dereth client's profile beside the old launcher's folder (none for a run given its
     // own settings folder).
     let older = pyreal_desktop::folders::legacy_launcher_dir()
@@ -158,6 +166,7 @@ fn run_with(
         door
     });
     let capture = cfg.capture.clone();
+    let frame_times = cfg.frame_times.clone();
     let headless = cfg.headless;
     let linger = cfg.linger;
     let scene = cfg.scene_config();
@@ -173,7 +182,6 @@ fn run_with(
     let want_world = cfg.world;
     let cfg_connect = cfg.will_connect();
     let host = cfg.host.clone();
-    let account = cfg.account_name().to_owned();
     // The plugins the player installs, offered with the run's own: before any world only.
     let mut shelf = door.is_some().then(|| {
         pyreal_client::plugin_shelf::PluginShelf::open(
@@ -262,8 +270,9 @@ fn run_with(
 
     if cfg_connect {
         // The connection step keeps the UI alive until the link reaches Connected; `App::run`
-        // owns that frame loop. This branch therefore only reports which server was selected.
-        tracing::info!("connecting to {host} as {account}");
+        // owns that frame loop. This branch therefore only reports which server was selected, never
+        // the account.
+        tracing::info!("connecting to {host}");
     }
 
     // The one sound that proves the device path end to end: the UI button-press sound out of the UI
@@ -292,6 +301,8 @@ fn run_with(
                 shelf.step(&mut app, plugins.as_mut());
             }
             packs.step(&mut app);
+            pyreal_client::import_export::step(&mut app);
+            reports.step(&mut app, door.as_ref());
             frame += 1;
         }
         app.state = pyreal_client_runtime::app::AppState::ShuttingDown;
@@ -319,6 +330,8 @@ fn run_with(
                 shelf.step(&mut app, plugins.as_mut());
             }
             packs.step(&mut app);
+            pyreal_client::import_export::step(&mut app);
+            reports.step(&mut app, door.as_ref());
         }
         app.state = pyreal_client_runtime::app::AppState::ShuttingDown;
         app.frames_drawn()
@@ -331,6 +344,8 @@ fn run_with(
                 shelf.step(&mut app, plugins.as_mut());
             }
             packs.step(&mut app);
+            pyreal_client::import_export::step(&mut app);
+            reports.step(&mut app, Some(&*door));
             // A session on other data files gives the plugins those files and its world's policy.
             if app.store_generation() != files {
                 files = app.store_generation();
@@ -365,6 +380,8 @@ fn run_with(
         let mut frame = 0u64;
         app.run_each(|app| {
             packs.step(app);
+            pyreal_client::import_export::step(app);
+            reports.step(app, None);
             frame += 1;
             if let (Some(n), Some(path)) = (every, &capture) {
                 if frame.is_multiple_of(n) {
@@ -378,6 +395,11 @@ fn run_with(
         })
     };
     app.log_run_report(frames, cfg_connect);
+    if let Some(path) = frame_times {
+        if let Err(e) = std::fs::write(&path, app.renderer().times.table()) {
+            tracing::warn!("--frame-times {}: {e}", path.display());
+        }
+    }
 
     if let Some(path) = capture.filter(|_| !captured) {
         if !headless {

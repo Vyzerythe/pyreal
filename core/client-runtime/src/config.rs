@@ -259,6 +259,8 @@ pub struct Config {
     /// `--capture <path>`: write the last frame as a PNG; with `--enter-world` and `--linger`, the
     /// frame half a second before the run logs off, so the capture is of the world.
     pub capture: Option<PathBuf>,
+    /// `--frame-times <path>`: write every frame's period and GPU span, ms, as a table at the end.
+    pub frame_times: Option<PathBuf>,
     /// `--capture-at <frame>:<path>`, any number of times: once that many frames have been drawn,
     /// write the last of them as a PNG, so one run can record a picture before and after a change.
     /// Like `--capture` it reads the offscreen target and needs `--headless`.
@@ -272,6 +274,9 @@ pub struct Config {
     /// (a key-map name, such as `ToggleAllegiancePanel`) happens as if its key had been pressed, so
     /// a run can open a window or work a toggle part way through.
     pub action_at: Vec<(u64, u32)>,
+    /// `--perf-capture-at <frame>:<frames>`, any number of times: as that frame starts, begin a
+    /// performance capture (`@perfcapture`) of that many frames, saved beside the preferences file.
+    pub perf_capture_at: Vec<(u64, u32)>,
     /// `--no-console`: do not borrow the console of the terminal the client was started from, so
     /// the run is silent even there. (A console is never created, with or without it.)
     ///
@@ -612,9 +617,11 @@ impl Default for Config {
             headless: false,
             frames: None,
             capture: None,
+            frame_times: None,
             capture_at: Vec::new(),
             set_at: Vec::new(),
             action_at: Vec::new(),
+            perf_capture_at: Vec::new(),
             console: true,
             dat_dir: default_dat_dir(),
             art_pack: None,
@@ -756,6 +763,11 @@ const REBUILD_SWITCHES: &[Switch] = &[
         short: None,
         arity: Arity::Required,
     },
+    Switch {
+        long: "frame-times",
+        short: None,
+        arity: Arity::Required,
+    },
     // Silence even for a run started from a terminal, whose console the client otherwise borrows.
     Switch {
         long: "no-console",
@@ -806,6 +818,12 @@ const REBUILD_SWITCHES: &[Switch] = &[
     // An action part way through a run, as if its key had been pressed.
     Switch {
         long: "action-at",
+        short: None,
+        arity: Arity::Required,
+    },
+    // A performance capture part way through a run.
+    Switch {
+        long: "perf-capture-at",
         short: None,
         arity: Arity::Required,
     },
@@ -1521,6 +1539,7 @@ impl Config {
         self.say.clear();
         self.set_at.clear();
         self.action_at.clear();
+        self.perf_capture_at.clear();
         self.capture_at.clear();
         self.use_targets.clear();
         let mut i = 0usize;
@@ -1706,6 +1725,7 @@ impl Config {
                 );
             }
             "capture" => self.capture = Some(PathBuf::from(v)),
+            "frame-times" => self.frame_times = Some(PathBuf::from(v)),
             // Recorded only; `main` has already acted on it. See [`Config::console`].
             "no-console" => self.console = false,
             // Acted on by `main` before the parse (see [`crash_test_in_argv`]); nothing to record.
@@ -1755,6 +1775,20 @@ impl Config {
                         ))
                     })?;
                 self.action_at.push((frame, action));
+            }
+            "perf-capture-at" => {
+                let (frame, frames) = v
+                    .split_once(':')
+                    .and_then(|(f, n)| {
+                        Some((f.trim().parse::<u64>().ok()?, n.trim().parse::<u32>().ok()?))
+                    })
+                    .filter(|(_, n)| *n > 0)
+                    .ok_or_else(|| {
+                        ConfigError::new(format!(
+                            "bad --perf-capture-at value {v:?}: expected <frame>:<frames>"
+                        ))
+                    })?;
+                self.perf_capture_at.push((frame, frames));
             }
             "capture-at" => {
                 let (frame, path) = v

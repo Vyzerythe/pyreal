@@ -4,7 +4,8 @@ The workspace's programs include `xtask/`, `art/`, `engine-view/` and `gpu-probe
 are crates like any other, but they are things people run, so each has its own section. Every
 check and runner is Rust, reached through `cargo xtask`. Two scripts sit beside them:
 `screenshots/capture.py`, which draws the screenshot library, and `report_library.py`, which
-draws the report library's places. The plugin tools live with the Dereth project
+draws the report library's places, and `setting-costs/sweep.py`, which times each graphics setting
+against all of them at their top. The plugin tools live with the Dereth project
 (<https://github.com/jacobjohnston/dereth>).
 `sweep-timings/` holds the recorded per-test times the sweep deals shards by.
 

@@ -77,6 +77,10 @@ pub struct PerfCapture {
     rows: String,
     /// Each frame's time, milliseconds.
     frame_ms: Vec<f32>,
+    /// A capture of this many frames rather than of its seconds (`--perf-capture-at`).
+    frames_wanted: Option<usize>,
+    /// The file's name, in place of the time it finished.
+    pub name: Option<String>,
 }
 
 /// What a finished capture found.
@@ -145,6 +149,18 @@ impl PerfCapture {
             report,
             rows: String::new(),
             frame_ms: Vec::new(),
+            frames_wanted: None,
+            name: None,
+        }
+    }
+
+    /// A capture of `frames` frames, saved as `name`.
+    #[must_use]
+    pub fn of_frames(frames: u32, window: u32, report: String, name: String) -> Self {
+        Self {
+            frames_wanted: usize::try_from(frames).ok(),
+            name: Some(name),
+            ..Self::new(0, window, report)
         }
     }
 
@@ -157,6 +173,9 @@ impl PerfCapture {
             return false;
         };
         record(self);
+        if let Some(n) = self.frames_wanted {
+            return self.frame_ms.len() >= n;
+        }
         // A microsecond's grace, so seconds made of whole steps of a stepped clock end on the
         // step that completes them.
         now - started >= self.seconds - 1e-6
@@ -223,7 +242,14 @@ impl PerfCapture {
         for (name, value) in context {
             let _ = writeln!(out, "# {name}: {}", value.replace(['\r', '\n'], " "));
         }
-        let _ = writeln!(out, "# seconds: {}", self.seconds);
+        match self.frames_wanted {
+            Some(n) => {
+                let _ = writeln!(out, "# frames asked for: {n}");
+            }
+            None => {
+                let _ = writeln!(out, "# seconds: {}", self.seconds);
+            }
+        }
         let _ = writeln!(out, "# frames: {}", s.frames);
         let _ = writeln!(
             out,
@@ -318,6 +344,19 @@ mod tests {
             table[2]
         );
         assert!(text.contains("# gpu: a card\n"));
+    }
+
+    #[test]
+    fn a_capture_of_frames_ends_when_it_has_recorded_them_whatever_they_took() {
+        let mut c =
+            PerfCapture::of_frames(3, 0, String::new(), "perf-capture-frame000010.csv".into());
+        let steps = [0.0; STEPS];
+        assert!(!c.frame(1.0, |_| unreachable!("the first frame only starts it")));
+        assert!(!c.frame(1.5, |c| c.record(0.5, &steps, None)));
+        assert!(!c.frame(9.0, |c| c.record(7.5, &steps, None)));
+        assert!(c.frame(9.1, |c| c.record(0.1, &steps, None)));
+        assert_eq!(c.frames(), 3);
+        assert!(c.file_text(&[]).contains("# frames asked for: 3\n"));
     }
 
     #[test]

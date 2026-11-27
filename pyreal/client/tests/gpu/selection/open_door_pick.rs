@@ -682,6 +682,13 @@ mod in_the_doorway {
         .unwrap_or_else(|e| panic!("the gpu tier needs a headless App on a software device: {e}"));
         app.start_shell().expect("UI shell");
         crate::common::app::game_screen(&mut app);
+        // A new player's Key Layout question is modal and would take every hover; answer it.
+        app.shell_mut()
+            .horizon_mut()
+            .expect("the interface is up")
+            .ui
+            .options
+            .key_layout = Some(pyreal_horizon::options::KeyLayout::Modern);
         app.load_static_scene(SceneConfig {
             landblock: ACADEMY,
             start_cell: Some(origin.cell),

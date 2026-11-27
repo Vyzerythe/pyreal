@@ -1,4 +1,4 @@
-//! Lists a setup's lights and parts, with each part's surfaces, their types and pictures.
+//! Lists a setup's default animation, placements, lights and parts, with each part's surfaces, their types and pictures.
 //!
 //! Usage: `setup_probe DAT_DIR SETUP...` (SETUP as 0x020005DA).
 
@@ -29,7 +29,20 @@ fn main() {
             println!("{s}: no setup");
             continue;
         };
-        println!("setup {:#010X}: {} parts", id.0, setup.parts.len());
+        println!(
+            "setup {:#010X}: {} parts, default animation {:#010X}",
+            id.0,
+            setup.parts.len(),
+            setup.default_anim_id.0
+        );
+        for (k, p) in &setup.placement_frames {
+            let at: Vec<String> = p
+                .frames
+                .iter()
+                .map(|f| format!("[{:.2} {:.2} {:.2}]", f.origin.x, f.origin.y, f.origin.z))
+                .collect();
+            println!("  placement {k}: {}", at.join(" "));
+        }
         for (k, l) in &setup.lights {
             println!("  light {k}: {l:?}");
         }

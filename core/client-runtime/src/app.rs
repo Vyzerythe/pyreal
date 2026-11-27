@@ -709,8 +709,11 @@ pub struct App<S: Shell> {
     /// The travel: journeys for the player's character, asked for by the frame hook or
     /// `--nav-proof`, and this world's portal knowledge.
     pub travel: crate::travel::Travel,
-    /// What the travel told at its last step, for the frame hook and `--nav-proof`.
+    /// What the travel told at its last step, for the frame hook, the interface and `--nav-proof`.
     pub travel_status: crate::travel::TravelStatus,
+    /// How many journeys the interface has asked for: their ids are this with
+    /// [`crate::travel::NATIVE_TRIP`] set, apart from the plugins'.
+    native_trips: u64,
     /// The spell table, read for the travel once a world is entered: which spells are recalls.
     nav_spells: Option<std::sync::Arc<pyreal_assets::tables::SpellTable>>,
     /// The Training Academy's landblocks, read for the travel once a world is entered.
@@ -805,6 +808,8 @@ pub struct App<S: Shell> {
     scripted_preferences: Vec<(&'static str, pyreal_client_contract::PrefValue)>,
     /// Actions `--action-at` presses this frame, for the front end to press as its keys would.
     pub(crate) scripted_actions: Vec<pyreal_client_contract::actions::ActionId>,
+    /// Captures `--perf-capture-at` begins this frame: its frame and how many frames each records.
+    scripted_perf_captures: Vec<(u64, u32)>,
     /// How many frames [`Self::frame`] has begun, which is what `--set-at` and `--capture-at`
     /// count.
     frames_begun: u64,

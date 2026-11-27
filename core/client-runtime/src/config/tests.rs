@@ -211,6 +211,14 @@ fn a_run_can_set_a_preference_and_take_a_picture_part_way_through() {
     assert!(parse(&["--capture-at", "5:"]).is_err());
 }
 
+/// `--frame-times` names the file the run's frame times go to.
+#[test]
+fn a_run_can_name_a_file_for_its_frame_times() {
+    let c = parse(&["--frame-times", "times.tsv"]).expect("parses");
+    assert_eq!(c.frame_times, Some(PathBuf::from("times.tsv")));
+    assert_eq!(parse(&[]).expect("parses").frame_times, None);
+}
+
 /// `--action-at` collects a frame and an action named as a key map names it; a name no action
 /// has is refused.
 #[test]
@@ -219,6 +227,22 @@ fn a_run_can_press_an_action_part_way_through() {
     assert_eq!(c.action_at, [(7, 0x1000_000E)]);
     assert!(parse(&["--action-at", "7:NoSuchAction"]).is_err());
     assert!(parse(&["--action-at", "seven:ToggleAllegiancePanel"]).is_err());
+}
+
+/// `--perf-capture-at` collects a frame and how many frames to record; no count is refused.
+#[test]
+fn a_run_can_record_a_performance_capture_part_way_through() {
+    let c = parse(&[
+        "--perf-capture-at",
+        "300:600",
+        "--perf-capture-at",
+        "1200:600",
+    ])
+    .expect("parses");
+    assert_eq!(c.perf_capture_at, [(300, 600), (1200, 600)]);
+    assert!(parse(&["--perf-capture-at", "300"]).is_err());
+    assert!(parse(&["--perf-capture-at", "300:0"]).is_err());
+    assert!(parse(&["--perf-capture-at", "x:600"]).is_err());
 }
 
 /// `--era` names the era the server's world plays; an unknown name is refused.
