@@ -3,6 +3,14 @@
 
 mod commerce;
 mod details;
+mod filter;
+mod group;
 mod inventory;
+mod looted;
 mod marks;
+mod menu;
 mod packs;
+mod paste;
+mod scrolls;
+mod sort;
+mod tidy;

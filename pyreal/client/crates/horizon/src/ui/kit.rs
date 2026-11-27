@@ -179,3 +179,49 @@ impl ScrollList {
         p.list.pop_clip();
     }
 }
+
+/// A glyph, and a word beside it unless `word` is empty, in the middle of the button `r`, in the
+/// button's own label colour and size: greyed when not `enabled`, gold when `lit`. Drawn over a
+/// button with no label of its own.
+pub fn glyph_label(
+    p: &mut Painter<'_>,
+    ctx: &Ctx<'_>,
+    r: Rect,
+    glyph: crate::ui::hud::glyphs::Glyph,
+    word: &str,
+    enabled: bool,
+    lit: bool,
+) {
+    let k = p.scale;
+    let pal = *p.art.palette();
+    let colour = if !enabled {
+        pal.label_disabled
+    } else if lit {
+        pal.label_lit
+    } else {
+        pal.label
+    };
+    let style =
+        crate::ui::paint::TextStyle::new(crate::art::Family::Body, 14.0, colour).edge(pal.edge);
+    let side = if word.is_empty() { 16.0 } else { 18.0 } * k;
+    let gap = if word.is_empty() { 0.0 } else { 4.0 * k };
+    let w = p.measure(&style, word);
+    let pressed = if enabled && ctx.input.hover(&r) && ctx.input.down[0] {
+        1.0
+    } else {
+        0.0
+    };
+    let x = r.x + (r.w - side - gap - w) / 2.0;
+    let y = r.y + (r.h - side) / 2.0 + pressed;
+    crate::ui::hud::glyphs::draw_edged(
+        p,
+        glyph,
+        Rect::new(x, y, side, side),
+        colour,
+        0xFF00_0000,
+        k.round().max(1.0),
+        true,
+    );
+    let text = Rect::new(x + side + gap, r.y + pressed, w + 2.0, r.h);
+    p.text_in(&style, text, crate::ui::paint::Align::Left, word);
+}

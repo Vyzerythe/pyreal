@@ -1,10 +1,11 @@
 //! The inventory's search and the Keep and Junk marks: what the search matches, the marks kept
 //! in the character's file, the question before a Keep item goes, and the vendor's Add Junk.
 
+use pyreal_client_contract::actions::pyreal::{MARK_JUNK, MARK_KEEP};
 use pyreal_client_contract::view::{DropTarget, SellSafety, ShopView, SlotDecoration};
 use pyreal_client_contract::UiRequest;
 use pyreal_horizon::draw::Rect;
-use pyreal_horizon::ui::game::{GameState, Item};
+use pyreal_horizon::ui::game::{GameState, Item, Target};
 use pyreal_horizon::ui::input::vk;
 use pyreal_horizon::ui::kit::Drop;
 use pyreal_horizon::ui::panels::marks::{self, Mark, Marks};
@@ -172,6 +173,47 @@ fn the_search_dims_what_does_not_match_and_marks_the_packs_with_a_match() {
 }
 
 #[test]
+fn a_keep_item_shows_a_green_check_and_a_junk_item_a_red_trash_can_at_the_tiles_top_right() {
+    let state = carrying();
+    let mut h = open(&state, &[WindowId::Inventory]);
+    h.ui.windows
+        .marks
+        .set(&held(&state, SWORD), Some(Mark::Keep));
+    h.ui.windows.marks.set(&held(&state, BAG), Some(Mark::Junk));
+    h.frame(&state);
+    let (sword, helm, bag) = (zone(&h, slot(0)), zone(&h, slot(1)), zone(&h, slot(2)));
+    let drawn = |tile: Rect, colour: u32| -> Vec<Rect> {
+        h.list
+            .quads
+            .iter()
+            .filter(|q| q.tex.is_none() && q.colour == colour && tile.contains(q.dst.x, q.dst.y))
+            .map(|q| q.dst)
+            .collect()
+    };
+    let (green, red) = (0xFF50_D860, 0xFFE8_4040);
+    for (tile, colour, other) in [(sword, green, red), (bag, red, green)] {
+        let mark = drawn(tile, colour);
+        assert!(!mark.is_empty(), "the mark is drawn");
+        assert!(drawn(tile, other).is_empty(), "and not the other one");
+        // In the top right, clear of the stack count and the gauge along the foot.
+        for q in &mark {
+            assert!(q.x >= tile.x + tile.w / 2.0 - 1.0, "right half: {q:?}");
+            assert!(q.bottom() <= tile.y + tile.w / 2.0 + 1.0, "top half: {q:?}");
+        }
+        // Edged in black round it.
+        let edge = h.list.quads.iter().any(|q| {
+            q.tex.is_none()
+                && q.colour == 0xFF00_0000
+                && mark
+                    .iter()
+                    .any(|m| (m.y - q.dst.y).abs() < 0.5 && q.dst.x < m.x)
+        });
+        assert!(edge, "a dark edge");
+    }
+    assert!(drawn(helm, green).is_empty() && drawn(helm, red).is_empty());
+}
+
+#[test]
 fn marks_are_kept_in_the_characters_file_and_read_back() {
     let dir = scratch("file");
     let state = carrying();
@@ -303,7 +345,7 @@ fn ctrl_and_right_click_opens_the_item_menu_to_mark_an_item() {
         .targets
         .iter()
         .map(|t| t.rect)
-        .filter(|r| (r.h - 26.0).abs() < 0.5 && r.y > menu.y)
+        .filter(|r| (r.h - 26.0).abs() < 0.5 && r.w > 40.0 && r.y > menu.y)
         .collect();
     rows.sort_by(|a, b| a.y.partial_cmp(&b.y).unwrap());
     let junk = rows[rows.len() - 1];
@@ -539,6 +581,8 @@ fn the_sell_tab_asks_for_appraisals_of_junk_items_not_yet_appraised() {
         ..ShopView::default()
     });
     let mut h = Harness::new(Default::default());
+    // Only this ask is counted, so looted items are not assessed on their own.
+    h.ui.options.assess_looted = false;
     h.frame(&state);
     h.ui.windows.marks.set(&held(&state, BAG), Some(Mark::Junk));
     h.ui.windows
@@ -563,5 +607,202 @@ fn the_sell_tab_asks_for_appraisals_of_junk_items_not_yet_appraised() {
         asked,
         [HELM, BAG],
         "each once; the gem is already appraised"
+    );
+}
+
+/// The item `id`'s mark.
+fn mark_of(h: &Harness, state: &GameState, id: ObjectId) -> Option<Mark> {
+    h.ui.windows.marks.get(&held(state, id))
+}
+
+/// A key's action, as the key map hands it on.
+fn key(h: &mut Harness, state: &GameState, action: u32) {
+    h.input.actions.push(action);
+    h.frame(state);
+}
+
+/// Selecting `id`, as the game reports it.
+fn selecting(state: &GameState, id: ObjectId) -> GameState {
+    GameState {
+        target: Some(Target {
+            id,
+            ..Target::default()
+        }),
+        ..state.clone()
+    }
+}
+
+#[test]
+fn the_mark_keys_mark_the_selected_item_and_take_the_mark_off_again() {
+    assert!(pyreal_horizon::ui::takes_action(MARK_KEEP.0));
+    assert!(pyreal_horizon::ui::takes_action(MARK_JUNK.0));
+    let state = selecting(&carrying(), SWORD);
+    let mut h = open(&state, &[WindowId::Inventory]);
+    key(&mut h, &state, MARK_KEEP.0);
+    assert_eq!(mark_of(&h, &state, SWORD), Some(Mark::Keep));
+    key(&mut h, &state, MARK_JUNK.0);
+    assert_eq!(
+        mark_of(&h, &state, SWORD),
+        Some(Mark::Junk),
+        "Junk takes Keep's place"
+    );
+    key(&mut h, &state, MARK_JUNK.0);
+    assert_eq!(
+        mark_of(&h, &state, SWORD),
+        None,
+        "the same key again takes it off"
+    );
+    // With nothing selected, nothing is marked.
+    let none = carrying();
+    h.frame(&none);
+    key(&mut h, &none, MARK_KEEP.0);
+    assert!(h.ui.windows.marks.all().is_empty());
+}
+
+#[test]
+fn a_mark_key_with_a_group_picked_marks_the_whole_group() {
+    let state = selecting(&carrying(), HELM);
+    let mut h = open(&state, &[WindowId::Inventory]);
+    h.ui.windows.picked = vec![SWORD, BAG];
+    h.frame(&state);
+    key(&mut h, &state, MARK_JUNK.0);
+    assert_eq!(mark_of(&h, &state, SWORD), Some(Mark::Junk));
+    assert_eq!(mark_of(&h, &state, BAG), Some(Mark::Junk));
+    assert_eq!(
+        mark_of(&h, &state, HELM),
+        None,
+        "the group, as its rims show"
+    );
+    key(&mut h, &state, MARK_JUNK.0);
+    assert_eq!(
+        mark_of(&h, &state, SWORD),
+        None,
+        "again takes it off them all"
+    );
+    assert_eq!(mark_of(&h, &state, BAG), None);
+}
+
+/// The Keep and Junk buttons, left to right: the inventory's square buttons between Tidy and
+/// Filter.
+fn mark_buttons(h: &Harness) -> Vec<Rect> {
+    let mut r: Vec<Rect> = h
+        .input
+        .nav
+        .last
+        .targets
+        .iter()
+        .map(|t| t.rect)
+        .filter(|r| (r.w - 34.0).abs() < 0.5 && (r.h - 26.0).abs() < 0.5)
+        .collect();
+    // The header's row: the Loot Sorting button at the foot is as large.
+    let top = r.iter().map(|b| b.y).fold(f32::MAX, f32::min);
+    r.retain(|b| (b.y - top).abs() < 0.5);
+    r.sort_by(|a, b| a.x.partial_cmp(&b.x).unwrap());
+    if r.len() == 4 {
+        r.remove(3);
+        r.remove(0);
+    }
+    r
+}
+
+fn click(h: &mut Harness, state: &GameState, r: Rect) {
+    let (x, y) = centre(r);
+    h.move_to(x, y);
+    h.frame(state);
+    h.press();
+    h.frame(state);
+    h.release();
+    h.frame(state);
+}
+
+#[test]
+fn the_keep_and_junk_buttons_mark_the_selection_and_again_take_the_mark_off() {
+    let state = selecting(&carrying(), HELM);
+    let mut h = open(&state, &[WindowId::Inventory]);
+    let buttons = mark_buttons(&h);
+    assert_eq!(buttons.len(), 2, "Keep and Junk beside Filter: {buttons:?}");
+    let (keep, junk) = (buttons[0], buttons[1]);
+    click(&mut h, &state, keep);
+    assert_eq!(mark_of(&h, &state, HELM), Some(Mark::Keep));
+    click(&mut h, &state, keep);
+    assert_eq!(mark_of(&h, &state, HELM), None);
+    click(&mut h, &state, junk);
+    assert_eq!(mark_of(&h, &state, HELM), Some(Mark::Junk));
+    // A group takes the mark on every item.
+    h.ui.windows.picked = vec![SWORD, BAG];
+    h.frame(&state);
+    click(&mut h, &state, keep);
+    assert_eq!(mark_of(&h, &state, SWORD), Some(Mark::Keep));
+    assert_eq!(mark_of(&h, &state, BAG), Some(Mark::Keep));
+    assert_eq!(mark_of(&h, &state, HELM), Some(Mark::Junk));
+    // The group bar has the pair too, lower down and as tall as its other buttons.
+    let bar: Vec<Rect> = h
+        .input
+        .nav
+        .last
+        .targets
+        .iter()
+        .map(|t| t.rect)
+        .filter(|r| (r.w - 34.0).abs() < 0.5 && (r.h - 28.0).abs() < 0.5 && r.y > keep.y)
+        .collect();
+    assert_eq!(bar.len(), 2, "Keep and Junk on the group bar: {bar:?}");
+    let bar_junk = if bar[0].x > bar[1].x { bar[0] } else { bar[1] };
+    click(&mut h, &state, bar_junk);
+    assert_eq!(mark_of(&h, &state, SWORD), Some(Mark::Junk));
+    assert_eq!(mark_of(&h, &state, BAG), Some(Mark::Junk));
+    click(&mut h, &state, keep);
+    // With nothing selected, they do nothing.
+    let none = carrying();
+    h.ui.windows.picked.clear();
+    h.frame(&none);
+    click(&mut h, &none, junk);
+    assert_eq!(mark_of(&h, &state, SWORD), Some(Mark::Keep));
+}
+
+#[test]
+fn a_mark_key_marks_the_selected_item_with_the_pointer_resting_on_another() {
+    let state = selecting(&carrying(), HELM);
+    let mut h = open(&state, &[WindowId::Inventory]);
+    // The helm is selected; the pointer has drifted onto the sword beside it.
+    let (x, y) = centre(zone(&h, slot(0)));
+    h.move_to(x, y);
+    h.frame(&state);
+    key(&mut h, &state, MARK_JUNK.0);
+    assert_eq!(
+        mark_of(&h, &state, HELM),
+        Some(Mark::Junk),
+        "the selected helm"
+    );
+    assert_eq!(
+        mark_of(&h, &state, SWORD),
+        None,
+        "not the sword under the pointer"
+    );
+}
+
+#[test]
+fn a_mark_key_marks_the_selected_item_after_the_pack_shifts_under_the_pointer() {
+    let state = selecting(&carrying(), SWORD);
+    let mut h = open(&state, &[WindowId::Inventory]);
+    let (x, y) = centre(zone(&h, slot(0)));
+    h.move_to(x, y);
+    h.frame(&state);
+    // The sword goes into the sack (loot sorting, say) and the helm moves up into its slot,
+    // under the pointer that has not moved.
+    let mut moved = state.clone();
+    let sword = moved.pack.remove(0);
+    moved.side_packs[0].1.push(sword);
+    h.frame(&moved);
+    h.frame(&moved);
+    key(&mut h, &moved, MARK_JUNK.0);
+    assert_eq!(
+        mark_of(&h, &moved, SWORD),
+        Some(Mark::Junk),
+        "the selected sword"
+    );
+    assert_eq!(
+        mark_of(&h, &moved, HELM),
+        None,
+        "not the helm now under the pointer"
     );
 }

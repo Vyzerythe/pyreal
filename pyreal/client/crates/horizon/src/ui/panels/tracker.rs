@@ -19,6 +19,9 @@ use crate::ui::kit::{self, Ctx};
 use crate::ui::paint::{Align, Painter, TextStyle};
 use crate::ui::Outcome;
 
+/// The settings file's key for a notice when any quest timer is ready, pinned or not.
+pub const NOTICES_ALL_KEY: &str = "quest-notices-all";
+
 /// The most pins kept.
 pub const MAX_PINS: usize = 10;
 
@@ -128,6 +131,10 @@ pub struct Tracker {
     rent_seen: bool,
     /// The rows as last drawn, with where.
     drawn: Vec<(Rect, Option<Pin>)>,
+    /// A notice comes for every quest timer that is ready, and the game's clock it was last
+    /// looked at.
+    pub notify_all: bool,
+    last_clock: Option<f64>,
 }
 
 /// The file, in the settings folder, a character's pins are kept in.
@@ -468,6 +475,24 @@ impl Tracker {
         if changed {
             self.save();
         }
+        // Every other quest timer that ran out since the last look, when asked for.
+        let before = self.last_clock.replace(state.clock);
+        if let Some(before) =
+            before.filter(|_| self.notify_all && state.allows_feature(super::journal::QUEST_TIMERS))
+        {
+            let ran_out = |at: f64| before < at && at <= state.clock;
+            let pinned = |pin: &Pin| self.pins.iter().any(|p| p.pin == *pin);
+            for q in &state.journal.quests {
+                if q.ready_at.is_some_and(ran_out) && !pinned(&Pin::Quest(q.name.clone())) {
+                    ready_now.push(format!("{} is ready.", q.title));
+                }
+            }
+            for h in &state.journal.heard {
+                if ran_out(h.ready_at) && !pinned(&Pin::Heard(h.title.clone())) {
+                    ready_now.push(format!("{} is ready.", h.title));
+                }
+            }
+        }
         for text in ready_now {
             self.notice(text, now);
         }
@@ -577,11 +602,13 @@ impl Windows {
         let rows = self.tracker.rows(state);
         let heading =
             TextStyle::new(Family::Body, 12.0, ctx.colours.heading()).edge(ctx.colours.edge());
+        self.tracker_bottom = None;
         if rows.is_empty() {
             if self.is_open(WindowId::Layout) {
                 let r = Rect::new(x, y, WIDTH * k, 30.0 * k);
                 kit::plain_ground(p, r);
                 p.text_in(&heading, r.offset(10.0 * k, 0.0), Align::Left, TITLE);
+                self.tracker_bottom = Some(r.bottom());
             }
             return None;
         }
@@ -591,6 +618,7 @@ impl Windows {
         #[allow(clippy::cast_precision_loss)]
         let h = (24.0 + ROW * rows.len() as f32 + 6.0) * k;
         let ground = Rect::new(x, y, WIDTH * k, h);
+        self.tracker_bottom = Some(ground.bottom());
         kit::plain_ground(p, ground);
         if ctx.over(&ground) && (ctx.input.pressed[0] || ctx.input.pressed[1]) {
             ctx.input.captured = true;
@@ -723,6 +751,39 @@ impl Windows {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn with_notices_for_every_timer_an_unpinned_quest_ready_gets_one() {
+        use pyreal_client_contract::journal::QuestTimerView;
+        let mut state = GameState {
+            in_world: true,
+            name: "Ardent".into(),
+            clock: 100.0,
+            ..GameState::default()
+        };
+        state.journal.quests = vec![QuestTimerView {
+            name: "colosseum".into(),
+            title: "Colosseum".into(),
+            min_delta: 100,
+            ready_at: Some(105.0),
+            ..QuestTimerView::default()
+        }];
+        let mut quiet = Tracker::default();
+        let mut told = Tracker {
+            notify_all: true,
+            ..Tracker::default()
+        };
+        for t in [&mut quiet, &mut told] {
+            t.follow(&state, 0.0);
+        }
+        state.clock = 110.0;
+        for t in [&mut quiet, &mut told] {
+            t.follow(&state, 1.0);
+        }
+        assert!(quiet.notices().is_empty());
+        assert_eq!(told.notices().len(), 1);
+        assert_eq!(told.notices()[0].0, "Colosseum is ready.");
+    }
 
     #[test]
     fn the_pins_read_back_what_they_wrote() {

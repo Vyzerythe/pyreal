@@ -1,10 +1,13 @@
 //! Containment, slots, the request senders, wield/wear legality and salvage.
 
+pub mod counts;
 pub mod equip;
 /// Loot All over the open ground container.
+pub mod item_run;
 pub mod loot_all;
 pub mod requests;
 pub mod salvage;
+pub mod scrolls;
 /// `INVENTORY_LOC` and the slot tables. Lives in [`pyreal_rules::slots`].
 use pyreal_rules::slots;
 pub mod targeted_use;

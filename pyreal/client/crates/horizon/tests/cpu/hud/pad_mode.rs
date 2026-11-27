@@ -342,9 +342,9 @@ fn x_on_an_item_in_gamepad_mode_opens_its_options_and_split_opens_the_split_box(
         .collect();
     entries.sort_by(|a, b| a.y.total_cmp(&b.y));
     // Use, Give (greyed: nobody selected, but still a place to rest), Drop, Split, Examine,
-    // Set as Target, Set to Hotbar, Mark as Keep, Mark as Junk; no Equip, as nothing says the
-    // thing can be worn.
-    assert_eq!(entries.len(), 9);
+    // Paste to Chat, Set as Target, Set to Hotbar, Add to Group, Count on Screen, Sort Into,
+    // Mark as Keep, Mark as Junk; no Equip, as nothing says the thing can be worn.
+    assert_eq!(entries.len(), 13);
     assert_eq!(
         snap.home_in(top).map(|t| t.rect),
         Some(entries[0]),
@@ -360,7 +360,7 @@ fn x_on_an_item_in_gamepad_mode_opens_its_options_and_split_opens_the_split_box(
     );
     assert_eq!(
         cursor.focus.map(|t| t.rect),
-        Some(entries[8]),
+        entries.last().copied(),
         "to the last"
     );
     // Give, greyed, does nothing.

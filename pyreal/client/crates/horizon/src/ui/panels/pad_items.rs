@@ -53,6 +53,25 @@ pub enum ItemAct {
     MarkKeep,
     MarkJunk,
     ClearMark,
+    /// Tidy a pack, or stop the tidy going.
+    TidyPack,
+    StopTidying,
+    /// Pick it into the group the bar under the pack acts on, or take it out.
+    AddToGroup,
+    TakeFromGroup,
+    /// Put it on Item Counts, or take it off.
+    CountOnScreen,
+    StopCounting,
+    /// Make a rule sending it, or its kind, to a side pack.
+    SortInto,
+    /// The Loot Sorting panel, from a side pack.
+    SortRules,
+    /// Give a side pack a name of its own.
+    Rename,
+    /// Put its name and main numbers on the chat line.
+    PasteToChat,
+    /// Read every scroll carried whose spell is unknown.
+    LearnAll,
 }
 
 impl ItemAct {
@@ -79,6 +98,45 @@ impl ItemAct {
             Self::MarkKeep => "Mark as Keep",
             Self::MarkJunk => "Mark as Junk",
             Self::ClearMark => "Clear Mark",
+            Self::TidyPack => "Tidy Pack",
+            Self::StopTidying => "Stop Tidying",
+            Self::AddToGroup => "Add to Group",
+            Self::TakeFromGroup => "Take from Group",
+            Self::CountOnScreen => "Count on Screen",
+            Self::StopCounting => "Stop Counting",
+            Self::SortInto => "Sort Into",
+            Self::SortRules => "Loot Sorting",
+            Self::Rename => "Rename",
+            Self::PasteToChat => "Paste to Chat",
+            Self::LearnAll => "Learn All New Spells",
+        }
+    }
+
+    /// The key action that does the same to the selection, whose key its row shows.
+    const fn key_action(self) -> Option<u32> {
+        Some(match self {
+            Self::Use | Self::Open => crate::ui::hud::ACTION_USE,
+            Self::PickUp => crate::ui::hud::ACTION_PICK_UP,
+            Self::Examine => 0x1000_002B,
+            Self::Split => 0x1000_002D,
+            Self::Give => 0x1000_0040,
+            Self::Drop => 0x1000_0041,
+            Self::SetToHotbar => 0x1000_010D,
+            Self::MarkKeep => pyreal_client_contract::actions::pyreal::MARK_KEEP.0,
+            Self::MarkJunk => pyreal_client_contract::actions::pyreal::MARK_JUNK.0,
+            Self::TidyPack | Self::StopTidying => {
+                pyreal_client_contract::actions::pyreal::TIDY_PACK.0
+            }
+            _ => return None,
+        })
+    }
+
+    /// The mark its row shows before its label.
+    fn mark(self) -> Option<super::marks::Mark> {
+        match self {
+            Self::MarkKeep => Some(super::marks::Mark::Keep),
+            Self::MarkJunk => Some(super::marks::Mark::Junk),
+            _ => None,
         }
     }
 }
@@ -91,6 +149,8 @@ pub struct ItemMenu {
     pub at: Rect,
     /// Opened on the selection in the world rather than on an item in a window.
     pub world: bool,
+    /// The window it was opened in; it closes with it.
+    pub window: Option<WindowId>,
 }
 
 /// What can be done with the selection in the world:
@@ -258,7 +318,11 @@ pub fn acts(state: &GameState, item: &Item, at: Situation) -> Vec<(ItemAct, bool
         .as_ref()
         .is_some_and(|(_, _, items)| items.iter().any(|i| i.id == item.id));
     if in_loot {
-        return vec![(ItemAct::Take, true), (ItemAct::Examine, true)];
+        return vec![
+            (ItemAct::Take, true),
+            (ItemAct::Examine, true),
+            (ItemAct::PasteToChat, true),
+        ];
     }
     let mut v = Vec::new();
     // The main pack is the character itself; what is worn or can be is put on and taken off
@@ -324,6 +388,7 @@ pub fn acts(state: &GameState, item: &Item, at: Situation) -> Vec<(ItemAct, bool
         v.push((ItemAct::Salvage, true));
     }
     v.push((ItemAct::Examine, true));
+    v.push((ItemAct::PasteToChat, true));
     v.push((ItemAct::SetAsTarget, true));
     v.push((ItemAct::SetToHotbar, true));
     v
@@ -379,10 +444,29 @@ impl Windows {
             item: item.clone(),
             at,
             world: false,
+            window: self.drawing,
         });
+        // The press that opened it does not close it.
+        self.press_at = None;
     }
 
-    /// Open the item menu on the selection in the world.
+    /// Whether an item menu, its Sort Into list, the split box or the Rename box is open.
+    #[must_use]
+    pub fn menu_open(&self) -> bool {
+        self.item_menu.is_some()
+            || self.sort_menu.is_some()
+            || self.split_box.is_some()
+            || self.rename_box.is_some()
+    }
+
+    /// Close the item menu, its Sort Into list, the split box and the Rename box.
+    pub fn close_menus(&mut self) {
+        self.item_menu = None;
+        self.sort_menu = None;
+        self.split_box = None;
+        self.rename_box = None;
+    }
+
     /// Open the item menu on the selection in the world, hanging from `at` (where it stands on
     /// screen), or a little right of the middle of the screen where that is not known.
     pub fn open_world_menu(&mut self, target: &crate::ui::game::Target, at: Option<(f32, f32)>) {
@@ -395,7 +479,9 @@ impl Windows {
                 Rect::new(x - 20.0, y - 20.0, 40.0, 40.0)
             }),
             world: true,
+            window: None,
         });
+        self.press_at = None;
     }
 
     /// The item menu and the split box, over every window, while one is open; and a salvage
@@ -423,7 +509,13 @@ impl Windows {
             out.requests
                 .push(UiRequest::SalvageList(SalvageAction::Add(item)));
         }
+        // The Sort Into list closes with the inventory it was opened in.
+        if !self.is_open(WindowId::Inventory) {
+            self.sort_menu = None;
+        }
         self.item_menu_box(p, ctx, state, out);
+        self.sort_menu_box(p, ctx, state, out);
+        self.rename_box(p, ctx, state);
         self.split_box(p, ctx, state, out);
     }
 
@@ -455,6 +547,15 @@ impl Windows {
         let Some(menu) = self.item_menu.clone() else {
             return;
         };
+        // Its window closed, it goes too.
+        if menu.window.is_some_and(|w| !self.is_open(w)) {
+            self.item_menu = None;
+            return;
+        }
+        // Its item's assess stays at hand for Paste to Chat.
+        if !menu.world {
+            out.watch_appraisals.push(menu.item.id);
+        }
         let k = p.scale;
         let at = Situation {
             shop: self.is_open(WindowId::Vendor),
@@ -467,6 +568,41 @@ impl Windows {
         };
         if !menu.world && carried(state, menu.item.id) {
             use super::marks::Mark;
+            let in_a_pack = menu.item.worn == 0
+                && !menu.item.container
+                && state
+                    .pack
+                    .iter()
+                    .chain(state.side_packs.iter().flat_map(|(_, items)| items.iter()))
+                    .any(|i| i.id == menu.item.id);
+            if in_a_pack && super::group::allowed(state) {
+                list.push(if self.picked.contains(&menu.item.id) {
+                    (ItemAct::TakeFromGroup, true)
+                } else {
+                    (ItemAct::AddToGroup, true)
+                });
+            }
+            if state.allows_feature(super::item_counts::FEATURE) && !menu.item.container {
+                list.push(if self.item_counts.has(&menu.item.name) {
+                    (ItemAct::StopCounting, true)
+                } else {
+                    (
+                        ItemAct::CountOnScreen,
+                        self.item_counts.counted.len() < super::item_counts::MOST,
+                    )
+                });
+            }
+            let side_pack = state.side_packs.iter().any(|(p, _)| p.id == menu.item.id);
+            if state.allows_feature(super::sort::FEATURE) && menu.item.worn == 0 {
+                if side_pack {
+                    list.push((ItemAct::SortRules, true));
+                } else if !menu.item.container {
+                    list.push((ItemAct::SortInto, true));
+                }
+            }
+            if side_pack {
+                list.push((ItemAct::Rename, true));
+            }
             let mark = self.marks.get(&menu.item);
             if mark != Some(Mark::Keep) {
                 list.push((ItemAct::MarkKeep, true));
@@ -478,13 +614,59 @@ impl Windows {
                 list.push((ItemAct::ClearMark, true));
             }
         }
+        // An unknown scroll carried reads them all, after Use.
+        if !menu.world && state.unknown_scrolls.contains(&menu.item.id) {
+            let at = list
+                .iter()
+                .position(|(act, _)| *act == ItemAct::Use)
+                .map_or(0, |i| i + 1);
+            list.insert(at, (ItemAct::LearnAll, state.item_run.is_none()));
+        }
+        // A pack, the main one or a side pack, is tidied from its menu.
+        if let Some(index) = Self::pack_index(state, menu.item.id).filter(|_| {
+            !menu.world && menu.item.worn == 0 && state.allows_feature(super::tidy::FEATURE)
+        }) {
+            list.push(if super::tidy::tidying(state) {
+                (ItemAct::StopTidying, true)
+            } else {
+                (ItemAct::TidyPack, self.tidy_request(state, index).is_some())
+            });
+        }
         // Drawn as a dropdown's open list hanging from the item: the same plain dark ground,
         // rows and highlight, under the item (over it where there is no room below); for the
         // selection in the world, a little right of the middle of the screen.
         let row_h = ROW_H * k;
         #[allow(clippy::cast_precision_loss)]
         let h = row_h * list.len() as f32 + 6.0 * k;
-        let w = (MENU_W * k).max(menu.at.w);
+        let row_style =
+            TextStyle::new(Family::Body, 13.0, ctx.colours.text()).edge(ctx.colours.edge());
+        let key_style =
+            TextStyle::new(Family::Body, 11.0, ctx.colours.dim()).edge(ctx.colours.edge());
+        // Each row's key, at its right; the marks' rows have their mark before the label, and
+        // the others' labels line up with theirs.
+        let keys: Vec<Option<String>> = list
+            .iter()
+            .map(|(act, _)| {
+                act.key_action()
+                    .and_then(|a| crate::ui::hud::bound_key(state.key_bindings.as_ref(), a))
+            })
+            .collect();
+        let gutter = if list.iter().any(|(act, _)| act.mark().is_some()) {
+            20.0 * k
+        } else {
+            0.0
+        };
+        let widest = list
+            .iter()
+            .zip(&keys)
+            .map(|((act, _), key)| {
+                let key_w = key
+                    .as_ref()
+                    .map_or(0.0, |key| p.measure(&key_style, key) + 18.0 * k);
+                22.0 * k + gutter + p.measure(&row_style, act.label()) + key_w
+            })
+            .fold(0.0_f32, f32::max);
+        let w = (MENU_W * k).max(menu.at.w).max(widest);
         let (x, y) = if menu.world && menu.at.w <= 0.0 {
             (p.screen.0 / 2.0 + 60.0 * k, p.screen.1 / 2.0 - h / 2.0)
         } else {
@@ -511,8 +693,6 @@ impl Windows {
         ctx.input.nav.layer(rect, "Item Menu", PanelKind::Window);
         p.fill(rect, 0xFF12_161C);
         kit::plain_ground(p, rect);
-        let row_style =
-            TextStyle::new(Family::Body, 13.0, ctx.colours.text()).edge(ctx.colours.edge());
         let off = row_style.colour(ctx.colours.dim());
         let mut chosen = None;
         for (i, (act, enabled)) in list.iter().enumerate() {
@@ -538,12 +718,25 @@ impl Windows {
             if over && *enabled {
                 crate::ui::pregame::list_highlight(p, r, true);
             }
+            if let Some(mark) = act.mark() {
+                let side = 14.0 * k;
+                let at = Rect::new(r.x + 8.0 * k, r.y + (r.h - side) / 2.0, side, side);
+                super::items::mark_glyph(p, at, mark);
+            }
             p.text_in(
                 if *enabled { &row_style } else { &off },
-                r.offset(8.0 * k, 0.0),
+                r.offset(8.0 * k + gutter, 0.0),
                 Align::Left,
                 act.label(),
             );
+            if let Some(key) = &keys[i] {
+                p.text_in(
+                    &key_style,
+                    Rect::new(r.x, r.y, r.w - 8.0 * k, r.h),
+                    Align::Right,
+                    key,
+                );
+            }
             if *enabled && over && ctx.input.clicked(&r) {
                 chosen = Some(*act);
             }
@@ -551,7 +744,7 @@ impl Windows {
         if ctx.input.hover(&rect) && (ctx.input.pressed[0] || ctx.input.pressed[1]) {
             ctx.input.captured = true;
         } else if ctx.input.pad.mode.is_none()
-            && (ctx.input.pressed[0] || (ctx.input.pressed[1] && !ctx.input.ctrl))
+            && self.press_at.is_some_and(|(px, py)| !rect.contains(px, py))
         {
             // Opened with the mouse, a press anywhere else closes it.
             self.item_menu = None;
@@ -563,12 +756,18 @@ impl Windows {
             return;
         };
         self.item_menu = None;
+        // The press that chose it does not close what it opens.
+        self.press_at = None;
         let it = &menu.item;
         let id = it.id;
         match act {
             ItemAct::Use if menu.world => out.requests.push(UiRequest::Use(id)),
             ItemAct::Use | ItemAct::Open => self.use_item(state, it, ctx.time, out),
-            ItemAct::PickUp => out.actions.push(crate::ui::hud::ACTION_PICK_UP),
+            // The menu's own object, whatever is selected by now.
+            ItemAct::PickUp => out.requests.push(UiRequest::DragDrop {
+                item: id,
+                target: DropTarget::BackpackButton,
+            }),
             // Into the slots the item's description names; what is worn there now goes to the
             // pack first, as a drop on the paper doll's slot does.
             ItemAct::Equip => {
@@ -633,6 +832,33 @@ impl Windows {
                 self.marks.set(now, Some(super::marks::Mark::Junk));
             }
             ItemAct::ClearMark => self.marks.set(it, None),
+            ItemAct::TidyPack | ItemAct::StopTidying => {
+                if let Some(index) = Self::pack_index(state, id) {
+                    self.tidy(state, index, out);
+                }
+            }
+            ItemAct::AddToGroup | ItemAct::TakeFromGroup => self.pick_toggle(state, id),
+            ItemAct::CountOnScreen => {
+                self.item_counts.add(it);
+                // Counting an item turns Item Counts on.
+                if !self.show_item_counts {
+                    out.settings.push(("item-counts".into(), "true".into()));
+                }
+            }
+            ItemAct::StopCounting => self.item_counts.remove(&it.name),
+            ItemAct::SortInto => {
+                self.sort_menu = Some(super::sort::SortMenu {
+                    item: it.clone(),
+                    at: menu.at,
+                });
+            }
+            ItemAct::SortRules => self.open(WindowId::LootSorting, ctx.time),
+            ItemAct::Rename => self.open_rename(id, menu.at),
+            ItemAct::PasteToChat => {
+                let now = held_now(state, id).unwrap_or(it).clone();
+                self.paste_item(ctx, state, &now, out);
+            }
+            ItemAct::LearnAll => self.ask_learning(state),
             // The main pack stands for the character: bound, it is what an armed use goes on.
             ItemAct::SetToHotbar => {
                 use crate::ui::hud::cross::CrossBind;
@@ -794,6 +1020,7 @@ mod tests {
                 ItemAct::Give,
                 ItemAct::Drop,
                 ItemAct::Examine,
+                ItemAct::PasteToChat,
                 ItemAct::SetAsTarget,
                 ItemAct::SetToHotbar
             ],
@@ -846,7 +1073,7 @@ mod tests {
         state.loot = Some((ObjectId(0x8000_0090), "Corpse".into(), vec![inside.clone()]));
         assert_eq!(
             names(&acts(&state, &inside, NONE)),
-            [ItemAct::Take, ItemAct::Examine]
+            [ItemAct::Take, ItemAct::Examine, ItemAct::PasteToChat]
         );
         let carried = names(&acts(&state, &item(None, 0, false), NONE));
         assert!(carried.contains(&ItemAct::Put) && !carried.contains(&ItemAct::Drop));

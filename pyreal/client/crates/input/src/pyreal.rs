@@ -117,7 +117,12 @@ pub const ACTIONS: &[DerethAction] = {
         },
         one_shot(a::LOOT_ALL, class::INTERFACE, "Loot All"),
         one_shot(a::HIDE_INTERFACE, class::INTERFACE, "Hide Interface"),
+        one_shot(a::TOGGLE_BUG_REPORT, class::INTERFACE, "Report a Bug"),
         one_shot(a::TOGGLE_DEATH_RECAP, class::INTERFACE, "Death Journal"),
+        one_shot(a::MARK_KEEP, class::INTERFACE, "Mark as Keep"),
+        one_shot(a::MARK_JUNK, class::INTERFACE, "Mark as Junk"),
+        one_shot(a::TIDY_PACK, class::INTERFACE, "Tidy Pack"),
+        one_shot(a::TOGGLE_SENSE, class::INTERFACE, "Sense"),
         one_shot(a::USE_SPELL_SLOT_13, class::INTERFACE, "Spell Slot 13"),
         one_shot(
             ActionId(a::USE_SPELL_SLOT_13.0 + 1),
@@ -361,10 +366,12 @@ pub const ACTIONS: &[DerethAction] = {
 const CTRL_SHIFT: u32 = 0xC000_0000;
 /// Alt, as a key's modifier mask: the key map's third meta key.
 const ALT: u32 = 0x2000_0000;
+/// Shift, as a key's modifier mask: the key map's first meta key.
+const SHIFT: u32 = 0x8000_0000;
 
 /// The default keys of this client's actions, each a key's scan code, its modifiers and the
-/// action: Ctrl+Shift+P shows or hides the performance panel (Command+Shift+P on a Mac), and
-/// Alt+Z hides the interface. No shipped key map binds either.
+/// action: Ctrl+Shift+P shows or hides the performance panel (Command+Shift+P on a Mac), Alt+Z
+/// hides the interface, and Shift+F12 opens Report a Bug. No shipped key map binds them.
 pub const DEFAULT_KEYS: &[(u16, u32, ActionId)] = &[
     (
         0x19,
@@ -375,6 +382,11 @@ pub const DEFAULT_KEYS: &[(u16, u32, ActionId)] = &[
         0x2C,
         ALT,
         pyreal_client_contract::actions::pyreal::HIDE_INTERFACE,
+    ),
+    (
+        0x58,
+        SHIFT,
+        pyreal_client_contract::actions::pyreal::TOGGLE_BUG_REPORT,
     ),
 ];
 

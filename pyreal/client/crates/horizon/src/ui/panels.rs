@@ -19,31 +19,47 @@ use crate::ui::input::vk;
 use crate::ui::kit::{self, Ctx, WindowState};
 use crate::ui::paint::{Align, Painter, TextStyle};
 use crate::ui::Outcome;
+use pyreal_client_contract::view::ItemRunKind;
 
 pub mod admin;
 mod art_packs;
+pub mod bug_report;
 mod commerce;
+mod enlighten;
 mod examine;
+pub mod file_exchange;
+pub mod group;
 pub mod info;
+pub mod item_counts;
 pub mod item_tip;
 mod items;
 pub use items::loot_all_request;
 mod journal;
-pub use journal::{timer_rows, JournalTab, TimerAction, TimerRow};
+pub use journal::{timer_rows, timer_rows_with, JournalTab, TimerAction, TimerRow};
 pub mod map;
+mod map_spawns;
 pub mod marks;
+pub mod monsters_tab;
 mod notebook;
 pub mod options;
+pub mod pack_filter;
+pub mod pack_names;
 pub mod pack_search;
 pub mod pad_items;
 mod reading;
 pub mod recap;
+mod sense;
 mod social;
+pub mod sort;
 mod spells;
 mod split;
 mod stats;
+pub mod tidy;
+pub mod titles;
 pub mod tracker;
+mod travel;
 pub mod world;
+pub mod xp_tracker;
 
 /// The windows.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
@@ -79,13 +95,23 @@ pub enum WindowId {
     Burden,
     /// An administrator's commands.
     Admin,
+    /// A trip to a place by walking, portals and recalls, beside the map.
+    Travel,
+    /// Report a Bug.
+    BugReport,
+    /// Loot sorting's rules.
+    LootSorting,
+    /// The inventory's filter by attributes.
+    FilterItems,
+    /// The enlightenment planner.
+    Enlightenment,
     /// A plugin's window, by its number in the plugins' seat
     /// ([`crate::ui::plugins::PluginSeat::number_of`]).
     Plugin(u32),
 }
 
 impl WindowId {
-    pub const ALL: [Self; 23] = [
+    pub const ALL: [Self; 28] = [
         Self::Character,
         Self::Inventory,
         Self::Actions,
@@ -109,6 +135,11 @@ impl WindowId {
         Self::Vitae,
         Self::Burden,
         Self::Admin,
+        Self::Travel,
+        Self::BugReport,
+        Self::Enlightenment,
+        Self::LootSorting,
+        Self::FilterItems,
     ];
 
     /// The name `--horizon-open` uses.
@@ -128,6 +159,11 @@ impl WindowId {
             "house" => Self::House,
             "chess" | "game-center" => Self::GameCenter,
             "admin" => Self::Admin,
+            "travel" => Self::Travel,
+            "bug-report" | "report-a-bug" => Self::BugReport,
+            "enlightenment" => Self::Enlightenment,
+            "loot-sorting" => Self::LootSorting,
+            "filter-items" | "filter" => Self::FilterItems,
             _ => return None,
         })
     }
@@ -157,6 +193,11 @@ impl WindowId {
             Self::Vitae => "Vitae",
             Self::Burden => "Burden",
             Self::Admin => "Admin",
+            Self::Travel => "Travel",
+            Self::BugReport => "Report a Bug",
+            Self::Enlightenment => "Enlightenment",
+            Self::LootSorting => "Loot Sorting",
+            Self::FilterItems => "Filter Items",
             Self::Plugin(_) => "Plugin",
         }
     }
@@ -167,7 +208,8 @@ impl WindowId {
     pub fn geometry(self) -> ((f32, f32), (f32, f32)) {
         let ((w, below), at) = match self {
             Self::Character => ((800.0, 594.0), (240.0, 150.0)),
-            Self::Inventory => ((540.0, 514.0), (1080.0, 220.0)),
+            // Tall enough for the main pack and eight side packs: [`MOST_SIDE_PACKS`].
+            Self::Inventory => ((540.0, 542.0), (1080.0, 220.0)),
             Self::Actions => ((570.0, 554.0), (420.0, 120.0)),
             Self::Social => ((600.0, 454.0), (560.0, 200.0)),
             Self::Allegiance => ((520.0, 474.0), (640.0, 160.0)),
@@ -189,6 +231,12 @@ impl WindowId {
             Self::Vitae => ((420.0, 434.0), (1240.0, 120.0)),
             Self::Burden => ((420.0, 334.0), (1240.0, 120.0)),
             Self::Admin => ((880.0, 654.0), (300.0, 100.0)),
+            Self::Travel => ((360.0, 534.0), (1250.0, 120.0)),
+            Self::BugReport => ((600.0, 494.0), (420.0, 130.0)),
+            Self::Enlightenment => ((520.0, 520.0), (660.0, 120.0)),
+            Self::LootSorting => ((520.0, 360.0), (550.0, 220.0)),
+            // Opened from the inventory, it first stands beside it: [`Windows::filter_button`].
+            Self::FilterItems => ((480.0, 300.0), (592.0, 220.0)),
             // Sized by its nodes and placed in turn: [`Windows::geometry_of`].
             Self::Plugin(n) => {
                 #[allow(clippy::cast_precision_loss)]
@@ -207,6 +255,10 @@ const PACK_SEARCH_FIELD: u32 = 110;
 /// that holds a match.
 const SEARCH_DIM: u32 = 0xC010_0C08;
 const SEARCH_MATCH: u32 = 0xFFF0_C860;
+
+/// The most side packs a character carries: seven, and an eighth with the Shadow of the Seventh
+/// Mule. The pack column shows them all and the main pack without scrolling.
+pub const MOST_SIDE_PACKS: usize = 8;
 
 /// The room the inventory keeps under its grid, in layout units: the stack splitter, the count
 /// and the burden gauge.
@@ -340,6 +392,15 @@ pub struct CharacterOption {
 /// Every window's state.
 #[derive(Debug, Default)]
 pub struct Windows {
+    /// The Journal's Timers asked for the character's quests, for the HUD to send.
+    pub ask_quests: bool,
+    /// That ask is waiting for its answer, and whether it went quietly.
+    pub asking_quests: bool,
+    pub asked_quiet: bool,
+    /// The character's quests as the world last answered `/myquests`, and what the Timers tab
+    /// says of the last ask.
+    pub asked_quests: Vec<pyreal_client_contract::journal::QuestTimerView>,
+    pub asked_note: Option<String>,
     /// The windows a plugin hides ([`crate::retail_ui`]): open still, but neither drawn nor
     /// taking the pointer while it does.
     pub retail_hidden: std::collections::BTreeSet<WindowId>,
@@ -348,6 +409,13 @@ pub struct Windows {
     pub retail_at: std::collections::BTreeMap<WindowId, (f32, f32)>,
     /// The pad's item menu, open on an item.
     pub item_menu: Option<pad_items::ItemMenu>,
+    /// The window being drawn, while one is.
+    drawing: Option<WindowId>,
+    /// Where a mouse button went down this frame, seen before any window took the press: a press
+    /// outside an open item menu closes it.
+    press_at: Option<(f32, f32)>,
+    /// The selection last frame: a new one closes the item menu and the Sort Into list.
+    menu_selection: Option<pyreal_primitives::ObjectId>,
     /// The pad's split box: the stack, and how many to split off.
     pub split_box: Option<(Item, u32)>,
     /// Where the item options or the split box stood last frame: over every window.
@@ -368,6 +436,15 @@ pub struct Windows {
     inventory_scroll: f32,
     /// What is typed in the inventory's search box.
     pub pack_search: String,
+    /// The inventory's filter by attributes, how far the Filter Items window's rules are
+    /// scrolled, which of its lists is open and the first row that list shows, and whether it is
+    /// assessing what it cannot judge.
+    pub pack_filter: pack_filter::Filter,
+    filter_scroll: f32,
+    filter_list: Option<pack_filter::FilterList>,
+    filter_list_top: usize,
+    pub filter_assessing: bool,
+    filter_asked_at: f64,
     /// The character's Keep and Junk marks, the requests held back to ask about a Keep item,
     /// and those the player said yes to.
     pub marks: marks::Marks,
@@ -392,6 +469,8 @@ pub struct Windows {
     /// Windows asked for by name before the world was up.
     pending: Vec<WindowId>,
     inventory_bag: usize,
+    /// The pack a tidy was asked for, and whether the game has begun it.
+    tidying: Option<(pyreal_primitives::ObjectId, bool)>,
     actions_tab: usize,
     character_tab: usize,
     social_tab: usize,
@@ -401,6 +480,17 @@ pub struct Windows {
     /// splitter's box.
     split: Option<split::Split>,
     split_typed: String,
+    /// Whether the player asked to split the selected stack (the Split Selected key): the
+    /// splitter shows only then, and a drag moves the whole stack otherwise.
+    split_asked: bool,
+    /// The items picked as a group in the packs, in the order picked ([`group`]); the one a
+    /// Shift click picks the run from; the open pack's items in grid order; whether the Move to
+    /// Pack list is open; and the question before the group is given or dropped.
+    pub picked: Vec<pyreal_primitives::ObjectId>,
+    pick_anchor: Option<pyreal_primitives::ObjectId>,
+    shown_order: Vec<pyreal_primitives::ObjectId>,
+    group_menu: bool,
+    pub group_asked: Option<group::GroupAsked>,
     /// The vendor window: whether it is up for the game's shop, its tab and type filter, the
     /// stock row chosen and how many of it, the basket row chosen, the lists' scrolls, and the
     /// stock rows' stack sizes as last sent.
@@ -466,6 +556,18 @@ pub struct Windows {
     contract_selected: Option<u32>,
     abandon_asked: Option<(u32, String)>,
     titles_scroll: f32,
+    /// The Titles tab's search, sort, the title chosen in it, and when each title came.
+    title_search: String,
+    title_sort: titles::TitleSort,
+    title_chosen: Option<u32>,
+    pub title_dates: titles::TitleDates,
+    /// The Experience Tracker.
+    pub xp_tracker: xp_tracker::XpTracker,
+    /// The observed monsters, and the Monsters tab's own state.
+    pub monsters: crate::ui::monsters::Monsters,
+    /// The world allows the Monsters tab.
+    pub monsters_allowed: bool,
+    monsters_view: monsters_tab::View,
     /// The row whose raise is waiting for the game's answer: its key, what it showed, and when.
     raise_wait: Option<((bool, u32), String, f64)>,
     /// The skill whose training is being asked.
@@ -498,10 +600,38 @@ pub struct Windows {
     /// The item the pointer rests on, and the details drawn for it this frame.
     item_hover: Option<item_tip::Hover>,
     item_details: Vec<item_tip::DetailPanel>,
+    /// An item Paste to Chat waits on the assess of, and since when.
+    paste_waiting: Option<(Item, f64)>,
     /// Resting the pointer on an item asks the game to assess it.
     pub assess_on_hover: bool,
+    /// Items that reach the packs, and an opened corpse's contents, are assessed one by one.
+    pub assess_looted: bool,
+    pub auto_assess: crate::ui::auto_assess::AutoAssess,
     /// Item details show what is worn in the same place without Shift held.
     pub compare_worn: bool,
+    /// The items on Item Counts, whether the setting shows it, and where the Quest Tracker's
+    /// foot was last drawn, which it stands under.
+    pub item_counts: item_counts::ItemCounts,
+    pub show_item_counts: bool,
+    /// Loot sorting: the rules, what the sorter watches, whether the setting sorts new loot, the
+    /// Sort Into list open on an item, how far the Loot Sorting window's rules are scrolled, its
+    /// open list and where that list is scrolled, and the rule the pointer rested on.
+    pub sort_rules: sort::SortRules,
+    pub sorter: sort::Sorter,
+    pub sort_loot: bool,
+    pub sort_menu: Option<sort::SortMenu>,
+    sort_scroll: f32,
+    sort_list: Option<sort::SortList>,
+    sort_list_top: usize,
+    sort_lit: Option<usize>,
+    /// The Import and Export buttons' files: asked of the host, read back, and the last result.
+    pub exchange: file_exchange::Exchange,
+    /// The names the player gave side packs, and the Rename box while it is open.
+    pub pack_names: pack_names::PackNames,
+    pub rename_box: Option<pack_names::RenameBox>,
+    /// Where the last panel under the radar ended this frame (the Quest Tracker, then the
+    /// Experience Tracker), for the next to stand under.
+    pub tracker_bottom: Option<f32>,
     /// The settings window's own state.
     pub options_page: options::OptionsState,
     /// The blacklist: the name being typed, and the row chosen.
@@ -519,12 +649,19 @@ pub struct Windows {
     delete_asked: Option<(u32, String)>,
     /// How far the Journal's timers are scrolled.
     timers_scroll: f32,
+    /// The Timers tab's view, and when Refresh last sent `/myquests`.
+    timers_view: journal::TimersView,
+    /// The Timers tab's notice for every quest timer, as the settings hold it.
+    pub quest_notices_all: bool,
+    my_quests_asked: Option<f64>,
     /// Whether the map leaves the journal's pages off.
     pub map_journal_hidden: bool,
     /// The places written on the open page this frame, each a link to the map: where, and which.
     pub notebook_links: Vec<(Rect, (f64, f64))>,
     /// The Admin window's own state.
     pub admin: admin::AdminWindow,
+    /// The Report a Bug window's own state, and its ways to the client.
+    pub bug_report: bug_report::BugReportWindow,
     /// The world's services' windows.
     pub world: world::WorldWindows,
     /// The plugins' windows, HUDs, bar and marks.
@@ -539,6 +676,12 @@ pub struct Windows {
     pub map_picture: Option<Rect>,
     /// Which part of the picture the map window shows.
     pub map_view: map::MapView,
+    /// The Travel window's destination and choices.
+    pub travel: crate::ui::travel::Travel,
+    /// Sense's names and what it has told.
+    pub sense: crate::ui::sense::Sense,
+    /// The dungeon map: the floors of the dungeon the player is in, and its view.
+    pub dungeon: crate::ui::dungeon::DungeonMap,
     /// The waypoint followed, which the map, the notebook and the minimap set and clear.
     pub waypoints: crate::ui::waypoint::Waypoints,
     /// The quest tracker's pins and notices.
@@ -554,12 +697,18 @@ pub struct Windows {
 
 impl Windows {
     /// Open the window named `name` (as `--horizon-open` spells it) once the world is up. The
-    /// Journal's Deaths tab is `deaths`.
+    /// Journal's Deaths tab is `deaths` and its Sense tab `sense`.
     pub fn open_by_name(&mut self, name: &str) {
         if matches!(name, "deaths" | "death-recap") {
             self.pending.push(WindowId::Journal);
             self.show_journal_tab(JournalTab::Deaths);
+        } else if name == "sense" {
+            self.pending.push(WindowId::Journal);
+            self.show_journal_tab(JournalTab::Sense);
         } else if let Some(id) = WindowId::from_name(name) {
+            if id == WindowId::FilterItems {
+                self.pending.push(WindowId::Inventory);
+            }
             self.pending.push(id);
         }
     }
@@ -777,7 +926,7 @@ impl Windows {
                     .is_some_and(|(_, _, items)| self.splitting_one_of(items)));
         let r = Self::ground_split_rect(p.scale, p.screen);
         let k = p.scale;
-        if self.split.is_none() || shown {
+        if self.part_of_stack().is_none() || shown {
             if self.is_open(WindowId::Layout) {
                 kit::plain_ground(p, r);
                 let label =
@@ -865,12 +1014,27 @@ impl Windows {
         state: &GameState,
         out: &mut Outcome,
     ) {
+        self.frame_windows(p, ctx, state, out);
+        self.frame_over(p, ctx, state, out);
+    }
+
+    /// The open windows, bottom first, without what stands over them.
+    pub fn frame_windows(
+        &mut self,
+        p: &mut Painter<'_>,
+        ctx: &mut Ctx<'_>,
+        state: &GameState,
+        out: &mut Outcome,
+    ) {
         // Before anything the game holds open asks for its window.
         self.world.features = state.in_world.then_some(state.world_services.features);
         self.follow_examine(ctx, state, out);
         self.follow_loot(ctx, state, out);
         self.follow_container_selection(state, out);
         self.follow_split(state, out);
+        self.follow_picks(state);
+        self.follow_tidy(state, out);
+        self.follow_filter_assess(state, ctx.time, out);
         self.follow_commerce(ctx, state, out);
         self.follow_social(state, out);
         self.follow_reading(ctx, state, out);
@@ -878,6 +1042,7 @@ impl Windows {
         self.follow_world(ctx, state, out);
         self.follow_learned_spells(ctx, state);
         self.follow_admin(ctx, state);
+        self.follow_bug_report(state);
         for id in std::mem::take(&mut self.pending) {
             // Kept for when the flag comes: it reaches the client after the world does.
             if id == WindowId::Admin && !state.is_admin {
@@ -888,17 +1053,36 @@ impl Windows {
             self.open(id, ctx.time - 1.0);
         }
         self.tip = None;
+        self.world_teleport(ctx, state, out);
         self.begin_item_hover();
+        if !self.is_open(WindowId::LootSorting) {
+            self.sort_lit = None;
+        }
+        // Filter Items belongs to the inventory and closes with it.
+        if !self.is_open(WindowId::Inventory) {
+            self.close(WindowId::FilterItems);
+        }
+        self.press_at = (ctx.input.pressed[0] || ctx.input.pressed[1]).then_some(ctx.input.mouse);
+        let selected = state.target.as_ref().map(|t| t.id);
+        if selected != self.menu_selection {
+            self.menu_selection = selected;
+            self.item_menu = None;
+            self.sort_menu = None;
+        }
         // Escape closes the window on top, but for a key the key bindings page is waiting for, a
-        // dropdown list open in the settings, and a text box with the keyboard, which take it
-        // themselves.
+        // dropdown list open in the settings or Filter Items, and a text box with the keyboard,
+        // which take it themselves.
         let capturing = state
             .key_bindings
             .as_ref()
             .is_some_and(|k| k.capture.is_some())
             || self.options_page.menu.is_some()
+            || self.filter_list.is_some()
             || self.has_text_focus();
-        if !capturing && ctx.input.take_key(vk::ESCAPE) {
+        if !capturing && self.menu_open() && ctx.input.take_key(vk::ESCAPE) {
+            // An item menu, its Sort Into list and the split box close before any window.
+            self.close_menus();
+        } else if !capturing && ctx.input.take_key(vk::ESCAPE) {
             if let Some(top) = self.order.iter().rev().find(|w| self.is_open(**w)).copied() {
                 match top {
                     // A plugin's window is closed by its plugin, which hears the player's close.
@@ -930,6 +1114,7 @@ impl Windows {
             self.map_closed(p);
         }
         for id in order {
+            self.drawing = None;
             // The HUD draws its own layout window, over the element outlines; a window a plugin
             // hides is not drawn.
             if !self.is_open(id) || id == WindowId::Layout || self.retail_hidden.contains(&id) {
@@ -1007,6 +1192,7 @@ impl Windows {
             }
             self.states.insert(id, s);
             let body = win.body;
+            self.drawing = Some(id);
             match id {
                 WindowId::Character => self.character(p, ctx, state, body, out),
                 WindowId::Inventory => self.inventory(p, ctx, state, body, out),
@@ -1031,10 +1217,26 @@ impl Windows {
                 WindowId::Vitae => self.vitae(p, ctx, state, body),
                 WindowId::Burden => self.burden(p, ctx, state, body),
                 WindowId::Admin => self.admin_window(p, ctx, state, body, out),
+                WindowId::Travel => self.travel_window(p, ctx, state, body, out),
+                WindowId::BugReport => self.bug_report_window(p, ctx, body),
+                WindowId::LootSorting => self.loot_sorting_window(p, ctx, state, body, out),
+                WindowId::FilterItems => self.filter_items_window(p, ctx, state, body),
+                WindowId::Enlightenment => self.enlightenment_window(p, ctx, state, body),
                 WindowId::Plugin(n) => self.plugin_window(p, ctx, n, body),
             }
         }
         ctx.input.occluders.clear();
+    }
+
+    /// What stands over every window: the item menu, the split box, a pack being moved and the
+    /// windows' tooltip.
+    pub fn frame_over(
+        &mut self,
+        p: &mut Painter<'_>,
+        ctx: &mut Ctx<'_>,
+        state: &GameState,
+        out: &mut Outcome,
+    ) {
         self.pad_item_boxes(p, ctx, state, out);
         // A pack being moved, carried where the pad's focus is.
         if self.moving_pack.is_none() {
@@ -1090,18 +1292,7 @@ impl Windows {
             } else {
                 self.item_cooldowns.remove(&i.id);
             }
-            if let Some(n) = i.stack.filter(|n| *n > 1) {
-                let style =
-                    TextStyle::new(Family::Numerals, 10.0, 0xFFFF_FFFF).edge(ctx.colours.edge());
-                let s = short_count(n);
-                let w = p.measure(&style, &s);
-                p.text(
-                    &style,
-                    r.right() - w - 3.0 * p.scale,
-                    r.bottom() - 14.0 * p.scale,
-                    &s,
-                );
-            }
+            stack_count(p, r, i, ctx.colours.edge());
             if ctx.input.hover(&r) {
                 // The whole count, where the tile shows it short.
                 let lines = i
@@ -1334,7 +1525,11 @@ impl Windows {
         );
         // The tabs keep as far from the panel's sides as its lists do; the tabs overlap each
         // other by a little, which the row's width makes up so the last ends on the margin.
-        let labels = ["Attributes", "Skills", "Profile"];
+        let mut labels = vec!["Attributes", "Skills", "Profile"];
+        if self.titles_tab_shown(state) {
+            labels.push("Titles");
+        }
+        self.character_tab = self.character_tab.min(labels.len() - 1);
         let margin = 12.0 * k;
         #[allow(clippy::cast_precision_loss)]
         let overlap = 4.0 * k * (labels.len() - 1) as f32;
@@ -1375,6 +1570,7 @@ impl Windows {
                 ),
                 out,
             ),
+            titles::TAB => self.titles_tab(p, ctx, state, tab_area, out),
             _ => {
                 row(p, y, "Experience", crate::ui::hud::grouped(state.total_xp));
                 y += 20.0 * k;
@@ -1430,7 +1626,8 @@ impl Windows {
         let gap = 6.0 * k;
         let pitch = slot + gap;
         let foot_top = body.bottom() - FOOT_ROOM * k;
-        let column = Rect::new(body.x, body.y, slot + 8.0 * k, foot_top - body.y);
+        // Down to the foot, clear of the splitter; it scrolls only past the most packs carried.
+        let column = Rect::new(body.x, body.y, slot + 8.0 * k, foot_top - 4.0 * k - body.y);
         #[allow(clippy::cast_precision_loss)]
         let column_content = packs.len() as f32 * pitch - gap;
         let column_offset = kit::scroll(p, ctx, column, column_content, &mut self.packs_scroll);
@@ -1473,12 +1670,17 @@ impl Windows {
                 ));
             }
             self.pack_tile(p, ctx, state, r, i, *pack, out);
-            // While searching, a pack holding a match is marked and the rest are dimmed.
-            if !self.pack_search.trim().is_empty() {
+            // While searching or filtering, a pack holding a match is marked and the rest are
+            // dimmed.
+            if !self.pack_search.trim().is_empty() || self.filtering(state) {
                 let (held, _) = self.bag(state, i);
-                if pack_search::any_match(held, &self.marks, &self.pack_search) {
+                let matched = held.iter().any(|it| {
+                    pack_search::matches(it, self.marks.get(it), &self.pack_search)
+                        && self.filter_verdict(state, it) == pack_filter::Verdict::Pass
+                });
+                if matched {
                     p.fill(
-                        Rect::new(r.right() - 10.0 * k, r.y + 2.0 * k, 8.0 * k, 8.0 * k),
+                        Rect::new(r.x + 2.0 * k, r.y + 2.0 * k, 8.0 * k, 8.0 * k),
                         SEARCH_MATCH,
                     );
                 } else {
@@ -1492,21 +1694,39 @@ impl Windows {
         ctx.input.nav.steps(pack_rects, self.inventory_bag);
         let pack_id = packs.get(self.inventory_bag).and_then(|(id, _)| *id);
         let (items, capacity) = self.bag(state, self.inventory_bag);
+        self.shown_order = items.iter().map(|i| i.id).collect();
         // The open pack's name over its grid.
         let grid_x = column.right() + 14.0 * k;
         let heading =
             TextStyle::new(Family::Body, 15.0, ctx.colours.heading()).edge(ctx.colours.edge());
-        let name = packs
-            .get(self.inventory_bag)
-            .and_then(|(_, pack)| *pack)
-            .map_or("Main Pack", |pack| pack.name.as_str());
-        // The search box at the heading's right, and the pack's name beside it.
-        let search = Rect::new(
-            body.right() - 180.0 * k,
+        let open_pack = packs.get(self.inventory_bag).and_then(|(_, pack)| *pack);
+        let name = open_pack.map_or_else(
+            || "Main Pack".to_owned(),
+            |pack| self.pack_label(state, pack.id),
+        );
+        let name = name.as_str();
+        // Filter at the heading's right, the search box before it, and the pack's name at the
+        // left.
+        let filter = Rect::new(
+            body.right() - 34.0 * k,
             body.y - 3.0 * k,
-            180.0 * k,
+            34.0 * k,
             26.0 * k,
         );
+        let search = Rect::new(filter.x - 156.0 * k, filter.y, 150.0 * k, filter.h);
+        self.filter_button(p, ctx, state, filter);
+        // Keep and Junk before the search box: they mark the selection, or the group.
+        let junk = Rect::new(search.x - 40.0 * k, search.y, 34.0 * k, search.h);
+        let keep = Rect::new(junk.x - 38.0 * k, search.y, 34.0 * k, search.h);
+        self.mark_button(p, ctx, state, keep, marks::Mark::Keep);
+        self.mark_button(p, ctx, state, junk, marks::Mark::Junk);
+        // Tidy before them, where the world allows it.
+        let tidy = Rect::new(keep.x - 38.0 * k, search.y, 34.0 * k, search.h);
+        let name_end = if self.tidy_button(p, ctx, state, tidy, out) {
+            tidy.x
+        } else {
+            keep.x
+        };
         kit::text_box(
             p,
             ctx,
@@ -1526,15 +1746,18 @@ impl Windows {
                 vec![
                     "Type part of a name, or a kind such as armor, weapon, salvage, keep or junk."
                         .into(),
-                    "Hold Ctrl and right-click an item to mark it Keep or Junk.".into(),
+                    "Mark an item with the Keep and Junk buttons beside the search box.".into(),
+                    "A Keep item shows a green check and a Junk item a red trash can.".into(),
                 ],
             ));
         }
+        let name_w = name_end - grid_x - 6.0 * k;
+        let name = p.fit(&heading, name, name_w);
         p.text_in(
             &heading,
-            Rect::new(grid_x, body.y, search.x - grid_x - 6.0 * k, 22.0 * k),
+            Rect::new(grid_x, body.y, name_w, 22.0 * k),
             Align::Left,
-            name,
+            &name,
         );
         let cols = 8;
         #[allow(clippy::cast_precision_loss)]
@@ -1621,40 +1844,104 @@ impl Windows {
             }
             self.item_tile(p, ctx, state, rect, items.get(i), out);
             if let Some(it) = items.get(i) {
-                if !pack_search::matches(it, self.marks.get(it), &self.pack_search) {
-                    p.fill(Rect::new(rect.x, rect.y, rect.w, rect.w), SEARCH_DIM);
+                let verdict = self.filter_verdict(state, it);
+                let tile = Rect::new(rect.x, rect.y, rect.w, rect.w);
+                if !pack_search::matches(it, self.marks.get(it), &self.pack_search)
+                    || verdict != pack_filter::Verdict::Pass
+                {
+                    p.fill(tile, SEARCH_DIM);
+                }
+                if verdict == pack_filter::Verdict::Unknown {
+                    pack_filter::unknown_mark(p, tile);
                 }
             }
         }
         p.list.pop_clip();
-        // The splitter, while a stack is selected, wherever it is.
-        self.split_row(
-            p,
-            ctx,
-            Rect::new(
-                body.x + 8.0 * k,
-                body.bottom() - 64.0 * k,
-                body.w - 16.0 * k,
-                24.0 * k,
-            ),
-            out,
+        // The splitter, while a stack is selected, wherever it is; a picked group's bar in its
+        // place.
+        let row = Rect::new(
+            body.x + 8.0 * k,
+            body.bottom() - 64.0 * k,
+            body.w - 16.0 * k,
+            24.0 * k,
         );
+        if !self.group_bar(p, ctx, state, row, out) {
+            self.split_row(p, ctx, row, out);
+        }
         // The burden gauge and the count at the foot, clear of the window's frame.
         let small = TextStyle::new(Family::Body, 12.0, ctx.colours.dim()).edge(ctx.colours.edge());
         let foot = body.bottom() - 30.0 * k;
-        p.text(
-            &small,
-            body.x + 8.0 * k,
-            foot,
-            &capacity.map_or_else(
+        // The filter's tally while it is on; while a search is typed, how many of what
+        // matches are carried.
+        let sorting = state.item_run.filter(|r| r.kind == ItemRunKind::Sort);
+        let count = if let Some(run) = sorting {
+            format!(
+                "Sorting new loot: {} left",
+                run.total.saturating_sub(run.done)
+            )
+        } else if let Some(tally) = self.filter_foot(state) {
+            tally
+        } else if self.pack_search.trim().is_empty() {
+            capacity.map_or_else(
                 || format!("{} items", items.len()),
                 |c| format!("Items {} of {c}", items.len()),
-            ),
+            )
+        } else {
+            item_counts::search_total(
+                state
+                    .pack
+                    .iter()
+                    .chain(state.side_packs.iter().flat_map(|(_, items)| items.iter()))
+                    .filter(|i| pack_search::matches(i, self.marks.get(i), &self.pack_search)),
+            )
+        };
+        // The Loot Sorting button under the packs, on the count's line, and the count from the
+        // grid's edge.
+        let lh = p.line_height(&small);
+        let sort_button = Rect::new(
+            body.x + (slot - 34.0 * k) / 2.0,
+            foot + lh / 2.0 - 13.0 * k,
+            34.0 * k,
+            26.0 * k,
         );
+        self.sort_button(p, ctx, state, sort_button);
+        let count_x = grid_x;
+        let count_w = p.text(&small, count_x, foot, &count);
+        // An open side pack with rules says what it takes after the count; a click opens Loot
+        // Sorting.
+        if let Some(takes) = open_pack
+            .filter(|_| self.inventory_bag > 0)
+            .and_then(|pack| self.pack_takes(state, pack.id))
+        {
+            let x = count_x + count_w + 14.0 * k;
+            let end = if state.burden.is_some() {
+                body.right() - 260.0 * k
+            } else {
+                body.right() - 8.0 * k
+            };
+            let room = end - x;
+            let text = p.fit(&small, &format!("Takes {takes}."), room);
+            let r = Rect::new(x, foot, p.measure(&small, &text), lh);
+            let over = ctx.input.hover(&r);
+            let style = if over {
+                small.colour(ctx.colours.text())
+            } else {
+                small
+            };
+            p.text(&style, x, foot, &text);
+            if over {
+                self.tip = Some((
+                    "Loot Sorting".into(),
+                    vec!["Click to see and change the rules.".into()],
+                ));
+                if ctx.input.clicked(&r) {
+                    self.open(WindowId::LootSorting, ctx.time);
+                }
+            }
+        }
         if let Some(b) = state.burden {
             p.text(&small, body.right() - 250.0 * k, foot, "Burden");
             // The gauge centred on the label's line.
-            let lh = p.line_height(&small);
             let gauge = Rect::new(
                 body.right() - 190.0 * k,
                 foot + (lh - 12.0 * k) / 2.0,
@@ -1693,7 +1980,7 @@ impl Windows {
     /// One pack in the pack column: its own picture (the main pack's word on an empty tile),
     /// how full it is along its foot, and a frame while it is the one open. A click opens it, a
     /// drag carries it (to the shortcut bar, a vendor, the salvage window, another pack), a
-    /// double-click uses it and a right-click examines it.
+    /// double-click uses it and a right-click opens its menu.
     #[allow(clippy::too_many_arguments)]
     fn pack_tile(
         &mut self,
@@ -1749,7 +2036,22 @@ impl Windows {
         if index == self.inventory_bag {
             p.outline(r, 2.0 * k, 0xFFF0_C860);
         }
+        // The pack the rule the pointer rests on in Loot Sorting sends items to.
+        if pack.is_some_and(|it| index > 0 && self.sort_lights_pack(it.id)) {
+            p.outline(r.inset(-2.0 * k), 2.0 * k, sort::RULED_MARK);
+        }
 
+        if let Some(it) = pack.filter(|_| index > 0) {
+            self.pack_rule_mark(p, state, it.id, r);
+            let lines = self.pack_rule_lines(state, it.id);
+            if !lines.is_empty() && ctx.input.hover(&r) {
+                let fill = capacity.map_or_else(|| format!("{held}"), |c| format!("{held} of {c}"));
+                self.tip = Some((
+                    self.pack_label(state, it.id),
+                    std::iter::once(fill).chain(lines).collect(),
+                ));
+            }
+        }
         if let Some(it) = pack {
             if state.target.as_ref().is_some_and(|t| t.id == it.id) {
                 kit::selected_tile(p, r);
@@ -1761,13 +2063,8 @@ impl Windows {
                     out.requests.push(UiRequest::Use(it.id));
                 }
             } else if ctx.input.right_clicked(&r) {
-                // In gamepad mode, X on a pack opens what can be done with it.
-                if ctx.input.pad.mode.is_some() {
-                    self.open_item_menu(it, r);
-                } else {
-                    out.requests.push(UiRequest::Select(it.id));
-                    out.requests.push(UiRequest::Examine(it.id));
-                }
+                // A right-click on a pack, or X in gamepad mode, opens what can be done with it.
+                self.open_item_menu(it, r);
             }
         }
         // A pack being moved is put down at the place pressed, as a drop on the row of packs.
@@ -2005,6 +2302,22 @@ mod layering_tests {
             Some(WindowId::Inventory)
         );
     }
+}
+
+/// A stack's size at the foot of its slot `r`, on the right; nothing for a single thing.
+pub fn stack_count(p: &mut Painter<'_>, r: Rect, item: &Item, edge: u32) {
+    let Some(n) = item.stack.filter(|n| *n > 1) else {
+        return;
+    };
+    let style = TextStyle::new(Family::Numerals, 10.0, 0xFFFF_FFFF).edge(edge);
+    let s = short_count(n);
+    let w = p.measure(&style, &s);
+    p.text(
+        &style,
+        r.right() - w - 3.0 * p.scale,
+        r.bottom() - 14.0 * p.scale,
+        &s,
+    );
 }
 
 /// A stack's count as a tile shows it: whole up to 999, then in thousands (`1.5K`, `25K`) and

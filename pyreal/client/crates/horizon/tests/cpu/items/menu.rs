@@ -1,0 +1,393 @@
+//! The item menu a right-click opens: what opens and closes it, and the keys and marks its rows
+//! show.
+
+use pyreal_client_contract::actions::pyreal::{LOOT_ALL, MARK_KEEP};
+use pyreal_client_contract::view::{DropTarget, SlotDecoration};
+use pyreal_client_contract::UiRequest;
+use pyreal_horizon::draw::Rect;
+use pyreal_horizon::ui::game::{GameState, Item, KeyBindingsView, KeyRow};
+use pyreal_horizon::ui::input::vk;
+use pyreal_horizon::ui::kit::Drop;
+use pyreal_horizon::ui::panels::pad_items::{self, ItemAct, Situation};
+use pyreal_horizon::ui::panels::WindowId;
+use pyreal_primitives::ObjectId;
+use pyreal_rules::weenie::item_type;
+
+use crate::Harness;
+
+const ME: ObjectId = ObjectId(0x5000_0001);
+const SWORD: ObjectId = ObjectId(0x8000_0301);
+const HELM: ObjectId = ObjectId(0x8000_0302);
+
+fn item(id: ObjectId, name: &str, obj_type: u32) -> Item {
+    Item {
+        id,
+        name: name.into(),
+        stack: Some(1),
+        wcid: id.0 & 0xFFFF,
+        decoration: Some(SlotDecoration {
+            obj_type,
+            ..SlotDecoration::default()
+        }),
+        ..Item::default()
+    }
+}
+
+fn carrying() -> GameState {
+    GameState {
+        in_world: true,
+        name: "Tester".into(),
+        address: "127.0.0.1:9000".into(),
+        player_id: Some(ME),
+        pack: vec![
+            item(SWORD, "Ivory Long Sword", item_type::MELEE_WEAPON),
+            item(HELM, "Bronze Helm", item_type::ARMOR),
+        ],
+        ..GameState::default()
+    }
+}
+
+fn slot(h: &Harness, index: u32) -> Rect {
+    h.ui.drops
+        .iter()
+        .rev()
+        .find(|(_, t)| {
+            matches!(t, Some(Drop::Target(DropTarget::ItemListSlot { index: i, container, .. }))
+                if *i == index && *container == ME)
+        })
+        .map(|(r, _)| *r)
+        .expect("the slot is on screen")
+}
+
+fn open(state: &GameState) -> Harness {
+    let mut h = Harness::with_built_in_art();
+    h.ui.windows.open(WindowId::Inventory, -1.0);
+    h.frame(state);
+    h.frame(state);
+    h
+}
+
+fn right_click(h: &mut Harness, state: &GameState, r: Rect) -> Vec<UiRequest> {
+    h.move_to(r.x + r.w / 2.0, r.y + r.h / 2.0);
+    h.frame(state);
+    h.input.down[1] = true;
+    h.input.pressed[1] = true;
+    let mut requests = h.frame(state).requests;
+    h.input.down[1] = false;
+    h.input.released[1] = true;
+    requests.extend(h.frame(state).requests);
+    h.frame(state);
+    requests
+}
+
+fn escape(h: &mut Harness, state: &GameState) {
+    h.input.keys.push(vk::ESCAPE);
+    h.frame(state);
+    h.frame(state);
+}
+
+#[test]
+fn a_right_click_on_an_item_opens_its_menu_and_examines_nothing() {
+    let state = carrying();
+    let mut h = open(&state);
+    let r = slot(&h, 1);
+    let requests = right_click(&mut h, &state, r);
+    assert!(
+        !requests.iter().any(|q| matches!(q, UiRequest::Examine(_))),
+        "{requests:?}"
+    );
+    let menu = h.ui.windows.item_menu.as_ref().expect("the menu is open");
+    assert_eq!(menu.item.id, HELM);
+    assert_eq!(menu.window, Some(WindowId::Inventory));
+}
+
+#[test]
+fn escape_closes_the_item_menu_before_the_inventory_and_the_menu_closes_with_it() {
+    let state = carrying();
+    let mut h = open(&state);
+    let r = slot(&h, 0);
+    right_click(&mut h, &state, r);
+    assert!(h.ui.windows.item_menu.is_some());
+    escape(&mut h, &state);
+    assert!(
+        h.ui.windows.item_menu.is_none(),
+        "the first Escape closes the menu"
+    );
+    assert!(
+        h.ui.windows.is_open(WindowId::Inventory),
+        "and leaves the inventory"
+    );
+    escape(&mut h, &state);
+    assert!(
+        !h.ui.windows.is_open(WindowId::Inventory),
+        "the second closes it"
+    );
+    // Opened again, the menu goes when its window does.
+    h.ui.windows.open(WindowId::Inventory, -1.0);
+    h.frame(&state);
+    h.frame(&state);
+    let r = slot(&h, 0);
+    right_click(&mut h, &state, r);
+    assert!(h.ui.windows.item_menu.is_some());
+    h.ui.windows.toggle(WindowId::Inventory, h.ui.time);
+    h.frame(&state);
+    assert!(h.ui.windows.item_menu.is_none());
+}
+
+#[test]
+fn escape_with_a_menu_open_and_no_window_closes_the_menu_and_keeps_the_selection() {
+    let state = GameState {
+        target: Some(pyreal_horizon::ui::game::Target {
+            id: SWORD,
+            name: "Ivory Long Sword".into(),
+            ..Default::default()
+        }),
+        ..carrying()
+    };
+    let mut h = open(&state);
+    let r = slot(&h, 0);
+    right_click(&mut h, &state, r);
+    h.ui.windows.toggle(WindowId::Inventory, h.ui.time);
+    h.frame(&state);
+    h.ui.windows
+        .open_world_menu(state.target.as_ref().unwrap(), None);
+    h.frame(&state);
+    h.input.keys.push(vk::ESCAPE);
+    let out = h.frame(&state);
+    assert!(h.ui.windows.item_menu.is_none());
+    assert!(
+        !out.requests.contains(&UiRequest::Select(ObjectId(0))),
+        "the selection stays"
+    );
+}
+
+/// The textured quads (letters) of the item menu's rows that stand in the menu's right `w`.
+fn right_letters(h: &Harness, w: f32) -> usize {
+    let menu = h.ui.windows.pad_box.expect("the menu is drawn");
+    h.list
+        .quads
+        .iter()
+        .filter(|q| {
+            q.tex.is_some() && menu.contains(q.dst.x, q.dst.y) && q.dst.x > menu.right() - w
+        })
+        .count()
+}
+
+#[test]
+fn the_item_menu_shows_each_rows_key_at_its_right_and_the_marks_before_their_names() {
+    let state = carrying();
+    let mut h = open(&state);
+    let r = slot(&h, 1);
+    right_click(&mut h, &state, r);
+    let bare = right_letters(&h, 40.0);
+    // The Keep row's check stands at the menu's left.
+    let menu = h.ui.windows.pad_box.unwrap();
+    assert!(h.list.quads.iter().any(|q| q.tex.is_none()
+        && q.colour == 0xFF50_D860
+        && menu.contains(q.dst.x, q.dst.y)
+        && q.dst.x < menu.x + 30.0));
+    let keyed = GameState {
+        key_bindings: Some(KeyBindingsView {
+            rows: vec![
+                KeyRow {
+                    map: 0,
+                    action: 0x1000_002B,
+                    group: 3,
+                    caption: "Examine".into(),
+                    keys: vec!["G".into()],
+                    changed: false,
+                },
+                KeyRow {
+                    map: 0,
+                    action: MARK_KEEP.0,
+                    group: 3,
+                    caption: "Mark as Keep".into(),
+                    keys: vec!["Ctrl+K".into()],
+                    changed: false,
+                },
+            ],
+            capture: None,
+            refused: None,
+        }),
+        ..state.clone()
+    };
+    h.frame(&keyed);
+    assert!(right_letters(&h, 40.0) > bare, "the keys at the right");
+}
+
+#[test]
+fn the_loot_all_key_reaches_the_interface() {
+    assert!(pyreal_horizon::ui::takes_action(LOOT_ALL.0));
+}
+
+#[test]
+fn a_plain_click_anywhere_else_closes_the_menu_even_on_another_item() {
+    let state = carrying();
+    for what in [
+        "another item",
+        "the grid",
+        "the world",
+        "the window's title",
+    ] {
+        let mut h = open(&state);
+        let r = slot(&h, 0);
+        right_click(&mut h, &state, r);
+        assert!(h.ui.windows.item_menu.is_some());
+        let one = slot(&h, 1);
+        let (x, y) = match what {
+            "another item" => (one.x + 10.0, one.y + 10.0),
+            "the grid" => (one.x + 160.0, one.y + 160.0),
+            "the world" => (200.0, 300.0),
+            _ => (one.x + 60.0, one.y - 60.0),
+        };
+        h.move_to(x, y);
+        h.frame(&state);
+        h.press();
+        h.frame(&state);
+        h.release();
+        h.frame(&state);
+        assert!(h.ui.windows.item_menu.is_none(), "a click on {what}");
+    }
+}
+
+/// The open item menu's rows, top to bottom.
+fn menu_rows(h: &Harness) -> Vec<Rect> {
+    let menu = h.ui.windows.pad_box.expect("the menu is drawn");
+    let mut rows: Vec<Rect> = h
+        .input
+        .nav
+        .last
+        .targets
+        .iter()
+        .map(|t| t.rect)
+        .filter(|r| (r.h - 26.0).abs() < 0.5 && menu.contains(r.x + 1.0, r.y + 1.0))
+        .collect();
+    rows.sort_by(|a, b| a.y.partial_cmp(&b.y).unwrap());
+    rows
+}
+
+fn choose(h: &mut Harness, state: &GameState, row: Rect) -> Vec<UiRequest> {
+    h.move_to(row.x + 10.0, row.y + row.h / 2.0);
+    h.frame(state);
+    h.press();
+    let mut requests = h.frame(state).requests;
+    h.release();
+    requests.extend(h.frame(state).requests);
+    requests
+}
+
+fn selecting(state: &GameState, id: ObjectId) -> GameState {
+    GameState {
+        target: Some(pyreal_horizon::ui::game::Target {
+            id,
+            ..Default::default()
+        }),
+        ..state.clone()
+    }
+}
+
+#[test]
+fn the_menu_acts_on_the_item_it_was_opened_on_whatever_is_selected() {
+    let state = selecting(&carrying(), SWORD);
+    let mut h = open(&state);
+    let r = slot(&h, 1);
+    right_click(&mut h, &state, r);
+    assert_eq!(
+        h.ui.windows.item_menu.as_ref().map(|m| m.item.id),
+        Some(HELM)
+    );
+    // Its last row is Mark as Junk, for the helm, though the sword is selected.
+    let junk = *menu_rows(&h).last().expect("rows");
+    choose(&mut h, &state, junk);
+    let helm = state.pack.iter().find(|i| i.id == HELM).unwrap();
+    let sword = state.pack.iter().find(|i| i.id == SWORD).unwrap();
+    assert_eq!(
+        h.ui.windows.marks.get(helm),
+        Some(pyreal_horizon::ui::panels::marks::Mark::Junk)
+    );
+    assert_eq!(h.ui.windows.marks.get(sword), None);
+}
+
+#[test]
+fn a_new_selection_closes_the_item_menu() {
+    let state = carrying();
+    let mut h = open(&state);
+    let r = slot(&h, 1);
+    right_click(&mut h, &state, r);
+    assert!(h.ui.windows.item_menu.is_some());
+    // Something else is selected, by a key or in the world.
+    let other = selecting(&state, SWORD);
+    h.frame(&other);
+    assert!(h.ui.windows.item_menu.is_none());
+}
+
+#[test]
+fn pick_up_in_the_world_menu_takes_its_own_thing_not_a_later_selection() {
+    let thing = ObjectId(0x8000_0400);
+    let mut state = selecting(&carrying(), thing);
+    state.target_pickable = true;
+    let mut h = Harness::with_built_in_art();
+    h.frame(&state);
+    h.ui.windows
+        .open_world_menu(state.target.as_ref().unwrap(), Some((600.0, 400.0)));
+    h.frame(&state);
+    let pick_up = *menu_rows(&h).first().expect("Pick Up");
+    let requests = choose(&mut h, &state, pick_up);
+    assert!(
+        requests.contains(&UiRequest::DragDrop {
+            item: thing,
+            target: DropTarget::BackpackButton,
+        }),
+        "{requests:?}"
+    );
+}
+
+/// The item menu's Split row, chosen with the mouse, opens the split box on that stack; its
+/// Split button then splits the chosen amount off. The Split Selected splitter stays shut.
+#[test]
+fn the_item_menu_s_split_row_opens_the_split_box_and_splits_what_is_chosen() {
+    let mut state = carrying();
+    let gems = ObjectId(0x8000_0303);
+    state.pack.push(Item {
+        stack: Some(10),
+        ..item(gems, "Gem", item_type::GEM)
+    });
+    let mut h = open(&state);
+    let r = slot(&h, 2);
+    right_click(&mut h, &state, r);
+    let menu = h.ui.windows.item_menu.clone().expect("the menu is open");
+    assert_eq!(menu.item.id, gems);
+    let index = pad_items::acts(&state, &menu.item, Situation::default())
+        .iter()
+        .position(|(act, enabled)| *act == ItemAct::Split && *enabled)
+        .expect("the menu of a stack has a Split row");
+    let row = menu_rows(&h)[index];
+    choose(&mut h, &state, row);
+    h.frame(&state);
+    let (held, amount) = h.ui.windows.split_box.clone().expect("the split box opens");
+    assert_eq!((held.id, amount), (gems, 5));
+    assert!(h.ui.windows.item_menu.is_none(), "the menu closed");
+    assert!(h.ui.windows.part_of_stack().is_none(), "no splitter opens");
+    // The box's Split button, at the box's foot, left of the middle.
+    let b = h.ui.windows.pad_box.expect("the box is drawn");
+    let requests = {
+        h.move_to(b.x + b.w / 2.0 - 65.0, b.bottom() - 25.0);
+        h.frame(&state);
+        h.press();
+        let mut requests = h.frame(&state).requests;
+        h.release();
+        requests.extend(h.frame(&state).requests);
+        requests
+    };
+    assert!(
+        requests.contains(&UiRequest::StackSliderChanged { split: 5, max: 10 }),
+        "{requests:?}"
+    );
+    assert!(
+        requests
+            .iter()
+            .any(|q| matches!(q, UiRequest::DragDrop { item, .. } if *item == gems)),
+        "{requests:?}"
+    );
+    assert!(h.ui.windows.split_box.is_none(), "the box closed");
+}

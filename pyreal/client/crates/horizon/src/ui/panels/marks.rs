@@ -21,6 +21,14 @@ use crate::ui::kit::Ctx;
 use crate::ui::paint::Painter;
 use crate::ui::Outcome;
 
+/// The mark a Mark as Keep or Mark as Junk key puts on.
+#[must_use]
+pub fn mark_for_action(action: u32) -> Option<Mark> {
+    [Mark::Keep, Mark::Junk]
+        .into_iter()
+        .find(|m| m.action() == action)
+}
+
 /// A mark the player put on an item.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Mark {
@@ -29,6 +37,24 @@ pub enum Mark {
 }
 
 impl Mark {
+    /// The mark's name, as its buttons and keys say it.
+    #[must_use]
+    pub const fn name(self) -> &'static str {
+        match self {
+            Self::Keep => "Keep",
+            Self::Junk => "Junk",
+        }
+    }
+
+    /// The key action that puts this mark on.
+    #[must_use]
+    pub const fn action(self) -> u32 {
+        match self {
+            Self::Keep => pyreal_client_contract::actions::pyreal::MARK_KEEP.0,
+            Self::Junk => pyreal_client_contract::actions::pyreal::MARK_JUNK.0,
+        }
+    }
+
     /// The mark as the file writes it.
     #[must_use]
     pub const fn word(self) -> &'static str {
@@ -520,5 +546,131 @@ impl Windows {
     #[must_use]
     pub fn add_junk(&self, state: &GameState) -> Vec<UiRequest> {
         self.junk_plan(state).listed
+    }
+}
+
+/// What a Keep or Junk button's tooltip lists under its first line: what it marks, what another
+/// press does, its key when it has one (`key`), and what the mark changes.
+#[must_use]
+pub fn mark_tip(mark: Mark, key: Option<&str>) -> Vec<String> {
+    let name = mark.name();
+    let mut entries = vec![
+        "Marks the selected item, or every item in a group you picked.".to_owned(),
+        format!("Pressing it again takes the {name} mark off."),
+    ];
+    if let Some(key) = key {
+        entries.push(format!("{key} does the same."));
+    }
+    entries.extend(
+        match mark {
+            Mark::Keep => &[
+                "A Keep item shows a green check on its tile.",
+                "Pyreal asks before a Keep item is sold, salvaged, traded, given or dropped, and \
+                 before a pack holding one is.",
+                "Giving or dropping a group leaves its Keep items out.",
+            ][..],
+            Mark::Junk => &[
+                "A Junk item shows a red trash can on its tile.",
+                "In a shop, Add Junk puts every Junk item you carry on the sell list. It leaves \
+                 out items that should not be sold, such as worn, rare, attuned or tinkered ones.",
+                "Tidy Pack puts Junk items together at the end of the pack.",
+            ][..],
+        }
+        .iter()
+        .map(|e| (*e).to_owned()),
+    );
+    entries.push(format!(
+        "Typing {} in the pack's search box finds them.",
+        mark.word()
+    ));
+    entries
+        .into_iter()
+        .map(|e| format!("{}{e}", crate::ui::kit::TOOLTIP_BULLET))
+        .collect()
+}
+
+impl Windows {
+    /// The carried items the Keep and Junk buttons act on: the group, else the selection.
+    #[must_use]
+    pub fn mark_targets(&self, state: &GameState) -> Vec<Item> {
+        let group = self.picked_items(state);
+        if group.len() >= 2 {
+            return group.into_iter().cloned().collect();
+        }
+        state
+            .target
+            .as_ref()
+            .and_then(|t| carried(state).find(|i| i.id == t.id))
+            .cloned()
+            .into_iter()
+            .collect()
+    }
+
+    /// Put `mark` on each of `items`, or take it off them all where each has it already.
+    pub fn toggle_mark(&mut self, items: &[Item], mark: Mark) {
+        let all = !items.is_empty() && items.iter().all(|i| self.marks.get(i) == Some(mark));
+        for it in items {
+            self.marks.set(it, (!all).then_some(mark));
+        }
+    }
+
+    /// A Mark key: what the Keep and Junk buttons mark, the group or the selection, wherever the
+    /// pointer rests. An item not carried takes no mark.
+    pub fn mark_key(&mut self, state: &GameState, mark: Mark) {
+        let items = self.mark_targets(state);
+        self.toggle_mark(&items, mark);
+    }
+
+    /// A Keep or Junk button over `r`: lit while every item it acts on has the mark, and
+    /// greyed with nothing carried selected.
+    pub(super) fn mark_button(
+        &mut self,
+        p: &mut Painter<'_>,
+        ctx: &mut Ctx<'_>,
+        state: &GameState,
+        r: crate::draw::Rect,
+        mark: Mark,
+    ) {
+        let items = self.mark_targets(state);
+        let enabled = !items.is_empty();
+        let lit = enabled && items.iter().all(|i| self.marks.get(i) == Some(mark));
+        if crate::ui::kit::button_lit(p, ctx, r, "", enabled, lit) {
+            self.toggle_mark(&items, mark);
+        }
+        let k = p.scale;
+        let side = 14.0 * k;
+        let fade = p.fade;
+        if !enabled {
+            p.fade *= 0.4;
+        }
+        super::items::mark_glyph(
+            p,
+            crate::draw::Rect::new(
+                r.x + (r.w - side) / 2.0,
+                r.y + (r.h - side) / 2.0,
+                side,
+                side,
+            ),
+            mark,
+        );
+        p.fade = fade;
+        if ctx.input.hover(&r) {
+            let name = mark.name();
+            let what = match items.as_slice() {
+                [] => String::new(),
+                [one] => one.name.clone(),
+                many => format!("the {} items in your group", many.len()),
+            };
+            let mut lines = vec![if !enabled {
+                format!("Select an item you carry to mark it as {name}.")
+            } else if lit {
+                format!("Takes the {name} mark off {what}.")
+            } else {
+                format!("Marks {what} as {name}.")
+            }];
+            let key = crate::ui::hud::bound_key(state.key_bindings.as_ref(), mark.action());
+            lines.extend(mark_tip(mark, key.as_deref()));
+            self.tip = Some((format!("Mark as {name}"), lines));
+        }
     }
 }

@@ -3,7 +3,7 @@
 //!
 //! A tile does what the game's item lists do: a click selects the item, a drag carries it (to
 //! another slot, a pack, the character to wear it, a chest, the shortcut bar or the world), a
-//! double-click uses it, and a right-click examines it. While a use is waiting for its target, a
+//! double-click uses it, and a right-click opens its menu. While a use is waiting for its target, a
 //! click on a tile gives it that target.
 
 use pyreal_client_contract::view::DropTarget;
@@ -48,37 +48,36 @@ pub fn gauge(item: &Item) -> Option<f32> {
     structure(item).filter(|_| d.structure < d.max_structure)
 }
 
-/// The corner a Keep mark and a Junk mark colour on an item's tile.
-pub const KEEP_CORNER: u32 = 0xFFF0_C860;
-pub const JUNK_CORNER: u32 = 0xFF8C_8070;
+/// The colours of a Keep mark's check and a Junk mark's trash can.
+pub const KEEP_MARK: u32 = 0xFF50_D860;
+pub const JUNK_MARK: u32 = 0xFFE8_4040;
 
-/// An item's mark: a small corner folded down at its tile's top right, gold for Keep and grey
-/// for Junk, edged in black along its fold.
-fn mark_badge(p: &mut Painter<'_>, r: Rect, mark: super::marks::Mark) {
+/// A mark's glyph over the square `r`: a green check for Keep, a red trash can for Junk, edged in black.
+pub(super) fn mark_glyph(p: &mut Painter<'_>, r: Rect, mark: super::marks::Mark) {
+    use crate::ui::hud::glyphs;
+    let (glyph, colour) = match mark {
+        super::marks::Mark::Keep => (glyphs::CHECK, KEEP_MARK),
+        super::marks::Mark::Junk => (glyphs::TRASH_CAN, JUNK_MARK),
+    };
+    let edge = p.scale.round().max(1.0);
+    glyphs::draw_edged(p, glyph, r, colour, 0xFF00_0000, edge, true);
+}
+
+/// Where the uses gauge stands on a tile `r`: upright along the icon's right edge, where the game
+/// puts its 5 by 30 meter on a 32 pixel icon.
+#[must_use]
+pub fn gauge_rect(r: Rect) -> Rect {
+    let icon = kit::icon_rect(r);
+    let s = icon.w / 32.0;
+    Rect::new(icon.x + 26.0 * s, icon.y + s, 5.0 * s, 30.0 * s)
+}
+
+/// An item's mark at its tile's top right, left of the uses gauge when it shows, above the
+/// stack count.
+fn mark_badge(p: &mut Painter<'_>, r: Rect, right: f32, mark: super::marks::Mark) {
     let k = p.scale;
-    let colour = match mark {
-        super::marks::Mark::Keep => KEEP_CORNER,
-        super::marks::Mark::Junk => JUNK_CORNER,
-    };
-    // A corner of `size` as a staircase of rows, each a step narrower than the one above.
-    let mut corner = |size: f32, colour: u32| {
-        let steps = 8_u8;
-        let step = size / f32::from(steps);
-        for i in 0..steps {
-            let w = size - f32::from(i) * step;
-            p.fill(
-                Rect::new(
-                    r.right() - 2.0 * k - w,
-                    r.y + 2.0 * k + f32::from(i) * step,
-                    w,
-                    step,
-                ),
-                colour,
-            );
-        }
-    };
-    corner(18.0 * k, 0xFF00_0000);
-    corner(15.0 * k, colour);
+    let side = 14.0 * k;
+    mark_glyph(p, Rect::new(right - side, r.y + 3.0 * k, side, side), mark);
 }
 
 impl Windows {
@@ -97,6 +96,10 @@ impl Windows {
             && item.is_some_and(|it| ctx.drag.as_ref().is_some_and(|d| d.item == it.id));
         let item = item.filter(|_| !carried);
         if let Some(it) = item {
+            // Alt-click puts the item's name and main numbers on the chat line.
+            if ctx.input.alt && ctx.input.pad.mode.is_none() && ctx.input.clicked(&r) {
+                self.paste_item(ctx, state, it, out);
+            }
             if ctx.input.double_clicked(&r) {
                 // The first press of the pair started a drag that never moved; it goes.
                 *ctx.drag = None;
@@ -105,14 +108,8 @@ impl Windows {
                 return;
             }
             if ctx.input.right_clicked(&r) {
-                // In gamepad mode, X on an item opens what can be done with it; with the
-                // mouse, a right-click with Ctrl held does.
-                if ctx.input.pad.mode.is_some() || ctx.input.ctrl {
-                    self.open_item_menu(it, r);
-                } else {
-                    out.requests.push(UiRequest::Select(it.id));
-                    out.requests.push(UiRequest::Examine(it.id));
-                }
+                // A right-click on an item, or X in gamepad mode, opens what can be done with it.
+                self.open_item_menu(it, r);
             }
         }
         let pressed = self.item_slot(p, ctx, r, item);
@@ -122,46 +119,19 @@ impl Windows {
             self.hover_item(ctx, it, it.worn == 0);
         }
         if let Some(it) = item {
-            // A thing the game is still moving, dropping, giving or using is dimmed until it
-            // answers, as its own tiles ghost one.
-            if waiting(it) {
-                p.fill(Rect::new(r.x, r.y, r.w, r.w), WAITING_WASH);
-            }
-            if state.target.as_ref().is_some_and(|t| t.id == it.id) {
-                kit::selected_tile(p, Rect::new(r.x, r.y, r.w, r.w));
-            }
-            if let Some(mark) = self.marks.get(it) {
-                mark_badge(p, Rect::new(r.x, r.y, r.w, r.w), mark);
-            }
-            // How full a thing that fills is (a salvage bag), or how much is left of one that
-            // is used up: a gauge along the tile's foot.
-            if structure(it).is_some() {
-                let k = p.scale;
-                // A framed bar thick enough to read, but not on a full one, and what is left as
-                // a number over it.
-                if let Some(full) = gauge(it) {
-                    let bar = Rect::new(r.x + 3.0 * k, r.y + r.w - 9.0 * k, r.w - 6.0 * k, 6.0 * k);
-                    p.fill(bar.inset(-k), STRUCTURE_TRACK);
-                    p.fill(bar, 0xFF30_3030);
-                    p.fill(Rect::new(bar.x, bar.y, bar.w * full, bar.h), STRUCTURE_FILL);
-                }
-                if let Some(d) = it.decoration.as_ref() {
-                    let style = TextStyle::new(crate::art::Family::Body, 11.0, 0xFFFF_FFFF)
-                        .edge(0xFF00_0000);
-                    p.text(
-                        &style,
-                        r.x + 3.0 * k,
-                        r.y + 1.0 * k,
-                        &d.structure.to_string(),
-                    );
-                }
-            }
+            self.tile_marks(p, state, r, it);
+        }
+        if pressed && item.is_none() && !ctx.input.ctrl && !ctx.input.shift {
+            self.picked.clear();
         }
         if pressed {
             if let Some(it) = item {
                 if state.targeting {
                     out.requests.push(UiRequest::ExecuteTargetItem(it.id));
                 } else {
+                    // A Ctrl or Shift click picks it into the group (or out) and leaves the
+                    // selection in the world be; a drag still carries it.
+                    let picked = self.pick_on_press(ctx, state, it);
                     *ctx.drag = Some(crate::ui::Drag {
                         item: it.id,
                         look: Some(it.clone()),
@@ -170,7 +140,7 @@ impl Windows {
                         icon: it.ac_icon,
                         origin: ctx.input.mouse,
                         active: false,
-                        on_click: Some(UiRequest::Select(it.id)),
+                        on_click: (!picked).then_some(UiRequest::Select(it.id)),
                         spell: None,
                         from_spell_slot: None,
                         component: false,
@@ -179,6 +149,52 @@ impl Windows {
                     });
                 }
             }
+        }
+    }
+
+    /// What an item tile draws over `it`'s picture in the slot `r`, wherever the item is shown (a
+    /// pack or the shortcut bar): the busy wash, the selection, the group's rim, the Loot Sorting
+    /// light, its mark, and the uses gauge.
+    pub fn tile_marks(&self, p: &mut Painter<'_>, state: &GameState, r: Rect, it: &Item) {
+        // A thing the game is still moving, dropping, giving or using is dimmed until it
+        // answers, as its own tiles ghost one.
+        if waiting(it) {
+            p.fill(Rect::new(r.x, r.y, r.w, r.w), WAITING_WASH);
+        }
+        if state.target.as_ref().is_some_and(|t| t.id == it.id) {
+            kit::selected_tile(p, Rect::new(r.x, r.y, r.w, r.w));
+        }
+        // A picked item of a group wears a gold rim.
+        if self.in_group(it.id) {
+            let k = p.scale;
+            let tile = Rect::new(r.x, r.y, r.w, r.w);
+            p.outline(tile, 2.0 * k, super::group::PICKED_RIM);
+            p.outline(tile.inset(2.0 * k), k, 0x8000_0000);
+        }
+        // An item the rule the pointer rests on in Loot Sorting would move.
+        if self.sort_lights(state, it) {
+            let k = p.scale;
+            p.outline(
+                Rect::new(r.x, r.y, r.w, r.w),
+                2.0 * k,
+                super::sort::RULED_MARK,
+            );
+        }
+        // How full a thing that fills is (a salvage bag), or how much is left of one that
+        // is used up: an upright gauge filled from the foot, as the game draws it, with no number.
+        let k = p.scale;
+        let tile = Rect::new(r.x, r.y, r.w, r.w);
+        let mut right = r.right() - 3.0 * k;
+        if let Some(full) = gauge(it) {
+            let bar = gauge_rect(tile);
+            p.fill(bar.inset(-k), STRUCTURE_TRACK);
+            p.fill(bar, 0xFF30_3030);
+            let h = bar.h * full;
+            p.fill(Rect::new(bar.x, bar.bottom() - h, bar.w, h), STRUCTURE_FILL);
+            right = bar.x - 2.0 * k;
+        }
+        if let Some(mark) = self.marks.get(it) {
+            mark_badge(p, tile, right, mark);
         }
     }
 
@@ -222,7 +238,8 @@ impl Windows {
 
     /// The split follows the selection, as the game's toolbar seeds it: a newly selected stack
     /// (or one whose size changed) is split whole, and anything else is one. A stack is split
-    /// wherever it is: in a pack, worn, in a chest or corpse, or on the ground.
+    /// wherever it is: in a pack, worn, in a chest or corpse, or on the ground. The splitter
+    /// stays shut until the player asks for it, and shuts when the stack changes.
     pub(super) fn follow_split(&mut self, state: &GameState, out: &mut Outcome) {
         let stack = state.target.as_ref().and_then(|t| {
             let n = t.look.as_ref().and_then(|l| l.stack).or_else(|| {
@@ -240,6 +257,7 @@ impl Windows {
         let (next, request) = split::follow(stack, self.split);
         if next != self.split {
             self.split = next;
+            self.split_asked = false;
             if self.typing_field == split::FIELD {
                 self.typing_field = 0;
             }
@@ -247,17 +265,19 @@ impl Windows {
         out.requests.extend(request);
     }
 
-    /// Put the keyboard in the stack splitter's number, while there is a stack to split: what is
-    /// typed next is the number, in place of the one shown.
+    /// Open the stack splitter on the selected stack and put the keyboard in its number, while
+    /// there is a stack to split: what is typed next is the number, in place of the one shown.
     pub fn focus_splitter(&mut self) {
         if self.split.is_some() {
+            self.split_asked = true;
             self.typing_field = split::FIELD;
             self.split_typed.clear();
         }
     }
 
-    /// The stack splitter, while a stack is selected: how many a drag of it moves, from one to
-    /// the whole stack, set on the slider, typed, or stepped with the wheel over either.
+    /// The stack splitter, once the player has asked for it on a selected stack: how many a drag
+    /// of it moves, from one to the whole stack, set on the slider, typed, or stepped with the
+    /// wheel over either.
     pub(super) fn split_row(
         &mut self,
         p: &mut Painter<'_>,
@@ -265,7 +285,7 @@ impl Windows {
         r: Rect,
         out: &mut Outcome,
     ) {
-        let Some((id, amount, max)) = self.split else {
+        let Some((id, amount, max)) = self.part_of_stack() else {
             return;
         };
         let k = p.scale;
@@ -335,15 +355,16 @@ impl Windows {
         }
     }
 
-    /// The stack the splitter holds, how many of it a drag moves, and its size.
+    /// The stack the open splitter holds, how many of it a drag moves, and its size; none while
+    /// the player has not asked to split, and a drag then moves the whole stack.
     #[must_use]
     pub fn part_of_stack(&self) -> Option<split::Split> {
-        self.split
+        self.split.filter(|_| self.split_asked)
     }
 
     /// Whether the stack being split is one of `items`.
     pub(super) fn splitting_one_of(&self, items: &[Item]) -> bool {
-        self.split
+        self.part_of_stack()
             .is_some_and(|(id, _, _)| items.iter().any(|i| i.id == id))
     }
 

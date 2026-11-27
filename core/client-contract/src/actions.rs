@@ -263,9 +263,19 @@ pub mod pyreal {
     pub const LOOT_ALL: super::ActionId = super::ActionId(0x2000_0034);
     /// Hide the whole interface for a clean picture, or show it again.
     pub const HIDE_INTERFACE: super::ActionId = super::ActionId(0x2000_0035);
+    /// Open the Report a Bug window, or shut it.
+    pub const TOGGLE_BUG_REPORT: super::ActionId = super::ActionId(0x2000_0036);
     /// Open the Journal at its Deaths tab, or shut it there: what killed the player and the last
     /// hits they took.
     pub const TOGGLE_DEATH_RECAP: super::ActionId = super::ActionId(0x2000_0037);
+    /// Mark the selected item as Keep, or the group while one is picked; again takes it off.
+    pub const MARK_KEEP: super::ActionId = super::ActionId(0x2000_0038);
+    /// Mark the selected item as Junk, as [`MARK_KEEP`] does Keep.
+    pub const MARK_JUNK: super::ActionId = super::ActionId(0x2000_0039);
+    /// Join the open pack's part stacks and put it in order, or stop doing so.
+    pub const TIDY_PACK: super::ActionId = super::ActionId(0x2000_003A);
+    /// Open the Journal at its Sense tab, or shut it: names to look for within 250 metres.
+    pub const TOGGLE_SENSE: super::ActionId = super::ActionId(0x2000_003C);
     /// Cast spell slot 13, the first of the Horizon spell bar's rows past the first; slots 14 to
     /// 60 follow it in order, twelve to a row.
     pub const USE_SPELL_SLOT_13: super::ActionId = super::ActionId(0x2000_0040);
@@ -892,7 +902,12 @@ pub mod names {
         ),
         (super::pyreal::LOOT_ALL.0, "LootAll"),
         (super::pyreal::HIDE_INTERFACE.0, "HideInterface"),
+        (super::pyreal::TOGGLE_BUG_REPORT.0, "ToggleBugReport"),
         (super::pyreal::TOGGLE_DEATH_RECAP.0, "ToggleDeathRecap"),
+        (super::pyreal::MARK_KEEP.0, "MarkKeep"),
+        (super::pyreal::MARK_JUNK.0, "MarkJunk"),
+        (super::pyreal::TIDY_PACK.0, "TidyPack"),
+        (super::pyreal::TOGGLE_SENSE.0, "ToggleSense"),
         (super::pyreal::USE_SPELL_SLOT_13.0, "UseSpellSlot_13"),
         (super::pyreal::USE_SPELL_SLOT_13.0 + 1, "UseSpellSlot_14"),
         (super::pyreal::USE_SPELL_SLOT_13.0 + 2, "UseSpellSlot_15"),

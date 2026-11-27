@@ -369,6 +369,9 @@ pub const ROWS: &[Row] = &[
     row(M::ITEM_SELECTION, "SelectionSelf", G::Selection, "Select Self"),
     row(M::ITEM_SELECTION, "SelectionPickUp", G::Selection, "Move Selected to Backpack"),
     row(M::OWN, "LootAll", G::Selection, "Loot All"),
+    row(M::OWN, "MarkKeep", G::Selection, "Mark as Keep"),
+    row(M::OWN, "MarkJunk", G::Selection, "Mark as Junk"),
+    row(M::OWN, "TidyPack", G::Selection, "Tidy Pack"),
     row(M::ITEM_SELECTION, "SelectionSplitStack", G::Selection, "Split Selected"),
     row(M::ITEM_SELECTION, "SelectionPreviousSelection", G::Selection, "Previous Selection"),
     row(M::ITEM_SELECTION, "SelectionClosestCompassItem", G::Selection, "Closest Compass Item"),
@@ -601,7 +604,9 @@ pub const ROWS: &[Row] = &[
     row(M::EMOTES, "YMCA", G::Emotes, "Chat Pose \"YMCA\""),
     row(M::UI, "CaptureScreenshot", G::Other, "Capture Screenshot To File"),
     row(M::OWN, "HideInterface", G::Other, "Hide Interface"),
+    row(M::OWN, "ToggleBugReport", G::Other, "Report a Bug"),
     row(M::OWN, "ToggleDeathRecap", G::Panels, "Death Journal"),
+    row(M::OWN, "ToggleSense", G::Panels, "Sense"),
     row(M::UI, "ToggleHelp", G::Other, "Help"),
     row(M::UI, "TogglePluginManager", G::Other, "Display Plugin Manager"),
     row(M::UI, "LOGOUT", G::Other, "End Character Session"),
@@ -797,7 +802,7 @@ mod tests {
             );
             assert!(!r.label.is_empty(), "{}", r.action_name);
         }
-        assert_eq!(ROWS.len(), 363);
+        assert_eq!(ROWS.len(), 368);
     }
 
     #[test]

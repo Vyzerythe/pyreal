@@ -1,7 +1,9 @@
 //! Small one-colour glyphs the HUD draws itself, as polygons in a unit box filled a pixel row at a
 //! time: the stance button's dove for peace, axe across a shield for melee, bow and arrow for
 //! missile, and wand and star for magic; the AI fellow modes' sword, shield, target and cross
-//! (and the dove for passive); and a Mac's modifier signs, drawn as strokes.
+//! (and the dove for passive); the Keep mark's check and the Junk mark's trash can; loot
+//! sorting's arrow into a tray and an up arrow; Tidy Pack's broom and stop square and the
+//! filter's funnel; and a Mac's modifier signs, drawn as strokes.
 
 use crate::draw::{Argb, Rect};
 use crate::ui::paint::Painter;
@@ -382,6 +384,189 @@ pub const CROSS: Glyph = &[(
     Tone::Light,
 )];
 
+/// A Keep mark: a check, its short arm down to the left.
+pub const CHECK: Glyph = &[(
+    &[
+        (0.04, 0.54),
+        (0.18, 0.40),
+        (0.38, 0.60),
+        (0.82, 0.12),
+        (0.96, 0.26),
+        (0.38, 0.88),
+    ],
+    Tone::Light,
+)];
+
+/// A Junk mark: a trash can, its lid and handle above a tapered body with two slats.
+pub const TRASH_CAN: Glyph = &[
+    (
+        &[(0.36, 0.05), (0.64, 0.05), (0.64, 0.19), (0.36, 0.19)],
+        Tone::Light,
+    ),
+    (
+        &[(0.04, 0.18), (0.96, 0.18), (0.96, 0.33), (0.04, 0.33)],
+        Tone::Light,
+    ),
+    (
+        &[(0.12, 0.37), (0.88, 0.37), (0.78, 0.96), (0.22, 0.96)],
+        Tone::Light,
+    ),
+    (
+        &[(0.33, 0.47), (0.43, 0.47), (0.43, 0.85), (0.33, 0.85)],
+        Tone::Dark,
+    ),
+    (
+        &[(0.57, 0.47), (0.67, 0.47), (0.67, 0.85), (0.57, 0.85)],
+        Tone::Dark,
+    ),
+];
+
+/// A side pack that collects loot: an arrow down into an open tray.
+pub const INTO_TRAY: Glyph = &[
+    (
+        &[(0.40, 0.02), (0.60, 0.02), (0.60, 0.34), (0.40, 0.34)],
+        Tone::Light,
+    ),
+    (&[(0.18, 0.32), (0.82, 0.32), (0.50, 0.64)], Tone::Light),
+    (
+        &[
+            (0.04, 0.52),
+            (0.20, 0.52),
+            (0.20, 0.80),
+            (0.80, 0.80),
+            (0.80, 0.52),
+            (0.96, 0.52),
+            (0.96, 0.98),
+            (0.04, 0.98),
+        ],
+        Tone::Light,
+    ),
+];
+
+/// Tidy Pack: a broom held at a slant, its bristles fanned down to the left, sweeping two specks
+/// of dust away.
+pub const BROOM: Glyph = &[
+    // The handle, from the top right down to the head.
+    (
+        &[(0.92, 0.02), (0.98, 0.08), (0.58, 0.48), (0.52, 0.42)],
+        Tone::Light,
+    ),
+    // The collar, a little wider than the handle.
+    (
+        &[(0.46, 0.38), (0.62, 0.54), (0.56, 0.60), (0.40, 0.44)],
+        Tone::Light,
+    ),
+    // The bristles, fanned out to rounded tips.
+    (
+        &[
+            (0.42, 0.46),
+            (0.54, 0.58),
+            (0.40, 0.97),
+            (0.17, 0.83),
+            (0.03, 0.60),
+        ],
+        Tone::Light,
+    ),
+    // The gaps between the tufts, widening to the tips.
+    (
+        &[(0.47, 0.53), (0.48, 0.54), (0.30, 0.88), (0.24, 0.83)],
+        Tone::Dark,
+    ),
+    (
+        &[(0.44, 0.50), (0.45, 0.51), (0.15, 0.75), (0.10, 0.69)],
+        Tone::Dark,
+    ),
+    // The cord round the collar.
+    (
+        &[(0.43, 0.43), (0.45, 0.41), (0.61, 0.57), (0.59, 0.59)],
+        Tone::Dark,
+    ),
+    // Dust swept off to the right.
+    (
+        &[(0.56, 0.86), (0.66, 0.86), (0.66, 0.92), (0.56, 0.92)],
+        Tone::Light,
+    ),
+    (
+        &[(0.74, 0.76), (0.82, 0.76), (0.82, 0.82), (0.74, 0.82)],
+        Tone::Light,
+    ),
+];
+
+/// A filter: a funnel, its rim across the top, narrowing to a spout cut at a slant.
+pub const FUNNEL: Glyph = &[
+    (
+        &[(0.04, 0.06), (0.96, 0.06), (0.96, 0.18), (0.04, 0.18)],
+        Tone::Light,
+    ),
+    (
+        &[(0.06, 0.22), (0.94, 0.22), (0.60, 0.56), (0.40, 0.56)],
+        Tone::Light,
+    ),
+    (
+        &[(0.40, 0.54), (0.60, 0.54), (0.60, 0.84), (0.40, 0.96)],
+        Tone::Light,
+    ),
+];
+
+/// Stop: a square, as a player's stop button.
+pub const STOP: Glyph = &[(
+    &[(0.18, 0.18), (0.82, 0.18), (0.82, 0.82), (0.18, 0.82)],
+    Tone::Light,
+)];
+
+/// Move up: a triangle pointing up.
+pub const UP_ARROW: Glyph = &[(&[(0.50, 0.16), (0.92, 0.84), (0.08, 0.84)], Tone::Light)];
+
+/// Loot Sorting: a backpack, its handle and flap on top and a pocket at each side, an arrow
+/// down into it.
+pub const SORT_INTO_PACKS: Glyph = &[
+    (
+        &[(0.34, 0.02), (0.66, 0.02), (0.66, 0.22), (0.34, 0.22)],
+        Tone::Light,
+    ),
+    (
+        &[(0.44, 0.09), (0.56, 0.09), (0.56, 0.22), (0.44, 0.22)],
+        Tone::Dark,
+    ),
+    (
+        &[
+            (0.26, 0.18),
+            (0.74, 0.18),
+            (0.84, 0.28),
+            (0.84, 0.90),
+            (0.76, 0.98),
+            (0.24, 0.98),
+            (0.16, 0.90),
+            (0.16, 0.28),
+        ],
+        Tone::Light,
+    ),
+    (
+        &[(0.00, 0.54), (0.11, 0.54), (0.11, 0.90), (0.00, 0.90)],
+        Tone::Light,
+    ),
+    (
+        &[(0.89, 0.54), (1.00, 0.54), (1.00, 0.90), (0.89, 0.90)],
+        Tone::Light,
+    ),
+    (
+        &[(0.16, 0.36), (0.84, 0.36), (0.84, 0.42), (0.16, 0.42)],
+        Tone::Dark,
+    ),
+    (
+        &[
+            (0.43, 0.48),
+            (0.57, 0.48),
+            (0.57, 0.66),
+            (0.71, 0.66),
+            (0.50, 0.90),
+            (0.29, 0.66),
+            (0.43, 0.66),
+        ],
+        Tone::Dark,
+    ),
+];
+
 /// Lines drawn a stroke wide, each a run of points in a unit box.
 pub type Strokes = &'static [&'static [(f32, f32)]];
 
@@ -471,6 +656,20 @@ pub fn draw_strokes(p: &mut Painter<'_>, strokes: Strokes, r: Rect, colour: Argb
 /// Draw `glyph` over `r` (a square fits it best): its light parts in `colour`, its dark parts and
 /// a one-pixel edge round it in `dark`.
 pub fn draw(p: &mut Painter<'_>, glyph: Glyph, r: Rect, colour: Argb, dark: Argb) {
+    draw_edged(p, glyph, r, colour, dark, 1.0, false);
+}
+
+/// Draw `glyph` as [`draw`] does, with an edge `edge` pixels wide, taken round its diagonals too
+/// where `round`.
+pub fn draw_edged(
+    p: &mut Painter<'_>,
+    glyph: Glyph,
+    r: Rect,
+    colour: Argb,
+    dark: Argb,
+    edge: f32,
+    round: bool,
+) {
     let side = r.w.min(r.h);
     let x0 = r.x + (r.w - side) / 2.0;
     let y0 = r.y + (r.h - side) / 2.0;
@@ -481,8 +680,11 @@ pub fn draw(p: &mut Painter<'_>, glyph: Glyph, r: Rect, colour: Argb, dark: Argb
     };
     let fine = side >= FINE_SIDE;
     for (pts, _) in glyph.iter().filter(|(_, tone)| *tone == Tone::Light) {
-        for (dx, dy) in [(-1.0, 0.0), (1.0, 0.0), (0.0, -1.0), (0.0, 1.0)] {
-            fill(p, &at(pts, dx, dy), dark);
+        let straight = [(-1.0, 0.0), (1.0, 0.0), (0.0, -1.0), (0.0, 1.0)];
+        let diagonal = [(-0.7, -0.7), (0.7, -0.7), (-0.7, 0.7), (0.7, 0.7)];
+        let n = if round { 8 } else { 4 };
+        for (dx, dy) in straight.into_iter().chain(diagonal).take(n) {
+            fill(p, &at(pts, dx * edge, dy * edge), dark);
         }
     }
     for (pts, tone) in glyph {

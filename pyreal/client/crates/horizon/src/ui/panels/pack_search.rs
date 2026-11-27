@@ -35,7 +35,7 @@ const KIND_PREFIX: usize = 3;
 
 /// Whether `word` (lowercase) names a kind `obj_type` is: it is that kind's name, a plural of it,
 /// or the start of it at least three letters long.
-fn names_kind(word: &str, obj_type: u32) -> bool {
+pub(crate) fn names_kind(word: &str, obj_type: u32) -> bool {
     let word = word
         .strip_suffix('s')
         .filter(|w| w.len() >= KIND_PREFIX)
