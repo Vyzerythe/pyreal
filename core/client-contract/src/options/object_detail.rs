@@ -1,5 +1,5 @@
 //! How far out objects keep their detail, Object Detail: a menu among the effects' rows
-//! ([`super::fidelity::MENUS`]), Low, Medium, High or Ultra, stored as a share of the distances
+//! ([`super::fidelity::MENUS`]), Very Low, Low, Medium, High or Ultra, stored as a share of the distances
 //! the dats and the art pack switch each object to a coarser level (and a tree to its card) at;
 //! the quality presets set it. It is registered with them ([`super::fidelity::register`]); the
 //! profile keeps a level the player chose, and leaves out one still at its default
@@ -13,14 +13,18 @@ pub const CAPTION: &str = "Object Detail";
 
 /// What the menu does, for the row's tooltip.
 pub const NOTE: &str =
-    "Sets how far out trees, buildings, plants and ground cover keep their full \
-                        shape. Beyond that they switch to simpler shapes, and trees switch to \
-                        pictures. Each level blends smoothly into the next. Higher levels cost \
-                        more, most of all in forests. Changes apply at once.";
+    "Sets how far out trees, buildings, plants and ground cover keep their full shape before they \
+     switch to simpler ones. It costs the most in forests.";
 
 /// The levels the menu offers, each with its share of the game's distances in percent, least
 /// first.
-pub const LEVELS: [(&str, u32); 4] = [("Low", 75), ("Medium", 150), ("High", 200), ("Ultra", 300)];
+pub const LEVELS: [(&str, u32); 5] = [
+    ("Very Low", 50),
+    ("Low", 75),
+    ("Medium", 150),
+    ("High", 200),
+    ("Ultra", 300),
+];
 
 /// The share until the player changes it, as the Medium preset has it.
 pub const DEFAULT: i32 = 150;
@@ -120,12 +124,12 @@ mod tests {
     use super::*;
 
     #[test]
-    fn the_menu_offers_four_levels_by_name_with_medium_its_default() {
+    fn the_menu_offers_five_levels_by_name_with_medium_its_default() {
         let rows = choice_rows(OBJECT_DETAIL).expect("the menu");
         let shares: Vec<i32> = rows.iter().map(|c| c.value).collect();
-        assert_eq!(shares, [75, 150, 200, 300]);
+        assert_eq!(shares, [50, 75, 150, 200, 300]);
         let names: Vec<&str> = rows.iter().map(|c| c.label.as_str()).collect();
-        assert_eq!(names, ["Low", "Medium", "High", "Ultra"]);
+        assert_eq!(names, ["Very Low", "Low", "Medium", "High", "Ultra"]);
         assert!(choice_rows("Fidelity.GodRays").is_none());
         assert!((scale(0) - 1.5).abs() < 1e-6);
         assert!((scale(300) - 3.0).abs() < 1e-6);
@@ -143,6 +147,8 @@ mod tests {
         assert_eq!(read("far"), None);
         assert_eq!(parse_value("Fidelity.GodRays", "100"), None);
         let words = |share| convert_to_string(OBJECT_DETAIL, &PrefValue::Int(share));
+        assert_eq!(words(50).as_deref(), Some("Very Low"));
+        assert_eq!(read("very low"), Some(50));
         assert_eq!(words(75).as_deref(), Some("Low"));
         assert_eq!(words(250).as_deref(), Some("High"));
     }

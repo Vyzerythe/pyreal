@@ -11,8 +11,7 @@ pub const CAPTION: &str = "Detailed Faces";
 
 /// What the check box does, for the row's tooltip.
 pub const NOTE: &str = "Draws the faces of players near you with finer skin, hair, beards and \
-                        eyes, shaped in depth. Each face shows its detail a moment after it \
-                        first comes near.";
+                        eyes, shaped in depth.";
 
 /// Register the check box in the option value store, on.
 pub fn register() -> usize {

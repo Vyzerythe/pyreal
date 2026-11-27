@@ -4,6 +4,7 @@
 //! keys never change the other interfaces'.
 
 use super::InputShell;
+use pyreal_horizon::options::KeyLayout;
 use pyreal_input::{ActionId, MasterInputMap};
 use std::path::PathBuf;
 
@@ -39,7 +40,8 @@ const EARLIER_SHIFT: u32 = 1;
 /// with Ctrl they are the shortcuts', as Ctrl with 1 to 9 is. The spell bar's later rows take the
 /// number row with Alt (the second), Shift (the third), Ctrl+Alt (the fourth) and Alt+Shift (the
 /// fifth); on a Mac, Ctrl is Command and Alt is Option.
-/// F12 takes a screenshot, and Ctrl+Shift+P shows or hides the performance panel.
+/// F12 takes a screenshot, and Ctrl+Shift+P shows or hides the performance panel. Ctrl+K and
+/// Ctrl+J mark the selected item as Keep and as Junk.
 pub const HORIZON_KEYS: &[(u16, u32, &str)] = &[
     (0x11, 0, "MovementForward"),
     (0x1F, 0, "MovementBackup"),
@@ -91,6 +93,8 @@ pub const HORIZON_KEYS: &[(u16, u32, &str)] = &[
     (0x18, 0, "ToggleSocialPanel"),
     (0x1E, CTRL | SHIFT, "ToggleAdminWindow"),
     (0x19, CTRL | SHIFT, "TogglePerformancePanel"),
+    (0x25, CTRL, "MarkKeep"),
+    (0x24, CTRL, "MarkJunk"),
     (0x02, ALT, "UseSpellSlot_13"),
     (0x03, ALT, "UseSpellSlot_14"),
     (0x04, ALT, "UseSpellSlot_15"),
@@ -205,6 +209,168 @@ const DROPPED_GAME_KEYS: &[(u16, u32, &str)] = &[
 /// the keyboard in the stack splitter, F1 to F9 select the fellowship's members.
 pub const HORIZON_OWN_KEYS: &[u16] = &[0x14, 0x3B, 0x3C, 0x3D, 0x3E, 0x3F, 0x40, 0x41, 0x42, 0x43];
 
+/// The keys the Classic layout lays over the game's own: the original windows' F-keys on the
+/// windows the interface has (F4 the fellowship's Social window, F8 and F9 the Character window,
+/// F10 the map, F7 the journal), Tab for the chat line, and the interface's own actions on keys the
+/// game left free. Ctrl+0, `-` and `=` are the tenth to twelfth shortcuts, as in Modern.
+pub const CLASSIC_KEYS: &[(u16, u32, &str)] = &[
+    (0x3E, 0, "ToggleSocialPanel"),
+    (0x41, 0, "ToggleJournalPanel"),
+    (0x42, 0, "ToggleCharacterInfoPanel"),
+    (0x43, 0, "ToggleCharacterInfoPanel"),
+    (0x44, 0, "ToggleMapPanel"),
+    (0x0F, 0, "EnterChatMode"),
+    (0x58, CTRL, "CaptureScreenshot"),
+    (0x2F, 0, "LookAtFront"),
+    (0x0B, CTRL, "UseQuickSlot_10"),
+    (0x0C, CTRL, "UseQuickSlot_11"),
+    (0x0D, CTRL, "UseQuickSlot_12"),
+    (0x1E, CTRL | SHIFT, "ToggleAdminWindow"),
+    (0x19, CTRL | SHIFT, "TogglePerformancePanel"),
+    (0x25, CTRL, "MarkKeep"),
+    (0x24, CTRL, "MarkJunk"),
+];
+
+/// The Classic layout's spell keys, bound in the spell stance's own maps beside what the same key
+/// does elsewhere: 0, `-` and `=` are the tenth to twelfth spell slots there and the compass keys
+/// otherwise, and the spell bar's later rows take the number row with modifiers, as in Modern.
+fn classic_spell_keys() -> impl Iterator<Item = &'static (u16, u32, &'static str)> {
+    const SLOTS: &[(u16, u32, &str)] = &[
+        (0x0B, 0, "UseSpellSlot_10"),
+        (0x0C, 0, "UseSpellSlot_11"),
+        (0x0D, 0, "UseSpellSlot_12"),
+    ];
+    SLOTS.iter().chain(
+        HORIZON_KEYS
+            .iter()
+            .filter(|(_, meta, name)| *meta != 0 && name.starts_with("UseSpellSlot_")),
+    )
+}
+
+/// Keys the Horizon interface answers itself in the Classic layout: T for the stack splitter. Its
+/// fellowship keys are Shift with F1 to F9, which no game key uses.
+pub const CLASSIC_OWN_KEYS: &[u16] = &[0x14];
+
+/// The game's keys the Classic layout does not keep: Alt with 1, 2 and 3 used the tenth to twelfth
+/// shortcuts, and Alt with the number row is the spell bar's second row here.
+const CLASSIC_DROPPED_KEYS: &[(u16, u32, &str)] = DROPPED_GAME_KEYS;
+
+/// The default key map of `layout`.
+#[must_use]
+pub fn layout_map(
+    layout: KeyLayout,
+    template: &MasterInputMap,
+    action_map: &pyreal_input::ActionMap,
+    shipped: &[&MasterInputMap],
+) -> MasterInputMap {
+    match layout {
+        KeyLayout::Modern => default_map(template, action_map, shipped),
+        KeyLayout::Classic => classic_map(template, action_map, shipped),
+    }
+}
+
+/// The Classic layout's default key map: every key the game gives an action the key page lists,
+/// with [`CLASSIC_KEYS`] and the spell keys laid over them and [`CLASSIC_OWN_KEYS`] taken off.
+#[must_use]
+pub fn classic_map(
+    template: &MasterInputMap,
+    action_map: &pyreal_input::ActionMap,
+    shipped: &[&MasterInputMap],
+) -> MasterInputMap {
+    let mut map = pyreal_input::InputManager::load_over_defaults(None, shipped, Some(action_map));
+    // The windows and views the interface has no place for keep no key.
+    for section in &mut map.sections {
+        let id = section.input_map_id;
+        if is_page_map(id) {
+            section.retain(|_, action| on_page(id, action));
+        }
+    }
+    drop_keys(&mut map, template, CLASSIC_DROPPED_KEYS);
+    for scan in CLASSIC_OWN_KEYS {
+        if let Some(key) = pyreal_input::scheme::keyboard_key(template, *scan, 0) {
+            unbind_on_pages(&mut map, &key);
+        }
+    }
+    lay_keys(&mut map, template, action_map, shipped, CLASSIC_KEYS);
+    for (key, action) in layout_keys(template, classic_spell_keys()) {
+        let home = pyreal_input::scheme::home_map(action_map, shipped, action);
+        let section = map.create_input_map(home);
+        section.unbind_by_key(&key);
+        section.add_mapping(key, action);
+    }
+    map
+}
+
+/// Whether the key page lists `action` in `map`.
+fn on_page(map: pyreal_input::InputMapId, action: ActionId) -> bool {
+    pyreal_input::presentation::page_rows().any(|r| r.map == map && r.action() == action)
+}
+
+/// `table`'s keys that the keyboard and the action names know, as keys and actions.
+fn layout_keys<'t>(
+    template: &MasterInputMap,
+    table: impl IntoIterator<Item = &'t (u16, u32, &'t str)>,
+) -> Vec<(pyreal_input::ControlChord, ActionId)> {
+    table
+        .into_iter()
+        .filter_map(|(scan, meta, name)| {
+            Some((
+                pyreal_input::scheme::keyboard_key(template, *scan, *meta)?,
+                pyreal_client_contract::actions::names::action_for_enum_name(name)?,
+            ))
+        })
+        .collect()
+}
+
+/// Take `key` off the maps a key page lists; the text-editing maps keep it.
+fn unbind_on_pages(map: &mut MasterInputMap, key: &pyreal_input::ControlChord) {
+    for section in &mut map.sections {
+        if is_page_map(section.input_map_id) {
+            section.unbind_by_key(key);
+        }
+    }
+}
+
+/// Take each of `dropped`, exactly as named, off `map`.
+fn drop_keys(map: &mut MasterInputMap, template: &MasterInputMap, dropped: &[(u16, u32, &str)]) {
+    for (key, dropped) in layout_keys(template, dropped) {
+        for section in &mut map.sections {
+            section.retain(|k, action| !(k.is_exactly_equal(&key) && action == dropped));
+        }
+    }
+}
+
+/// Lay `table` and the wheel over `map`: each key is taken off the page maps first, so a key named
+/// twice keeps both actions, then bound in its action's home map.
+fn lay_keys<'t>(
+    map: &mut MasterInputMap,
+    template: &MasterInputMap,
+    action_map: &pyreal_input::ActionMap,
+    shipped: &[&MasterInputMap],
+    table: impl IntoIterator<Item = &'t (u16, u32, &'t str)>,
+) {
+    let layout: Vec<_> = layout_keys(template, table)
+        .into_iter()
+        .chain(HORIZON_WHEEL.iter().filter_map(|(wheel, name)| {
+            Some((
+                pyreal_input::ControlChord::new(
+                    pyreal_input::spec::ControlCode(*wheel),
+                    0,
+                    pyreal_input::spec::activation::CLICK,
+                ),
+                pyreal_client_contract::actions::names::action_for_enum_name(name)?,
+            ))
+        }))
+        .collect();
+    for (key, _) in &layout {
+        unbind_on_pages(map, key);
+    }
+    for (key, action) in layout {
+        let home = pyreal_input::scheme::home_map(action_map, shipped, action);
+        map.create_input_map(home).add_mapping(key, action);
+    }
+}
+
 /// The Horizon interface's default key map: the shipped maps, with [`HORIZON_KEYS`] laid over them and
 /// [`HORIZON_OWN_KEYS`] taken off them.
 #[must_use]
@@ -222,69 +388,28 @@ pub fn default_map(
         }
         section.retain(|_, action| kept_from_game(action));
     }
-    for (scan, meta, name) in DROPPED_GAME_KEYS {
-        let (Some(key), Some(dropped)) = (
-            pyreal_input::scheme::keyboard_key(template, *scan, *meta),
-            pyreal_client_contract::actions::names::action_for_enum_name(name),
-        ) else {
-            continue;
-        };
-        for section in &mut map.sections {
-            section.retain(|k, action| !(k.is_exactly_equal(&key) && action == dropped));
-        }
-    }
+    drop_keys(&mut map, template, DROPPED_GAME_KEYS);
     // A key the layout takes leaves the maps a key page lists; the text-editing maps, walked only
     // while a text box has the keyboard, keep it (the arrows still move the chat line's cursor).
-    let unbind_everywhere = |map: &mut MasterInputMap, key: &pyreal_input::ControlChord| {
-        for section in &mut map.sections {
-            if is_page_map(section.input_map_id) {
-                section.unbind_by_key(key);
-            }
-        }
-    };
     for scan in HORIZON_OWN_KEYS {
         if let Some(key) = pyreal_input::scheme::keyboard_key(template, *scan, 0) {
-            unbind_everywhere(&mut map, &key);
+            unbind_on_pages(&mut map, &key);
         }
     }
-    let layout: Vec<_> = HORIZON_KEYS
-        .iter()
-        .filter_map(|(scan, meta, name)| {
-            Some((
-                pyreal_input::scheme::keyboard_key(template, *scan, *meta)?,
-                pyreal_client_contract::actions::names::action_for_enum_name(name)?,
-            ))
-        })
-        .chain(HORIZON_WHEEL.iter().filter_map(|(wheel, name)| {
-            Some((
-                pyreal_input::ControlChord::new(
-                    pyreal_input::spec::ControlCode(*wheel),
-                    0,
-                    pyreal_input::spec::activation::CLICK,
-                ),
-                pyreal_client_contract::actions::names::action_for_enum_name(name)?,
-            ))
-        }))
-        .collect();
-    // Every key the layout names is taken first, so a key it names twice keeps both actions.
-    for (key, _) in &layout {
-        unbind_everywhere(&mut map, key);
-    }
-    for (key, action) in layout {
-        let home = pyreal_input::scheme::home_map(action_map, shipped, action);
-        map.create_input_map(home).add_mapping(key, action);
-    }
+    lay_keys(&mut map, template, action_map, shipped, HORIZON_KEYS);
     map
 }
 
 /// The game's actions whose shipped keys the Horizon layout keeps: fighting (combat mode, the
 /// attack's height and power, aim), the spells (cast, step, turn the tab: Insert, Page Up, Delete,
-/// Page Down, End), the shortcut and spell slots on the number keys, mouse look, and the game's
+/// Page Down, End), the shortcut and spell slots on the number keys, mouse look, the game's
 /// Escape, which the interface hands on when it has nothing of its own to close or let go of (an
-/// attack charging or repeating, which it stops). The thirteenth to eighteenth shortcuts keep no
-/// key: the bar has twelve.
+/// attack charging or repeating, which it stops), and this client's Alt+Z and Shift+F12. The
+/// thirteenth to eighteenth shortcuts keep no key: the bar has twelve.
 const KEPT_FROM_GAME: &[&str] = &[
     "EscapeKey",
+    "HideInterface",
+    "ToggleBugReport",
     "CombatToggleCombat",
     "CombatDecreaseAttackPower",
     "CombatIncreaseAttackPower",
@@ -504,7 +629,65 @@ impl InputShell {
             .as_ref()
             .map(|m| vec![&m.0, &m.1])
             .unwrap_or_default();
-        default_map(self.modern_map(), &self.manager.action_map, &shipped)
+        layout_map(
+            self.horizon_layout,
+            self.modern_map(),
+            &self.manager.action_map,
+            &shipped,
+        )
+    }
+
+    /// The layout the Horizon interface's key map is read from.
+    #[must_use]
+    pub fn horizon_layout(&self) -> KeyLayout {
+        self.horizon_layout
+    }
+
+    /// Play with `layout`'s keys. Before the map is read this only says which defaults its file is
+    /// read over; once it is read, the map becomes `layout`'s defaults and is saved. Returns
+    /// whether the layout changed.
+    pub fn set_horizon_layout(&mut self, layout: KeyLayout) -> bool {
+        if layout == self.horizon_layout {
+            return false;
+        }
+        self.horizon_layout = layout;
+        let Some(path) = self.horizon.as_ref().map(|h| h.path.clone()) else {
+            return true;
+        };
+        let active = self.horizon_active;
+        if active {
+            self.activate_horizon(false);
+        }
+        let defaults = self.horizon_defaults();
+        self.horizon = Some(HorizonKeymap {
+            map: defaults.clone(),
+            defaults,
+            path,
+        });
+        if active {
+            self.activate_horizon(true);
+        }
+        if let Err(e) = self.save_horizon_keymap() {
+            tracing::warn!("the key map was not saved: {e}");
+        }
+        true
+    }
+
+    /// The keys the Horizon layout in use gives `action` in `map`, once its map has been read.
+    #[must_use]
+    pub fn horizon_layout_keys(
+        &self,
+        action: ActionId,
+        map: pyreal_input::InputMapId,
+    ) -> Option<Vec<pyreal_input::ControlChord>> {
+        let horizon = self.horizon.as_ref()?;
+        Some(
+            horizon
+                .defaults
+                .section(map)
+                .map(|s| s.keys_for_action(action))
+                .unwrap_or_default(),
+        )
     }
 
     /// The Horizon interface's key map, read the first time it is wanted: its file over its default
@@ -529,7 +712,10 @@ impl InputShell {
                 &[&defaults],
                 Some(&self.manager.action_map),
             );
-            if file.is_some() {
+            // The earlier layouts' mending is Modern's; Classic has had one layout.
+            if file.is_some() && self.horizon_layout == KeyLayout::Classic {
+                drop_needless_frees(&mut map, &defaults);
+            } else if file.is_some() {
                 mend_shift(&mut map);
                 let shipped: Vec<&MasterInputMap> = self
                     .manager

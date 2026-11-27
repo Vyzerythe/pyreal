@@ -66,8 +66,8 @@ equips, and LB and RB switch packs or tabs. On a text line an on-screen keyboard
 
 ## Settings
 
-The interface scale (the Settings window's Interface page) and the camera's settings (its Controls
-page) are kept in `horizon.txt` beside the preferences. Its key map is `dereth-horizon.keymap`
+The interface scale and colour scheme (the Settings window's Interface page) and the camera's
+settings (its Controls page) are kept in `horizon.txt` beside the preferences. Its key map is `dereth-horizon.keymap`
 there, and how each character last looked is in `horizon-looks.txt`.
 
 The interface is drawn at 100%, 150%, 200% or 300%. A step is offered only when the window is big
@@ -76,6 +76,13 @@ from 4320 by 2592. The system's display scaling is already counted in the window
 the default, picks the largest step the window offers, up to 200%: 100% at 1080p, 150% at 1440p
 and 200% on a 4K monitor. A chosen step the window doesn't offer is kept, and Auto's is used until
 the window offers it again.
+
+The colour schemes recolour the interface's own art, its plain fills, its white text and the log
+window's ground (`src/ui/scheme.rs`, `pyreal-ui-kit`'s `src/scheme.rs`). Horizon draws the art as
+made. Throne of Destiny and Midnight take their colours from End of Retail's panels and character
+screen, Classic Steel and Classic Leather from the 1999 to 2005 panels and chat. Only colours are
+taken from the game; none of its pictures. The lights, rings, pad buttons, crests and the tinted
+gauge fill keep their own colours.
 
 ## Its art
 

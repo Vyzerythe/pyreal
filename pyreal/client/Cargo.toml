@@ -57,6 +57,11 @@ pyreal-dat.workspace = true
 # URL (`src/plugins.rs`, off the frame's thread).
 ureq = { version = "3", default-features = false, features = ["rustls"] }
 tracing.workspace = true
+# Bug reports: the details' JSON, their checksums and proof of work (`src/bug_report.rs`).
+serde_json.workspace = true
+sha2.workspace = true
+# The graphics settings a bug report names.
+pyreal-client-contract.workspace = true
 # What the client knows before it connects: the player's worlds, accounts and data sets, and the
 # launch plan a session starts from (`src/front_door.rs`).
 pyreal-launch.workspace = true

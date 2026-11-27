@@ -194,6 +194,67 @@ fn the_function_keys_select_the_fellowship_s_members_within_reach() {
 }
 
 #[test]
+fn in_the_classic_layout_the_fellowship_keys_are_shift_with_f1_to_f9() {
+    use pyreal_client_contract::view::{FellowEntry, FellowshipView};
+    use pyreal_horizon::options::{HorizonOptions, KeyLayout};
+    let member = |id| FellowEntry {
+        id,
+        ..FellowEntry::default()
+    };
+    let mut state = world();
+    state.fellowship_view = Some(FellowshipView {
+        members: vec![member(ME), member(MIDDLE)],
+        ..FellowshipView::default()
+    });
+    let mut h = Harness::new(HorizonOptions {
+        key_layout: Some(KeyLayout::Classic),
+        ..HorizonOptions::default()
+    });
+    h.input.keys.push(0x71);
+    assert!(
+        !h.frame(&state)
+            .requests
+            .contains(&UiRequest::Select(MIDDLE)),
+        "F2 alone is the game's"
+    );
+    h.input.keys.push(0x71);
+    h.input.shift = true;
+    assert!(
+        h.frame(&state)
+            .requests
+            .contains(&UiRequest::Select(MIDDLE)),
+        "Shift+F2"
+    );
+}
+
+#[test]
+fn a_new_player_is_asked_for_a_key_layout_once_in_the_world_and_enter_takes_modern() {
+    use pyreal_horizon::options::{HorizonOptions, KeyLayout};
+    let state = world();
+    let mut asked = Harness::new(HorizonOptions {
+        key_layout: None,
+        ..HorizonOptions::default()
+    });
+    asked.frame(&state);
+    asked.input.keys.push(0x0D);
+    let answered = asked.frame(&state);
+    assert!(answered
+        .settings
+        .contains(&("key-layout".into(), KeyLayout::Modern.word().into())));
+    let mut chosen = Harness::new(HorizonOptions::default());
+    chosen.frame(&state);
+    chosen.input.keys.push(0x0D);
+    assert!(
+        !chosen
+            .frame(&state)
+            .settings
+            .iter()
+            .any(|(k, _)| k == "key-layout"),
+        "a player who has chosen is not asked"
+    );
+}
+
+#[test]
 fn escape_asks_to_log_out_only_with_nothing_selected_open_waiting_or_building() {
     let state = world();
     assert!(escape_logs_out(&state, false));

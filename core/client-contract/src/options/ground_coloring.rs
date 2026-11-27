@@ -10,9 +10,7 @@ pub const GROUND_COLORING: &str = crate::options::names::GROUND_COLORING;
 pub const CAPTION: &str = "Ground Coloring";
 
 /// What the menu does, for the row's tooltip.
-pub const NOTE: &str = "The colors of grass, dirt, rock and roads. Classic shades them like the \
-                        game at its launch in 1999. Throne of Destiny shows them as that \
-                        expansion repainted them.";
+pub const NOTE: &str = "Sets the colors of grass, dirt, rock and roads.";
 
 /// Toward the 1999 ground's colours.
 pub const CLASSIC: i32 = 0;

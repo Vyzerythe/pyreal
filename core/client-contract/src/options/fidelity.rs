@@ -36,7 +36,8 @@
 //!
 //! The effects start on. The quality presets set several of them at once, and the terrain's draw
 //! distance, the portal style and Detailed Faces with them ([`PRESET_VALUES`]); the defaults of the boxes and the
-//! menus are the Medium preset's. The Graphics tab's other options are the player's own
+//! menus are the Medium preset's from before Very Low came in, and stay so, because the profile
+//! leaves a default out and a changed default would change a player's look. The Graphics tab's other options are the player's own
 //! ([`LEFT_TO_THE_PLAYER`]).
 //!
 //! The options are registered with the value store ([`register`]), so the page reads and writes
@@ -113,7 +114,7 @@ pub const OPTIONS: [FidelityOption; 11] = [
     FidelityOption {
         name: fidelity::NO_ANTI_ALIASING,
         caption: "Anti-Aliasing",
-        note: "Smooths jagged, shimmering edges by blending recent frames. It stays on whenever \
+        note: "Smooths jagged, shimmering edges by blending recent frames. It is always on when \
                Render Scale is below 100%.",
         needs: Needs::Nothing,
         inverted: true,
@@ -122,9 +123,8 @@ pub const OPTIONS: [FidelityOption; 11] = [
     FidelityOption {
         name: fidelity::VSYNC,
         caption: "VSync",
-        note: "Shows each frame in step with the display's refresh. This prevents tearing and \
-               keeps the pace even, with a little more input delay. It also caps the frame rate, \
-               which lowers the load.",
+        note: "Shows each frame in step with the display's refresh, which stops tearing and caps \
+               the frame rate. It adds a little delay to your input.",
         needs: Needs::Nothing,
         inverted: false,
         on_by_default: true,
@@ -200,17 +200,16 @@ pub const SCALE_CAPTION: &str = "Render Scale";
 /// What the render scale does, for the row's tooltip.
 #[cfg(target_os = "macos")]
 pub const SCALE_NOTE: &str =
-    "Draws the world at fewer pixels, and MetalFX enlarges it to fill the \
-                              screen. Lower values run faster and look a little softer. Dynamic \
-                              lowers it only when needed to hold the target frame rate.";
+    "Draws the world at fewer pixels, and MetalFX enlarges it to fill the screen. Lower values \
+     look softer and run faster, except where the processor sets the pace. Dynamic lowers it only \
+     while the graphics card falls behind the target frame rate.";
 
 /// What the render scale does, for the row's tooltip.
 #[cfg(not(target_os = "macos"))]
 pub const SCALE_NOTE: &str =
-    "Draws the world at fewer pixels and rebuilds the picture from recent \
-                              frames to fill the screen. Lower values run faster and look a little \
-                              softer. Dynamic lowers it only when needed to hold the target frame \
-                              rate.";
+    "Draws the world at fewer pixels and rebuilds the full picture from recent frames. Lower \
+     values look softer and run faster, except where the processor sets the pace. Dynamic lowers \
+     it only while the graphics card falls behind the target frame rate.";
 
 /// The render scale value of a Dynamic render scale.
 #[allow(clippy::cast_possible_wrap)] // a small constant
@@ -223,11 +222,10 @@ pub const QUALITY_HEADING: &str = "Quality";
 pub const PRESET_CAPTION: &str = "Quality Preset";
 
 /// What the presets do, for the row's tooltip.
-pub const PRESET_NOTE: &str = "Sets the graphics options below together, from Low to Ultra. \
-                               Changing any of them afterwards shows Custom.";
+pub const PRESET_NOTE: &str = "Common presets for different graphics card capabilities.";
 
 /// The quality presets' names, least first.
-pub const PRESET_NAMES: [&str; 4] = ["Low", "Medium", "High", "Ultra"];
+pub const PRESET_NAMES: [&str; 5] = ["Very Low", "Low", "Medium", "High", "Ultra"];
 
 /// The name for settings that match no preset.
 pub const CUSTOM_PRESET: &str = "Custom";
@@ -239,32 +237,44 @@ const ON: PrefValue = PrefValue::Bool(true);
 const OFF: PrefValue = PrefValue::Bool(false);
 
 /// What the quality presets set: each row a preference and its value in each preset, in
-/// [`PRESET_NAMES`] order. A box that names what stays on is off to keep it.
+/// [`PRESET_NAMES`] order. A box that names what stays on is off to keep it. Landscape Smoothing
+/// stays at Medium and God Rays at Low at most: the look they give is the game's own.
 pub const PRESET_VALUES: &[(&str, [PrefValue; PRESET_NAMES.len()])] = &[
-    (fidelity::SHADOWS, [OFF, ON, ON, ON]),
+    (fidelity::SHADOWS, [OFF, OFF, ON, ON, ON]),
     (
         super::names::LANDSCAPE_DRAW_DISTANCE,
-        [Int(11), Int(TERRAIN_DEFAULT), Int(48), Int(127)],
+        [Int(3), Int(11), Int(TERRAIN_DEFAULT), Int(48), Int(127)],
     ),
-    (fidelity::GLOBAL_ILLUMINATION, [OFF, ON, ON, ON]),
-    (fidelity::AMBIENT_OCCLUSION, [OFF, ON, ON, ON]),
-    (fidelity::WEATHER, [OFF, ON, ON, ON]),
-    (fidelity::NO_ANTI_ALIASING, [ON, OFF, OFF, OFF]),
+    (fidelity::GLOBAL_ILLUMINATION, [OFF, ON, ON, ON, ON]),
+    (fidelity::AMBIENT_OCCLUSION, [OFF, ON, ON, ON, ON]),
+    (fidelity::WEATHER, [OFF, ON, ON, ON, ON]),
+    (fidelity::NO_ANTI_ALIASING, [ON, ON, OFF, OFF, OFF]),
     (
         fidelity::DEPTH_MAPPING,
         [
             Int(super::depth_mapping::OFF),
+            Int(super::depth_mapping::LOW),
             Int(super::depth_mapping::MEDIUM),
             Int(super::depth_mapping::MEDIUM),
             Int(super::depth_mapping::MEDIUM),
         ],
     ),
-    (fidelity::GOD_RAYS, [Int(0), Int(1), Int(1), Int(1)]),
+    (
+        fidelity::GOD_RAYS,
+        [
+            Int(super::god_rays::OFF),
+            Int(super::god_rays::LOW),
+            Int(super::god_rays::LOW),
+            Int(super::god_rays::LOW),
+            Int(super::god_rays::LOW),
+        ],
+    ),
     (
         fidelity::CLOUD_DETAIL,
         [
-            Int(super::cloud_detail::LOW),
+            Int(super::cloud_detail::OFF),
             Int(super::cloud_detail::MEDIUM),
+            Int(super::cloud_detail::HIGH),
             Int(super::cloud_detail::HIGH),
             Int(super::cloud_detail::HIGH),
         ],
@@ -273,17 +283,19 @@ pub const PRESET_VALUES: &[(&str, [PrefValue; PRESET_NAMES.len()])] = &[
         fidelity::WATER_DETAIL,
         [
             Int(super::water_detail::LOW),
-            Int(super::water_detail::MEDIUM),
+            Int(super::water_detail::HIGH),
+            Int(super::water_detail::HIGH),
             Int(super::water_detail::HIGH),
             Int(super::water_detail::HIGH),
         ],
     ),
-    (fidelity::NO_WIND, [ON, OFF, OFF, OFF]),
-    (fidelity::NO_SILK_COBWEBS, [ON, OFF, OFF, OFF]),
-    (fidelity::NO_HIGH_RES_TEXTURES, [ON, OFF, OFF, OFF]),
+    (fidelity::NO_WIND, [ON, ON, OFF, OFF, OFF]),
+    (fidelity::NO_SILK_COBWEBS, [ON, OFF, OFF, OFF, OFF]),
+    (fidelity::NO_HIGH_RES_TEXTURES, [ON, OFF, OFF, OFF, OFF]),
     (
         fidelity::LANDSCAPE_SMOOTHING,
         [
+            Int(super::landscape_smoothing::OFF),
             Int(super::landscape_smoothing::OFF),
             Int(super::landscape_smoothing::MEDIUM),
             Int(super::landscape_smoothing::MEDIUM),
@@ -294,35 +306,42 @@ pub const PRESET_VALUES: &[(&str, [PrefValue; PRESET_NAMES.len()])] = &[
         super::names::PORTAL_STYLE,
         [
             Int(super::portal_style::ORIGINAL),
+            Int(super::portal_style::ORIGINAL),
             Int(super::portal_style::ENHANCED),
             Int(super::portal_style::ENHANCED),
             Int(super::portal_style::ENHANCED),
         ],
     ),
-    (super::names::DETAILED_FACES, [OFF, ON, ON, ON]),
+    (super::names::DETAILED_FACES, [OFF, OFF, ON, ON, ON]),
     (
         fidelity::GROUND_COVER_DRAW_DISTANCE,
-        [Int(super::draw_distance::OFF), Int(100), Int(300), Int(500)],
+        [
+            Int(super::draw_distance::OFF),
+            Int(50),
+            Int(100),
+            Int(300),
+            Int(500),
+        ],
     ),
     (
         fidelity::LIGHT_DRAW_DISTANCE,
-        [Int(100), Int(150), Int(300), Int(500)],
+        [Int(50), Int(150), Int(300), Int(500), Int(500)],
     ),
     (
         fidelity::SHADOW_DISTANCE,
-        [Int(120), Int(200), Int(320), Int(500)],
+        [Int(120), Int(120), Int(200), Int(320), Int(500)],
     ),
     (
         fidelity::OBJECT_DETAIL,
-        [Int(75), Int(150), Int(200), Int(300)],
+        [Int(50), Int(75), Int(150), Int(200), Int(300)],
     ),
     (
         fidelity::RENDER_SCALE,
-        [Int(DYNAMIC), Int(DYNAMIC), Int(DYNAMIC), Int(100)],
+        [Int(50), Int(DYNAMIC), Int(DYNAMIC), Int(DYNAMIC), Int(100)],
     ),
     (
         fidelity::DYNAMIC_RESOLUTION,
-        [Int(60), Int(60), Int(60), Int(60)],
+        [Int(60), Int(60), Int(60), Int(60), Int(60)],
     ),
 ];
 
@@ -337,6 +356,7 @@ pub const LEFT_TO_THE_PLAYER: &[&str] = &[
     super::names::SCREEN_BRIGHTNESS,
     super::names::FIELD_OF_VIEW,
     super::names::DISPLAY_FULL_SCREEN,
+    super::names::FADE_OBJECTS,
 ];
 
 /// One quality preset, by its place in [`PRESET_NAMES`].
@@ -344,7 +364,8 @@ pub const LEFT_TO_THE_PLAYER: &[&str] = &[
 pub struct Preset(pub usize);
 
 /// The presets, least first.
-pub const PRESETS: [Preset; PRESET_NAMES.len()] = [Preset(0), Preset(1), Preset(2), Preset(3)];
+pub const PRESETS: [Preset; PRESET_NAMES.len()] =
+    [Preset(0), Preset(1), Preset(2), Preset(3), Preset(4)];
 
 impl Preset {
     /// The preset's name.
@@ -706,7 +727,7 @@ mod tests {
     }
 
     #[test]
-    fn the_presets_go_from_a_light_low_to_a_full_ultra_and_the_boxes_start_at_medium() {
+    fn the_presets_go_from_a_bare_very_low_to_a_full_ultra() {
         for (name, _) in PRESET_VALUES {
             assert!(
                 fidelity::NAMES.contains(name)
@@ -718,32 +739,70 @@ mod tests {
         }
         let names: Vec<&str> = PRESETS.iter().map(|p| p.name()).collect();
         assert_eq!(names, PRESET_NAMES);
-        // Low turns the costly effects off and the anti-aliasing with them; Ultra has them all.
-        let low = PRESETS[0].values();
-        assert!(low.contains(&(fidelity::GLOBAL_ILLUMINATION, PrefValue::Bool(false))));
-        assert!(low.contains(&(fidelity::SHADOWS, PrefValue::Bool(false))));
-        assert!(low.contains(&(fidelity::NO_ANTI_ALIASING, PrefValue::Bool(true))));
-        assert!(low.contains(&(
-            fidelity::DEPTH_MAPPING,
-            Int(super::super::depth_mapping::OFF)
-        )));
-        assert!(low.contains(&(fidelity::GOD_RAYS, Int(super::super::god_rays::OFF))));
-        assert!(low.contains(&(fidelity::CLOUD_DETAIL, Int(super::super::cloud_detail::LOW))));
-        assert!(low.contains(&(fidelity::WATER_DETAIL, Int(super::super::water_detail::LOW))));
-        assert!(low.contains(&(fidelity::NO_WIND, PrefValue::Bool(true))));
-        assert!(low.contains(&(
-            fidelity::GROUND_COVER_DRAW_DISTANCE,
-            Int(super::super::draw_distance::OFF)
-        )));
-        assert!(low.contains(&(fidelity::LIGHT_DRAW_DISTANCE, Int(100))));
-        assert!(low.contains(&(fidelity::RENDER_SCALE, Int(DYNAMIC))));
-        assert!(low.contains(&(fidelity::NO_HIGH_RES_TEXTURES, PrefValue::Bool(true))));
-        assert!(low.contains(&(
-            super::super::names::PORTAL_STYLE,
-            Int(super::super::portal_style::ORIGINAL)
-        )));
-        assert!(low.contains(&(super::super::names::DETAILED_FACES, PrefValue::Bool(false))));
-        let ultra = PRESETS[3].values();
+        // Very Low turns off everything a setting can, below the menus' named steps.
+        let very_low = PRESETS[0].values();
+        for (name, value) in [
+            (fidelity::SHADOWS, PrefValue::Bool(false)),
+            (fidelity::GLOBAL_ILLUMINATION, PrefValue::Bool(false)),
+            (fidelity::NO_WIND, PrefValue::Bool(true)),
+            (fidelity::CLOUD_DETAIL, Int(super::super::cloud_detail::OFF)),
+            (fidelity::OBJECT_DETAIL, Int(50)),
+            (fidelity::RENDER_SCALE, Int(50)),
+            (fidelity::LIGHT_DRAW_DISTANCE, Int(50)),
+            (super::super::names::LANDSCAPE_DRAW_DISTANCE, Int(3)),
+            (fidelity::NO_HIGH_RES_TEXTURES, PrefValue::Bool(true)),
+        ] {
+            assert!(
+                very_low.contains(&(name, value.clone())),
+                "{name} {value:?}"
+            );
+        }
+        // Low keeps the costly effects off and the cheap ones on.
+        let low = PRESETS[1].values();
+        for (name, value) in [
+            (fidelity::SHADOWS, PrefValue::Bool(false)),
+            (fidelity::NO_ANTI_ALIASING, PrefValue::Bool(true)),
+            (fidelity::NO_WIND, PrefValue::Bool(true)),
+            (
+                fidelity::LANDSCAPE_SMOOTHING,
+                Int(super::super::landscape_smoothing::OFF),
+            ),
+            (super::super::names::DETAILED_FACES, PrefValue::Bool(false)),
+            (fidelity::GLOBAL_ILLUMINATION, PrefValue::Bool(true)),
+            (fidelity::AMBIENT_OCCLUSION, PrefValue::Bool(true)),
+            (fidelity::WEATHER, PrefValue::Bool(true)),
+            (fidelity::NO_HIGH_RES_TEXTURES, PrefValue::Bool(false)),
+            (
+                fidelity::DEPTH_MAPPING,
+                Int(super::super::depth_mapping::LOW),
+            ),
+            (fidelity::GROUND_COVER_DRAW_DISTANCE, Int(50)),
+            (fidelity::OBJECT_DETAIL, Int(75)),
+            (fidelity::RENDER_SCALE, Int(DYNAMIC)),
+        ] {
+            assert!(low.contains(&(name, value.clone())), "{name} {value:?}");
+        }
+        // No preset rounds the land past Medium or lights the air past Low: those are the looks.
+        for p in PRESETS {
+            for (name, v) in p.values() {
+                if name == fidelity::LANDSCAPE_SMOOTHING {
+                    assert_ne!(
+                        v,
+                        Int(super::super::landscape_smoothing::HIGH),
+                        "{}",
+                        p.name()
+                    );
+                }
+                if name == fidelity::GOD_RAYS {
+                    assert!(
+                        matches!(v, Int(i) if i <= super::super::god_rays::LOW),
+                        "{}",
+                        p.name()
+                    );
+                }
+            }
+        }
+        let ultra = PRESETS[4].values();
         assert!(ultra.iter().all(|(name, v)| match find(name) {
             Some(o) => *v == PrefValue::Bool(!o.inverted),
             None if *name == fidelity::GOD_RAYS => *v == Int(super::super::god_rays::LOW),
@@ -765,7 +824,7 @@ mod tests {
             None if super::super::draw_distance::is_a_distance(name) => *v == Int(500),
             None => *v == Int(super::super::depth_mapping::MEDIUM),
         }));
-        // The defaults of the boxes and the menus are the Medium preset's.
+        // The defaults are Medium's from before Very Low: no preset now, so the page shows Custom.
         let defaults = |name: &str| match find(name) {
             Some(o) => Some(PrefValue::Bool(o.on_by_default)),
             None if name == super::super::names::LANDSCAPE_DRAW_DISTANCE => {
@@ -803,7 +862,7 @@ mod tests {
             }
             None => is_a_menu(name).then_some(Int(super::super::depth_mapping::DEFAULT)),
         };
-        assert_eq!(preset_in_use(defaults), Some(PRESETS[1]));
+        assert_eq!(preset_in_use(defaults), None);
         // Each preset is in use once set, and a value of the player's own is none.
         for p in PRESETS {
             let set = p.values();
@@ -818,6 +877,78 @@ mod tests {
             }
         };
         assert_eq!(preset_in_use(own), None);
+    }
+
+    /// A profile one of the four presets before Very Low set keeps every value: Low, Medium and
+    /// High now read as Custom, and Ultra, unchanged, as Ultra.
+    #[test]
+    fn a_profile_set_by_an_earlier_preset_keeps_its_values() {
+        let (t, f) = (PrefValue::Bool(true), PrefValue::Bool(false));
+        let n = |v: [i32; 4]| v.map(Int);
+        let earlier: Vec<(&str, [PrefValue; 4])> = vec![
+            (
+                fidelity::SHADOWS,
+                [f.clone(), t.clone(), t.clone(), t.clone()],
+            ),
+            (
+                super::super::names::LANDSCAPE_DRAW_DISTANCE,
+                n([11, 15, 48, 127]),
+            ),
+            (
+                fidelity::GLOBAL_ILLUMINATION,
+                [f.clone(), t.clone(), t.clone(), t.clone()],
+            ),
+            (
+                fidelity::AMBIENT_OCCLUSION,
+                [f.clone(), t.clone(), t.clone(), t.clone()],
+            ),
+            (
+                fidelity::WEATHER,
+                [f.clone(), t.clone(), t.clone(), t.clone()],
+            ),
+            (
+                fidelity::NO_ANTI_ALIASING,
+                [t.clone(), f.clone(), f.clone(), f.clone()],
+            ),
+            (fidelity::DEPTH_MAPPING, n([0, 2, 2, 2])),
+            (fidelity::GOD_RAYS, n([0, 1, 1, 1])),
+            (fidelity::CLOUD_DETAIL, n([0, 1, 2, 2])),
+            (fidelity::WATER_DETAIL, n([0, 1, 2, 2])),
+            (
+                fidelity::NO_WIND,
+                [t.clone(), f.clone(), f.clone(), f.clone()],
+            ),
+            (
+                fidelity::NO_SILK_COBWEBS,
+                [t.clone(), f.clone(), f.clone(), f.clone()],
+            ),
+            (
+                fidelity::NO_HIGH_RES_TEXTURES,
+                [t.clone(), f.clone(), f.clone(), f.clone()],
+            ),
+            (fidelity::LANDSCAPE_SMOOTHING, n([0, 1, 1, 1])),
+            (super::super::names::PORTAL_STYLE, n([0, 1, 1, 1])),
+            (
+                super::super::names::DETAILED_FACES,
+                [f.clone(), t.clone(), t.clone(), t.clone()],
+            ),
+            (fidelity::GROUND_COVER_DRAW_DISTANCE, n([1, 100, 300, 500])),
+            (fidelity::LIGHT_DRAW_DISTANCE, n([100, 150, 300, 500])),
+            (fidelity::SHADOW_DISTANCE, n([120, 200, 320, 500])),
+            (fidelity::OBJECT_DETAIL, n([75, 150, 200, 300])),
+            (fidelity::RENDER_SCALE, n([DYNAMIC, DYNAMIC, DYNAMIC, 100])),
+            (fidelity::DYNAMIC_RESOLUTION, n([60, 60, 60, 60])),
+        ];
+        assert_eq!(earlier.len(), PRESET_VALUES.len());
+        for (i, shown) in [None, None, None, Some(PRESETS[4])].into_iter().enumerate() {
+            let read = |name: &str| {
+                earlier
+                    .iter()
+                    .find(|(n, _)| *n == name)
+                    .map(|(_, v)| v[i].clone())
+            };
+            assert_eq!(preset_in_use(read), shown, "the earlier preset {i}");
+        }
     }
 
     /// The Depth Mapping menu starts at Medium, as the Medium preset has it, and the save leaves it
@@ -928,7 +1059,7 @@ mod tests {
         assert!(!left_out_of_save(name, &PrefValue::Int(100), &named));
     }
 
-    /// The Light Draw Distance starts at 1.5x, as the Medium preset has it, and the save leaves it
+    /// The Light Draw Distance starts at 1.5x, as the Medium preset had it, and the save leaves it
     /// out until it is changed.
     #[test]
     fn the_light_draw_distance_starts_at_the_medium_presets_and_is_left_out_until_chosen() {

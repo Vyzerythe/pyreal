@@ -11,9 +11,10 @@ pub const PORTAL_STYLE: &str = crate::options::names::PORTAL_STYLE;
 pub const CAPTION: &str = "Portal Style";
 
 /// What the menu does, for the row's tooltip.
-pub const NOTE: &str = "How portals look, in the world and while you travel. Original shows the \
-                        swirl from the original game. Enhanced draws each portal as a whirl of \
-                        smoke in its own colour and flies you through a tunnel of light.";
+pub const NOTE: &str =
+    "Sets how portals look in the world and while you travel. Original shows the original game's \
+     swirl. Enhanced draws a whirl of smoke in each portal's colour and flies you through a \
+     tunnel of light.";
 
 /// The original swirl.
 pub const ORIGINAL: i32 = 0;

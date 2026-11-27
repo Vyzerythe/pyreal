@@ -10,13 +10,15 @@ use crate::view::PrefValue;
 pub const CAPTION: &str = "Depth Mapping";
 
 /// What the menu does, for the row's tooltip.
-pub const NOTE: &str = "Gives walls, floors and roofs real depth from the art pack's relief \
-                        maps.";
+pub const NOTE: &str = "Gives walls, floors and roofs depth from the art pack's relief maps.";
 
 /// The level with no relief.
 pub const OFF: i32 = 0;
 
-/// The middle level, which every preset but Low uses.
+/// The least relief, which the Low preset uses.
+pub const LOW: i32 = 1;
+
+/// The middle level, which the Medium, High and Ultra presets use.
 pub const MEDIUM: i32 = 2;
 
 /// The level until the player changes it: Medium, as the Medium preset has it.

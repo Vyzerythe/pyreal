@@ -85,7 +85,7 @@ Pack), which switches at once; it is drawn over the base pack. A world's own ser
 data patch) are kept per world in the cache folder and lie under the packs: retail, then the
 world's records, then the base pack, then the one chosen.
 
-**Graphics settings.** Settings, Display: the quality preset (Low, Medium, High or Ultra) sets the
+**Graphics settings.** Settings, Display: the quality preset (Very Low, Low, Medium, High or Ultra) sets the
 rows below it, each of which switches one part of the engine: sun shadows, bounce light, ambient
 occlusion, anti-aliasing, depth mapping, ground cover and its distance, the render scale (a share
 of the screen's pixels, or Dynamic, which holds a chosen frame rate and rebuilds the picture with

@@ -14,7 +14,7 @@ pub const CAPTION: &str = "Landscape Smoothing";
 
 /// What the menu does, for the row's tooltip.
 pub const NOTE: &str = "Rounds off the landscape's hard edges and flat facets. Movement still \
-                        follows the original land. Changing it reloads the land.";
+                        follows the original land.";
 
 /// Retail's exact triangles.
 pub const OFF: i32 = 0;

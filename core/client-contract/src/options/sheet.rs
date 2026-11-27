@@ -167,31 +167,33 @@ pub enum Value {
 /// What a row costs in frame rate, as its tooltip says.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Impact {
+    /// Two or more milliseconds a frame outdoors.
     High,
+    /// About one to two milliseconds a frame.
     Medium,
+    /// Under about a millisecond.
     Low,
-    /// A visual preference only.
+    /// Nothing measurable.
     None,
-    /// Low to High by the preset chosen.
+    /// Very Low to Ultra by the preset chosen.
     Preset,
     /// Nothing drawn: a read-out.
     Information,
     /// Memory and loading, by the art pack chosen.
     Pack,
+    /// The Dynamic render scale's target, which trades sharpness for frame rate.
+    Sharpness,
 }
 
 impl Impact {
-    /// The tooltip's line.
+    /// The tooltip's line, for a row with a frame rate cost of its own.
     #[must_use]
-    pub const fn line(self) -> &'static str {
+    pub const fn line(self) -> Option<&'static str> {
         match self {
-            Self::High => "Performance: High impact",
-            Self::Medium => "Performance: Medium impact",
-            Self::Low => "Performance: Low impact",
-            Self::None => "Performance: None (visual preference only)",
-            Self::Preset => "Performance: Low to High, by preset",
-            Self::Information => "Performance: None",
-            Self::Pack => "Performance: Depends on the pack (memory and loading)",
+            Self::High => Some("Performance Impact: High"),
+            Self::Medium => Some("Performance Impact: Medium"),
+            Self::Low => Some("Performance Impact: Low"),
+            Self::None | Self::Preset | Self::Information | Self::Pack | Self::Sharpness => None,
         }
     }
 }
@@ -728,6 +730,18 @@ const SOUND: Heading = Heading {
             },
             Bool(true),
         ),
+        // Offered where registered: under the Horizon interface, whose chat plays it.
+        hosted(noted(
+            super::chat_alert_sound::NOTE,
+            pref(
+                super::chat_alert_sound::CAPTION,
+                Value::Sound {
+                    on: crate::options::names::CHAT_ALERT,
+                    volume: crate::options::names::CHAT_ALERT_VOLUME,
+                },
+                Bool(false),
+            ),
+        )),
         pref(
             "Play Sounds Only When Active",
             Value::Check(crate::options::names::PLAY_SOUND_ONLY_WHEN_ACTIVE),
@@ -850,7 +864,7 @@ const CLIENT: [Heading; 9] = [
         text: Text::literal(SCREEN_HEADING),
         rows: &[
             tip(
-                "Fills the screen with the game.",
+                "Pyreal covers the entire screen.",
                 Impact::None,
                 pref(
                     "Full Screen",
@@ -904,24 +918,24 @@ const CLIENT: [Heading; 9] = [
             ),
             tip(
                 super::dynamic_resolution::NOTE,
-                Impact::High,
+                Impact::Sharpness,
                 pref(
                     super::dynamic_resolution::CAPTION,
                     Value::Menu(crate::options::names::fidelity::DYNAMIC_RESOLUTION),
                     Int(super::dynamic_resolution::DEFAULT),
                 ),
             ),
-            fidelity_box(4, Impact::Low),
+            fidelity_box(4, Impact::Medium),
         ],
     },
     Heading {
         title: LIGHTING_HEADING,
         text: Text::literal(LIGHTING_HEADING),
         rows: &[
-            fidelity_box(0, Impact::Medium),
+            fidelity_box(0, Impact::High),
             tip(
                 super::shadow_distance::NOTE,
-                Impact::Medium,
+                Impact::Low,
                 pref(
                     super::shadow_distance::CAPTION,
                     Value::Menu(crate::options::names::fidelity::SHADOW_DISTANCE),
@@ -929,7 +943,7 @@ const CLIENT: [Heading; 9] = [
                 ),
             ),
             fidelity_box(1, Impact::Medium),
-            fidelity_box(2, Impact::Low),
+            fidelity_box(2, Impact::Medium),
             tip(
                 super::light_distance::NOTE,
                 Impact::Low,
@@ -948,7 +962,7 @@ const CLIENT: [Heading; 9] = [
         rows: &[
             tip(
                 super::cloud_detail::NOTE,
-                Impact::Low,
+                Impact::Medium,
                 pref(
                     super::cloud_detail::CAPTION,
                     Value::Menu(crate::options::names::fidelity::CLOUD_DETAIL),
@@ -990,8 +1004,8 @@ const CLIENT: [Heading; 9] = [
                 ),
             ),
             tip(
-                "Sets how far toward the horizon the landscape is drawn. Distant trees and haze \
-                 follow it. Farther distances use more memory and load longer.",
+                "Sets how far toward the horizon the landscape is drawn, with its distant trees \
+                 and haze. Farther settings use more memory and take longer to load.",
                 Impact::Low,
                 pref(
                     "Terrain Draw Distance",
@@ -1001,7 +1015,7 @@ const CLIENT: [Heading; 9] = [
             ),
             tip(
                 super::draw_distance::GROUND_COVER_NOTE,
-                Impact::Medium,
+                Impact::High,
                 pref(
                     super::draw_distance::GROUND_COVER_CAPTION,
                     Value::Menu(crate::options::names::fidelity::GROUND_COVER_DRAW_DISTANCE),
@@ -1019,7 +1033,7 @@ const CLIENT: [Heading; 9] = [
             ),
             tip(
                 super::depth_mapping::NOTE,
-                Impact::Low,
+                Impact::Medium,
                 pref(
                     super::depth_mapping::CAPTION,
                     Value::Menu(crate::options::names::fidelity::DEPTH_MAPPING),
@@ -1037,7 +1051,7 @@ const CLIENT: [Heading; 9] = [
             ),
             tip(
                 super::landscape_smoothing::NOTE,
-                Impact::Low,
+                Impact::Medium,
                 pref(
                     super::landscape_smoothing::CAPTION,
                     Value::Menu(crate::options::names::fidelity::LANDSCAPE_SMOOTHING),
@@ -1053,7 +1067,7 @@ const CLIENT: [Heading; 9] = [
                     Int(super::ground_coloring::DEFAULT),
                 ),
             ),
-            fidelity_box(10, Impact::Medium),
+            fidelity_box(10, Impact::Low),
             fidelity_box(7, Impact::Low),
             fidelity_box(9, Impact::Low),
             tip(
@@ -1071,6 +1085,15 @@ const CLIENT: [Heading; 9] = [
                 pref(
                     super::face_detail::CAPTION,
                     Value::Check(crate::options::names::DETAILED_FACES),
+                    Bool(true),
+                ),
+            ),
+            tip(
+                super::fade_objects::NOTE,
+                Impact::None,
+                pref(
+                    super::fade_objects::CAPTION,
+                    Value::Check(crate::options::names::FADE_OBJECTS),
                     Bool(true),
                 ),
             ),
@@ -1433,6 +1456,42 @@ mod tests {
             Some(Topic::Sound)
         );
         assert_eq!(topic_of_preference("Nothing.ByThisName"), None);
+    }
+
+    /// Each graphics row's cost follows the 2026-11-26 setting-cost sweep: the four that cost
+    /// most, the six of about a millisecond or two, and the rest.
+    #[test]
+    fn each_graphics_row_s_cost_follows_the_measured_costs() {
+        use crate::options::names::{self, fidelity as n};
+        let impact = |p: &str| row_of_preference(PageId::Client, p).and_then(|r| r.impact);
+        for (p, want) in [
+            (n::RENDER_SCALE, Impact::High),
+            (n::OBJECT_DETAIL, Impact::High),
+            (n::SHADOWS, Impact::High),
+            (n::GROUND_COVER_DRAW_DISTANCE, Impact::High),
+            (n::NO_ANTI_ALIASING, Impact::Medium),
+            (n::DEPTH_MAPPING, Impact::Medium),
+            (n::LANDSCAPE_SMOOTHING, Impact::Medium),
+            (n::GLOBAL_ILLUMINATION, Impact::Medium),
+            (n::AMBIENT_OCCLUSION, Impact::Medium),
+            (n::CLOUD_DETAIL, Impact::Medium),
+            (n::SHADOW_DISTANCE, Impact::Low),
+            (n::NO_WIND, Impact::Low),
+            (names::GROUND_COLORING, Impact::Low),
+            (names::LANDSCAPE_DRAW_DISTANCE, Impact::Low),
+            (n::LIGHT_DRAW_DISTANCE, Impact::Low),
+            (n::GOD_RAYS, Impact::Low),
+            (n::WATER_DETAIL, Impact::Low),
+            (n::WEATHER, Impact::Low),
+            (n::GRASS_HEIGHT, Impact::Low),
+            (n::NO_SILK_COBWEBS, Impact::Low),
+            (n::NO_HIGH_RES_TEXTURES, Impact::Low),
+            (names::DETAILED_FACES, Impact::Low),
+            (n::NO_FLAME_FLICKER, Impact::None),
+            (n::DYNAMIC_RESOLUTION, Impact::Sharpness),
+        ] {
+            assert_eq!(impact(p), Some(want), "{p}");
+        }
     }
 
     #[test]

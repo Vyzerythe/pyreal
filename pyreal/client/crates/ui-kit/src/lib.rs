@@ -29,6 +29,7 @@ pub mod paint;
 pub mod palette;
 pub mod pieces;
 pub mod resample;
+pub mod scheme;
 pub mod widgets;
 
 /// A time or a small fraction of one, narrowed for drawing arithmetic.

@@ -92,6 +92,7 @@ def load_config():
             "icon_emblem": (
                 resolve(cfg["build"]["icon_emblem"]) if cfg["build"].get("icon_emblem", "").strip() else None
             ),
+            "report_url": cfg["build"].get("report_url", "").strip(),
         }
     except KeyError as e:
         raise Failed(f"{CONFIG.name} is missing {e}") from None
@@ -296,8 +297,11 @@ def main():
     out = cfg["out_dir"] / commit
     # The app's performance panel shows this same hash (pyreal/client/build_hash.rs).
     env["PYREAL_BUILD_HASH"] = commit
+    if cfg["report_url"]:
+        env["PYREAL_BUILD_REPORT_URL"] = cfg["report_url"]
     keep_out_of_dropbox([ROOT / d for d in BUILD_DIRS] + [cfg["out_dir"]])
     print(f"Ready: commit {commit}, signing with {cfg['identity']}, outputs to {out}")
+    print(f"Bug reports: {'sent to ' + cfg['report_url'] if cfg['report_url'] else 'not sent, no report_url'}")
     if args.check:
         return
     if on_battery() and not args.on_battery and os.environ.get("PYREAL_ON_BATTERY") != "1":

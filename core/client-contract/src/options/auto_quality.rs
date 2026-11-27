@@ -13,7 +13,7 @@
 use super::fidelity::{Preset, PRESET_VALUES};
 use crate::view::PrefValue;
 
-/// `[Quality] ChosenPreset`: the preset chosen for this machine, 1 Low to 4 Ultra; 0 none yet.
+/// `[Quality] ChosenPreset`: the preset chosen for this machine ([`kept_number`]); 0 none yet.
 pub const CHOSEN_PRESET: &str = "Quality.ChosenPreset";
 
 /// `[Quality] ChosenFor`: the graphics card [`CHOSEN_PRESET`] was chosen for ([`Adapter::id`]).
@@ -79,10 +79,20 @@ impl Adapter {
     }
 }
 
-const LOW: Preset = Preset(0);
-const MEDIUM: Preset = Preset(1);
-const HIGH: Preset = Preset(2);
-const ULTRA: Preset = Preset(3);
+const LOW: Preset = Preset(1);
+const MEDIUM: Preset = Preset(2);
+const HIGH: Preset = Preset(3);
+const ULTRA: Preset = Preset(4);
+
+/// The number [`CHOSEN_PRESET`] keeps for each preset, in [`super::fidelity::PRESET_NAMES`] order:
+/// Low 1 to Ultra 4 as before Very Low came in, and Very Low 5.
+const KEPT_NUMBERS: [i32; super::fidelity::PRESET_NAMES.len()] = [5, 1, 2, 3, 4];
+
+/// The number [`CHOSEN_PRESET`] keeps for `preset`.
+#[must_use]
+pub fn kept_number(preset: Preset) -> i32 {
+    KEPT_NUMBERS[preset.0]
+}
 
 /// The preset that fits `adapter`.
 #[must_use]
@@ -246,9 +256,9 @@ pub fn chosen(read: impl Fn(&str) -> Option<PrefValue>) -> Option<(Preset, i32)>
         Some(PrefValue::Int(i)) => Some(i),
         _ => None,
     };
-    let preset = usize::try_from(int(CHOSEN_PRESET)?).ok()?.checked_sub(1)?;
-    (preset < super::fidelity::PRESET_NAMES.len())
-        .then(|| (Preset(preset), int(CHOSEN_FOR).unwrap_or(0)))
+    let number = int(CHOSEN_PRESET)?;
+    let preset = KEPT_NUMBERS.iter().position(|n| *n == number)?;
+    Some((Preset(preset), int(CHOSEN_FOR).unwrap_or(0)))
 }
 
 /// The preset to set at the start for `adapter`, when one is due: for a profile that names no
@@ -271,9 +281,8 @@ pub fn choose_at_start(
 /// What choosing `preset` for `adapter` sets: the preset's values and the kept choice.
 #[must_use]
 pub fn values_choosing(preset: Preset, adapter: &Adapter) -> Vec<(&'static str, PrefValue)> {
-    let number = i32::try_from(preset.0 + 1).unwrap_or(0);
     let mut values = preset.values();
-    values.push((CHOSEN_PRESET, PrefValue::Int(number)));
+    values.push((CHOSEN_PRESET, PrefValue::Int(kept_number(preset))));
     values.push((CHOSEN_FOR, PrefValue::Int(adapter.id())));
     values
 }
@@ -282,10 +291,7 @@ pub fn values_choosing(preset: Preset, adapter: &Adapter) -> Vec<(&'static str, 
 pub const SUGGESTION_CAPTION: &str = "Suggested Preset";
 
 /// What the row does, for its tooltip.
-pub const SUGGESTION_NOTE: &str = "The quality preset that fits this graphics card. A new \
-                                   player starts with it, and a new graphics card brings it while \
-                                   the settings are still the ones chosen for the old card. Your \
-                                   own changes are kept.";
+pub const SUGGESTION_NOTE: &str = "The quality preset that suits this graphics card.";
 
 /// The button that sets the suggested preset.
 #[must_use]
@@ -472,6 +478,35 @@ mod tests {
             ),
         );
         assert_eq!(choose_at_start(&new, true, profile(changed)), None);
+    }
+
+    #[test]
+    fn a_kept_choice_keeps_its_number_for_each_name() {
+        let names: Vec<(&str, i32)> = super::super::fidelity::PRESETS
+            .iter()
+            .map(|p| (p.name(), kept_number(*p)))
+            .collect();
+        assert_eq!(
+            names,
+            [
+                ("Very Low", 5),
+                ("Low", 1),
+                ("Medium", 2),
+                ("High", 3),
+                ("Ultra", 4)
+            ]
+        );
+        // A 1 kept before Very Low came in is still Low.
+        let kept = |n: i32| {
+            move |name: &str| match name {
+                CHOSEN_PRESET => Some(PrefValue::Int(n)),
+                _ => None,
+            }
+        };
+        assert_eq!(chosen(kept(1)).map(|(p, _)| p.name()), Some("Low"));
+        assert_eq!(chosen(kept(5)).map(|(p, _)| p.name()), Some("Very Low"));
+        assert_eq!(chosen(kept(0)), None);
+        assert_eq!(chosen(kept(6)), None);
     }
 
     #[test]

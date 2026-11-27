@@ -99,6 +99,8 @@ const PACK_ROW: f32 = 30.0;
 pub struct Asked {
     /// Open the Settings window.
     pub settings: bool,
+    /// Open the Report a Bug window.
+    pub report_bug: bool,
 }
 
 /// The Explore panel's buttons, by the data files the player has: none without the End of
@@ -217,6 +219,7 @@ impl Worlds {
             sign,
             list,
             quit,
+            report,
             notice,
         } = ListLayout::new(p.screen, k, logo);
         kit::grounded_panel(p, list, 0.85, 2);
@@ -359,6 +362,9 @@ impl Worlds {
             !modal && self.plugins.is_some(),
         ) {
             self.plugins_open = true;
+        }
+        if kit::button(p, ctx, report, "Report a Bug", !modal) {
+            asked.report_bug = true;
         }
         ctx.input.nav.cancel(quit);
         if kit::button(p, ctx, quit, "Quit", !modal) {
@@ -1358,6 +1364,7 @@ struct ListLayout {
     sign: Rect,
     list: Rect,
     quit: Rect,
+    report: Rect,
     notice: Option<Rect>,
 }
 
@@ -1381,8 +1388,9 @@ impl ListLayout {
         let list = Rect::new(40.0 * k, top, list_w, bottom - top);
         let cw = (sign.w - 2.0 * gap) / 3.0;
         let quit = Rect::new(sign.right() - cw, bottom - 32.0 * k, cw, 32.0 * k);
-        // Bottom-aligned with the list and Quit, centred between them.
-        let span = quit.x - list.right();
+        let report = Rect::new(quit.x - gap - cw, quit.y, cw, quit.h);
+        // Bottom-aligned with the list and the buttons, centred between them.
+        let span = report.x - list.right();
         let w = (380.0 * k).min(span - 2.0 * gap);
         let notice = (w >= NOTICE_MIN_W * k).then(|| {
             Rect::new(
@@ -1397,6 +1405,7 @@ impl ListLayout {
             sign,
             list,
             quit,
+            report,
             notice,
         }
     }
@@ -1760,17 +1769,27 @@ mod list_layout_tests {
                     kit::button_label_width(&p, "Data Files") < cw,
                     "{case}: the labels fit"
                 );
+                assert!(
+                    !meet(at.report, at.quit)
+                        && !meet(at.report, at.list)
+                        && !meet(at.report, at.sign),
+                    "{case}: Report a Bug meets Quit or a panel"
+                );
+                assert!(
+                    kit::button_label_width(&p, "Report a Bug") < at.report.w,
+                    "{case}: Report a Bug's label fits"
+                );
                 if let Some(n) = at.notice {
                     assert!(
-                        !meet(n, at.list) && !meet(n, at.quit) && !meet(n, at.sign),
-                        "{case}: the update notice meets a panel or Quit"
+                        !meet(n, at.list) && !meet(n, at.report) && !meet(n, at.sign),
+                        "{case}: the update notice meets a panel or a button"
                     );
                     assert!(
                         (n.bottom() - at.quit.bottom()).abs() < 0.01
                             && (n.bottom() - at.list.bottom()).abs() < 0.01,
                         "{case}: the update notice is not on the foot"
                     );
-                    let (left, right) = (n.x - at.list.right(), at.quit.x - n.right());
+                    let (left, right) = (n.x - at.list.right(), at.report.x - n.right());
                     assert!((left - right).abs() < 0.01, "{case}: off centre");
                 }
                 lowered |= at.row.y > logo.bottom();

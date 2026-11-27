@@ -12,9 +12,7 @@ use crate::view::PrefValue;
 pub const CAPTION: &str = "Grass Height";
 
 /// What the menu does, for the row's tooltip.
-pub const NOTE: &str = "Sets how tall the grass and small plants grow. Medium is the art pack's \
-                        own height. Taller grass covers more of the ground and can hide items \
-                        lying on it.";
+pub const NOTE: &str = "Sets how tall the grass and small plants grow.";
 
 /// The levels the menu offers, each with its share of the grass's height in percent, shortest
 /// first.

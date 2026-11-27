@@ -53,6 +53,18 @@ impl Colours {
         Self::plain_text(0xFFE8_D8A8, 0xFF8A_806A)
     }
 
+    /// The text colours of `scheme`: its text, dimmed text and headings, with the own edges.
+    #[must_use]
+    pub fn for_scheme(scheme: &crate::scheme::Scheme) -> Self {
+        let mut rows = own_rows();
+        rows[row::WHITE as usize] = scheme.text;
+        rows[row::GREY as usize] = scheme.dim;
+        rows[row::CREAM as usize] = scheme.heading;
+        rows[row::HEADING_EDGE as usize] = scheme.heading_edge;
+        rows[row::MENU_GLOW as usize] = scheme.heading_edge;
+        Self { rows }
+    }
+
     /// Text in `text`, dimmed text in `dim`, headings as the text, and no edge round the letters:
     /// the colours of a skin whose own font draws its text.
     #[must_use]

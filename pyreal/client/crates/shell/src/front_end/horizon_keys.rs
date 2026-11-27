@@ -349,7 +349,12 @@ impl HorizonKeys {
             .map(|r| {
                 let (map, action) = (r.map, r.action());
                 let keys = input.keys_for_action(action, map);
-                let defaults = input.manager.default_keys_for_action(action, map);
+                // The layout in use's keys while the Horizon interface's map is the one in use.
+                let defaults = input
+                    .horizon_keys_active()
+                    .then(|| input.horizon_layout_keys(action, map))
+                    .flatten()
+                    .unwrap_or_else(|| input.manager.default_keys_for_action(action, map));
                 KeyRow {
                     map: map.0,
                     action: action.0,

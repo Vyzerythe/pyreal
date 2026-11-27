@@ -4,7 +4,7 @@
 //! still [`DEFAULT`] ([`super::fidelity::left_out_of_save`]).
 //!
 //! The stored value is 0 at Low, the water as it was before the menu, so a capture that never
-//! names it draws it so. The menu starts at Medium, as the Medium preset has it.
+//! names it draws it so. The menu starts at Medium.
 
 use crate::options::names::fidelity::WATER_DETAIL;
 use crate::view::PrefValue;
@@ -13,9 +13,9 @@ use crate::view::PrefValue;
 pub const CAPTION: &str = "Water Detail";
 
 /// What the menu does, for the row's tooltip.
-pub const NOTE: &str = "Sets how much the water's surface rises and falls with its waves. Low \
-                        keeps the surface flat and shows the waves in its light. Medium gives the \
-                        waves near you their height. High reaches farther and adds finer waves.";
+pub const NOTE: &str =
+    "Sets how much the water's surface rises and falls with its waves. Low keeps it flat, and \
+     High adds finer waves farther out.";
 
 /// The water as it was before the menu, stored as 0.
 pub const LOW: i32 = 0;
@@ -26,7 +26,8 @@ pub const MEDIUM: i32 = 1;
 /// Farther, and finer.
 pub const HIGH: i32 = 2;
 
-/// The level until the player changes it: Medium, as the Medium preset has it.
+/// The level until the player changes it: Medium, the Medium preset's before Very Low came in.
+/// A profile leaves a default out, so it stays as it is.
 pub const DEFAULT: i32 = MEDIUM;
 
 /// The greatest stored value.

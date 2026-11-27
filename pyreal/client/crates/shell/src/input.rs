@@ -172,6 +172,8 @@ pub struct InputShell {
     /// The Horizon interface's key map, once it is wanted, and whether it is the one in use.
     horizon: Option<horizon_scheme::HorizonKeymap>,
     horizon_active: bool,
+    /// The layout the Horizon interface's key map is read from.
+    horizon_layout: pyreal_horizon::options::KeyLayout,
     focused_maps: Vec<(u32, i32)>,
     mode_maps: Vec<u32>,
     retiring_session: bool,
@@ -335,6 +337,7 @@ impl InputShell {
             modern,
             horizon: None,
             horizon_active: false,
+            horizon_layout: pyreal_horizon::options::KeyLayout::Modern,
             focused_maps: Vec::new(),
             mode_maps: Vec::new(),
             retiring_session: false,

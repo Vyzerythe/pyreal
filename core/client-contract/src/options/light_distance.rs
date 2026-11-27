@@ -24,7 +24,8 @@ pub const LEVELS: [(&str, u32); 5] = [
     ("Very Long", 500),
 ];
 
-/// The share until the player changes it, as the Medium preset has it.
+/// The share until the player changes it: the Medium preset's before Very Low came in.
+/// A profile leaves a default out, so it stays as it is.
 pub const DEFAULT: i32 = 150;
 
 /// The least share.

@@ -1303,12 +1303,12 @@ fn a_saved_horizon_key_map_gives_up_the_earlier_layout_s_x_o_and_numpad_zoom_but
 
 #[test]
 #[cfg_attr(not(feature = "retail-dats"), ignore = "reads retail data")]
-fn in_the_world_the_horizon_interface_listens_to_every_chat_channel_once_its_options_have_come() {
+fn with_no_world_the_game_screen_asks_for_no_chat_channel() {
     use pyreal_client_model::player::options::option;
     let state =
         std::env::temp_dir().join(format!("pyreal-horizon-channels-{}", std::process::id()));
+    // No server: the game screen draws a sample player, and a character's options are not its.
     let mut c = Client::new(&state);
-    c.app.host_state.in_world = true;
     let channels = [
         option::HEAR_GENERAL_CHAT,
         option::HEAR_TRADE_CHAT,
@@ -1317,36 +1317,20 @@ fn in_the_world_the_horizon_interface_listens_to_every_chat_channel_once_its_opt
         option::HEAR_SOCIETY_CHAT,
     ];
     let listening = |c: &Client| channels.map(|o| c.app.objects.world.player_system.options.get(o));
+    c.app.objects.world.player_system.module = Some(Default::default());
     for o in channels {
         c.app.objects.world.player_system.options.set(o, false);
     }
-    for _ in 0..2 {
-        c.frame();
-    }
-    assert_eq!(listening(&c), [false; 5], "the options have not come yet");
-    // The player's description: listening to General only.
-    c.app.objects.world.player_system.module = Some(Default::default());
     c.app
         .objects
         .world
         .player_system
         .options
         .set(option::HEAR_GENERAL_CHAT, true);
-    for _ in 0..2 {
+    for _ in 0..3 {
         c.frame();
     }
-    assert_eq!(listening(&c), [true; 5]);
-    // A channel left stays left while the character is in the world.
-    c.app
-        .objects
-        .world
-        .player_system
-        .options
-        .set(option::HEAR_TRADE_CHAT, false);
-    for _ in 0..2 {
-        c.frame();
-    }
-    assert!(!listening(&c)[1], "Trade stays left");
+    assert_eq!(listening(&c), [true, false, false, false, false]);
     c.finish();
     let _ = std::fs::remove_dir_all(&state);
 }
@@ -1986,4 +1970,263 @@ fn a_journeys_steering_under_horizon_is_the_games_own_movement() {
         c.finish();
         let _ = std::fs::remove_dir_all(&state);
     }
+}
+
+/// The client with the Horizon interface at its game screen in the Classic key layout.
+fn classic(state: &std::path::Path) -> Client {
+    Client::with(
+        state,
+        pyreal_horizon::options::HorizonOptions {
+            key_layout: Some(pyreal_horizon::options::KeyLayout::Classic),
+            ..pyreal_horizon::options::HorizonOptions::default()
+        },
+    )
+}
+
+#[test]
+#[cfg_attr(not(feature = "retail-dats"), ignore = "reads retail data")]
+fn the_classic_layout_binds_the_original_game_s_keys_and_the_interface_s_own_on_free_ones() {
+    use crate::input::horizon_scheme::{CTRL, SHIFT};
+    const ALT: u32 = 0x2000_0000;
+    let state = std::env::temp_dir().join(format!("pyreal-classic-keys-{}", std::process::id()));
+    let mut c = classic(&state);
+    let input = c.shell.shared.input.as_mut().expect("input");
+    assert_eq!(
+        input.horizon_layout(),
+        pyreal_horizon::options::KeyLayout::Classic
+    );
+    let live = input.manager.keymap.clone();
+    let does = |scan, meta| bindings_of(&live, &live, scan, meta);
+    // Movement as the original game: Z and C step sideways, X backs up, S stops, Q runs on.
+    assert_eq!(does(0x2C, 0), ["MovementStrafeLeft"], "Z");
+    assert_eq!(does(0x2E, 0), ["MovementStrafeRight"], "C");
+    assert_eq!(does(0x2D, 0), ["MovementBackup"], "X");
+    assert_eq!(does(0x1F, 0), ["MovementStop"], "S");
+    assert_eq!(does(0x10, 0), ["MovementRunLock"], "Q");
+    assert_eq!(does(0x1E, ALT), ["MovementStrafeLeft"], "Alt+A");
+    assert!(does(0xC8, 0).contains(&"MovementForward".into()), "Up");
+    // E examines, R uses, F picks up, K points.
+    assert_eq!(does(0x12, 0), ["SelectionExamine"], "E");
+    assert_eq!(does(0x13, 0), ["USE"], "R");
+    assert_eq!(does(0x21, 0), ["SelectionPickUp"], "F");
+    assert_eq!(does(0x25, 0), ["PointState"], "K");
+    // The original windows' F-keys open the interface's windows; F1 and T are not the game's.
+    assert_eq!(does(0x3E, 0), ["ToggleSocialPanel"], "F4");
+    assert_eq!(does(0x41, 0), ["ToggleJournalPanel"], "F7");
+    assert_eq!(does(0x42, 0), ["ToggleCharacterInfoPanel"], "F8");
+    assert_eq!(does(0x44, 0), ["ToggleMapPanel"], "F10");
+    assert_eq!(does(0x58, 0), ["ToggleInventoryPanel"], "F12");
+    assert!(does(0x3B, 0).is_empty(), "F1: {:?}", does(0x3B, 0));
+    assert!(does(0x14, 0).is_empty(), "T: {:?}", does(0x14, 0));
+    assert_eq!(does(0x0F, 0), ["EnterChatMode"], "Tab");
+    // `-` is the compass key, and the spell slot in a spell stance; Alt with the number row is
+    // the spell bar's second row, and Ctrl+0 the tenth shortcut.
+    assert_eq!(
+        does(0x0C, 0),
+        ["SelectionPreviousCompassItem", "UseSpellSlot_11"],
+        "-"
+    );
+    assert_eq!(does(0x02, ALT), ["UseSpellSlot_13"], "Alt+1");
+    assert_eq!(does(0x0B, CTRL), ["UseQuickSlot_10"], "Ctrl+0");
+    // The interface's own keys, on keys the game left free.
+    assert_eq!(does(0x2C, ALT), ["HideInterface"], "Alt+Z");
+    assert_eq!(does(0x58, SHIFT), ["ToggleBugReport"], "Shift+F12");
+    assert_eq!(does(0x58, CTRL), ["CaptureScreenshot"], "Ctrl+F12");
+    assert_eq!(does(0x25, CTRL), ["MarkKeep"], "Ctrl+K");
+    assert_eq!(does(0x2F, 0), ["LookAtFront"], "V");
+    c.finish();
+    let _ = std::fs::remove_dir_all(&state);
+}
+
+#[test]
+#[cfg_attr(not(feature = "retail-dats"), ignore = "reads retail data")]
+fn in_the_classic_layout_minus_casts_in_a_spell_stance_and_steps_the_compass_otherwise() {
+    use pyreal_input::fire::ControlType;
+    let state = std::env::temp_dir().join(format!("pyreal-classic-minus-{}", std::process::id()));
+    let mut c = classic(&state);
+    for _ in 0..2 {
+        c.frame();
+    }
+    let input = c.shell.shared.input.as_mut().expect("input");
+    let mut time = 1000_u32;
+    let mut press = |input: &mut crate::input::InputShell, scan| -> Vec<String> {
+        let cs = pyreal_input::scheme::keyboard_key(&input.manager.keymap, scan, 0)
+            .expect("a key")
+            .control;
+        let _ = input.manager.take_events();
+        time += 300;
+        input
+            .manager
+            .fire_input_event(cs, ControlType::Button, 0x80, time);
+        let fired = input
+            .manager
+            .take_events()
+            .iter()
+            .filter(|e| e.start)
+            .map(|e| pyreal_client_contract::actions::names::enum_name_for_action(e.action))
+            .collect();
+        time += 300;
+        input
+            .manager
+            .fire_input_event(cs, ControlType::Button, 0, time);
+        let _ = input.manager.take_events();
+        fired
+    };
+    assert_eq!(press(input, 0x0C), ["SelectionPreviousCompassItem"]);
+    input.set_combat_input_maps(pyreal_input::combat::mode::MAGIC);
+    assert_eq!(press(input, 0x0C), ["UseSpellSlot_11"]);
+    c.finish();
+    let _ = std::fs::remove_dir_all(&state);
+}
+
+/// The key bound to Jump in the movement map, and whether `key` is one of its keys now.
+fn jumps_on(input: &crate::input::InputShell, key: &pyreal_input::ControlChord) -> bool {
+    let jump =
+        pyreal_client_contract::actions::names::action_for_enum_name("MovementJump").unwrap();
+    let map = pyreal_input::presentation::rows_of(jump)
+        .next()
+        .unwrap()
+        .input_map();
+    input
+        .keys_for_action(jump, map)
+        .iter()
+        .any(|k| k.is_exactly_equal(key))
+}
+
+/// Put Jump on Y as the key page would, and keep the file.
+fn jump_on_y(input: &mut crate::input::InputShell) -> pyreal_input::ControlChord {
+    let jump =
+        pyreal_client_contract::actions::names::action_for_enum_name("MovementJump").unwrap();
+    let map = pyreal_input::presentation::rows_of(jump)
+        .next()
+        .unwrap()
+        .input_map();
+    let y = pyreal_input::scheme::keyboard_key(&input.manager.keymap, 0x15, 0).unwrap();
+    assert!(input.set_binding(map, jump, None, y));
+    input.save_active_keymap().expect("saved");
+    y
+}
+
+#[test]
+#[cfg_attr(not(feature = "retail-dats"), ignore = "reads retail data")]
+fn using_a_layout_s_defaults_sets_every_key_to_that_layout_s() {
+    use pyreal_horizon::options::KeyLayout;
+    use pyreal_horizon::ui::game::KeyRequest;
+    let state = std::env::temp_dir().join(format!("pyreal-key-layouts-{}", std::process::id()));
+    std::fs::create_dir_all(&state).unwrap();
+    let mut c = Client::new(&state);
+    let y = jump_on_y(c.shell.shared.input.as_mut().expect("input"));
+    // The page's answer to Use Classic Defaults: the layout, then every row to its defaults.
+    let answer = |c: &mut Client, layout| {
+        let ui = c.shell.horizon.ui.as_mut().unwrap();
+        ui.ui.options.key_layout = Some(layout);
+        ui.key_requests.push(KeyRequest::RestoreDefaults);
+        c.frame();
+    };
+    answer(&mut c, KeyLayout::Classic);
+    let input = c.shell.shared.input.as_ref().expect("input");
+    assert_eq!(input.horizon_layout(), KeyLayout::Classic);
+    let live = input.manager.keymap.clone();
+    assert_eq!(bindings_of(&live, &live, 0x15, 0), ["Ready"], "Y stands");
+    assert_eq!(bindings_of(&live, &live, 0x2C, 0), ["MovementStrafeLeft"]);
+    let saved =
+        std::fs::read_to_string(state.join(crate::input::horizon_scheme::HORIZON_KEYMAP_FILE))
+            .expect("the key map is kept");
+    assert!(saved.contains("MovementStrafeLeft [ \"\" [ 0 DIK_Z ] ]"));
+    // Use Modern Defaults: Modern's keys, the player's Y gone.
+    answer(&mut c, KeyLayout::Modern);
+    let input = c.shell.shared.input.as_ref().expect("input");
+    assert_eq!(input.horizon_layout(), KeyLayout::Modern);
+    assert!(!jumps_on(input, &y));
+    let live = input.manager.keymap.clone();
+    assert!(bindings_of(&live, &live, 0x2C, 0).is_empty(), "Z");
+    c.finish();
+    let _ = std::fs::remove_dir_all(&state);
+}
+
+#[test]
+#[cfg_attr(not(feature = "retail-dats"), ignore = "reads retail data")]
+fn a_classic_player_s_own_keys_are_read_back_at_the_next_start() {
+    let state = std::env::temp_dir().join(format!("pyreal-classic-again-{}", std::process::id()));
+    std::fs::create_dir_all(&state).unwrap();
+    std::fs::write(
+        state.join(pyreal_horizon::options::FILE_NAME),
+        "key-layout=classic\n",
+    )
+    .unwrap();
+    let mut c = classic(&state);
+    let y = jump_on_y(c.shell.shared.input.as_mut().expect("input"));
+    c.finish();
+    let c = classic(&state);
+    let input = c.shell.shared.input.as_ref().expect("input");
+    assert_eq!(
+        input.horizon_layout(),
+        pyreal_horizon::options::KeyLayout::Classic
+    );
+    assert!(jumps_on(input, &y), "Y still jumps");
+    c.finish();
+    let _ = std::fs::remove_dir_all(&state);
+}
+
+#[test]
+#[cfg_attr(not(feature = "retail-dats"), ignore = "reads retail data")]
+fn the_modern_layout_hides_the_interface_with_alt_z_and_reports_a_bug_with_shift_f12() {
+    use crate::input::horizon_scheme::SHIFT;
+    let state = std::env::temp_dir().join(format!("pyreal-modern-own-{}", std::process::id()));
+    let mut c = Client::new(&state);
+    let input = c.shell.shared.input.as_mut().expect("input");
+    let live = input.manager.keymap.clone();
+    assert_eq!(
+        bindings_of(&live, &live, 0x2C, 0x2000_0000),
+        ["HideInterface"]
+    );
+    assert_eq!(bindings_of(&live, &live, 0x58, SHIFT), ["ToggleBugReport"]);
+    c.finish();
+    let _ = std::fs::remove_dir_all(&state);
+}
+
+/// A colour scheme chosen while the interface is up is drawn from the next frame: its art is
+/// read again in the scheme's colours and its text takes them, and choosing Horizon again draws
+/// the art as made.
+#[test]
+#[cfg_attr(not(feature = "retail-dats"), ignore = "reads retail data")]
+fn a_colour_scheme_chosen_while_playing_is_drawn_from_the_next_frame() {
+    use pyreal_horizon::ui::scheme::ColourScheme;
+    let state = std::env::temp_dir().join(format!("pyreal-horizon-scheme-{}", std::process::id()));
+    let mut c = Client::before_the_world(&state);
+    let ui = c.shell.horizon.ui.as_mut().expect("brought up");
+    assert!(ui.ui.art.scheme().is_none());
+    ui.ui.options.colour_scheme = ColourScheme::Midnight;
+    c.frame();
+    let ui = &c.shell.horizon.ui.as_ref().expect("up").ui;
+    assert_eq!(ui.art.scheme(), ColourScheme::Midnight.scheme().as_ref());
+    assert!(
+        ui.art.has_piece("window.tl"),
+        "its own pieces are still behind it"
+    );
+    assert_eq!(
+        ui.colours.heading(),
+        ColourScheme::Midnight.colours().heading()
+    );
+    c.shell
+        .horizon
+        .ui
+        .as_mut()
+        .expect("up")
+        .ui
+        .options
+        .colour_scheme = ColourScheme::Horizon;
+    c.frame();
+    assert!(c
+        .shell
+        .horizon
+        .ui
+        .as_ref()
+        .expect("up")
+        .ui
+        .art
+        .scheme()
+        .is_none());
+    c.finish();
+    let _ = std::fs::remove_dir_all(&state);
 }

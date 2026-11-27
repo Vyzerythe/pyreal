@@ -84,6 +84,12 @@ impl Painter<'_> {
         self.list.backdrop(r, self.fade);
     }
 
+    /// The next ground is a surface of its own (a window's, a menu's, a tooltip's): what was drawn
+    /// before it is blurred under it.
+    pub fn surface(&mut self) {
+        self.list.begin_surface();
+    }
+
     /// A sprite stretched over `dst` (in screen pixels).
     pub fn sprite(&mut self, s: &Sprite, dst: Rect, colour: Argb) {
         let c = self.a(colour);
@@ -250,6 +256,12 @@ impl Painter<'_> {
     }
 
     pub fn fill(&mut self, dst: Rect, colour: Argb) {
+        let c = self.a(self.art.fill_colour(colour));
+        self.list.fill(dst, c);
+    }
+
+    /// A fill in `colour` itself, not recoloured to the art's scheme: a colour the scheme gave.
+    pub fn fill_as_is(&mut self, dst: Rect, colour: Argb) {
         let c = self.a(colour);
         self.list.fill(dst, c);
     }
@@ -335,7 +347,15 @@ impl Painter<'_> {
                 self.glyphs(&face, k, tracking, x + dx, y + dy, text, edge);
             }
         }
-        self.glyphs(&face, k, tracking, x, y, text, style.colour)
+        self.glyphs(
+            &face,
+            k,
+            tracking,
+            x,
+            y,
+            text,
+            self.art.text_colour(style.colour),
+        )
     }
 
     #[allow(clippy::too_many_arguments)]

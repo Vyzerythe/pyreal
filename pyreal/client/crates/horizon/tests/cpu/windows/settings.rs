@@ -4,6 +4,7 @@
 
 use pyreal_client_contract::options::fidelity::{self, Availability};
 use pyreal_client_contract::options::names::fidelity as names;
+use pyreal_client_contract::options::sheet::Impact;
 use pyreal_client_contract::options::store;
 use pyreal_client_contract::view::PrefValue;
 use pyreal_client_contract::UiRequest;
@@ -41,6 +42,11 @@ fn client_page(hifi: Availability) -> (Harness, GameState) {
 /// top down a few pixels at a time; whether it was found. The effects' rows are more than the
 /// list shows at once.
 fn show(h: &mut Harness, state: &GameState, caption: &str) -> bool {
+    show_on(h, state, tab::GRAPHICS, caption)
+}
+
+/// [`show`] on the tab at `at`.
+fn show_on(h: &mut Harness, state: &GameState, at: usize, caption: &str) -> bool {
     let whole = |h: &Harness| {
         let page = &h.ui.windows.options_page;
         match (page.control("list"), page.control(caption)) {
@@ -51,13 +57,14 @@ fn show(h: &mut Harness, state: &GameState, caption: &str) -> bool {
     if whole(h) {
         return true;
     }
-    h.ui.windows.options_page.scroll[tab::GRAPHICS] = 0.0;
+    h.ui.windows.options_page.tab = at;
+    h.ui.windows.options_page.scroll[at] = 0.0;
     h.frame(state);
     for _ in 0..2000 {
         if whole(h) {
             return true;
         }
-        h.ui.windows.options_page.scroll[tab::GRAPHICS] += 6.0;
+        h.ui.windows.options_page.scroll[at] += 6.0;
         h.frame(state);
     }
     false
@@ -218,8 +225,11 @@ fn a_quality_preset_sets_its_values_and_shows_until_a_box_changes() {
     let (mut h, state) = client_page(READY);
     // Every box off is no preset's.
     let (shown, at) = presets_shown(&mut h, &state);
-    assert_eq!(shown, ["Low", "Medium", "High", "Ultra", "Custom"]);
-    assert_eq!(at, 4);
+    assert_eq!(
+        shown,
+        ["Very Low", "Low", "Medium", "High", "Ultra", "Custom"]
+    );
+    assert_eq!(at, 5);
     // High chosen: what it sets is set, and it is shown, though Medium sets the same.
     let r =
         h.ui.windows
@@ -231,18 +241,18 @@ fn a_quality_preset_sets_its_values_and_shows_until_a_box_changes() {
     h.frame(&state);
     h.release();
     h.frame(&state);
-    h.ui.windows.options_page.choose_in_open_list(2);
+    h.ui.windows.options_page.choose_in_open_list(3);
     let asked = h.frame(&state).requests;
-    for (name, value) in fidelity::PRESETS[2].values() {
+    for (name, value) in fidelity::PRESETS[3].values() {
         assert_eq!(sets(&asked, name), Some(value), "{name}");
     }
     let (shown, at) = presets_shown(&mut h, &state);
-    assert_eq!(shown, ["Low", "Medium", "High", "Ultra"]);
-    assert_eq!(at, 2);
+    assert_eq!(shown, ["Very Low", "Low", "Medium", "High", "Ultra"]);
+    assert_eq!(at, 3);
     // A box of the preset's changed: the player's own settings.
     let asked = tick(&mut h, &state, caption(names::WEATHER));
     assert_eq!(sets(&asked, names::WEATHER), Some(PrefValue::Bool(false)));
-    assert_eq!(presets_shown(&mut h, &state).1, 4);
+    assert_eq!(presets_shown(&mut h, &state).1, 5);
 }
 
 #[test]
@@ -256,14 +266,14 @@ fn the_preset_suggested_for_the_graphics_card_is_set_by_its_button() {
     });
     h.frame(&state);
     let asked = tick(&mut h, &state, "Use High");
-    for (name, value) in fidelity::PRESETS[2].values() {
+    for (name, value) in fidelity::PRESETS[3].values() {
         assert_eq!(sets(&asked, name), Some(value), "{name}");
     }
     assert_eq!(
         sets(&asked, auto_quality::CHOSEN_PRESET),
         Some(PrefValue::Int(3))
     );
-    assert_eq!(presets_shown(&mut h, &state).1, 2);
+    assert_eq!(presets_shown(&mut h, &state).1, 3);
     // In use, the button is greyed and sets nothing.
     let asked = tick(&mut h, &state, "Use High");
     assert_eq!(sets(&asked, auto_quality::CHOSEN_PRESET), None);
@@ -365,7 +375,8 @@ fn an_effect_s_note_is_drawn_over_every_row_of_the_page() {
     let (title, lines) = h.ui.windows.tip().expect("the note");
     assert_eq!(title, o.caption);
     assert_eq!(lines[0], o.note);
-    assert!(lines.last().is_some_and(|l| l.starts_with("Performance: ")));
+    // Sun Shadows, one of the four costliest settings, says so last.
+    assert_eq!(lines.last().map(String::as_str), Impact::High.line());
     // Its ground stands beside the pointer.
     let at = h
         .list
@@ -467,9 +478,10 @@ fn the_client_page_is_an_interface_tab_a_graphics_tab_and_a_sound_tab() {
     }
     for row in [
         "Interface Scale",
+        "Colour Scheme",
         BLUR_CAPTION,
         "Status Bar Style",
-        "Waypoints",
+        "Assess Looted Items",
     ] {
         assert!(has(&interface, row), "{row}");
         assert!(!has(&sound, row) && !has(&graphics, row), "{row}");
@@ -531,19 +543,31 @@ fn each_tab_s_defaults_put_back_its_own_rows() {
     let keys: Vec<&str> = own.iter().map(|(k, _)| k.as_str()).collect();
     for key in [
         "scale",
+        "colour-scheme",
         "status-bar-style",
         "waypoints",
         "assess-on-hover",
+        "assess-looted",
+        "experience-tracker",
         "compare-worn",
         "effects-ending",
         "low-health",
+        "spell-dimming",
+        "combat-ammo",
         "death-recap-opens",
         "combat-numbers",
         "combat-numbers-healing",
+        "radar-rings",
+        "radar-markers",
+        "mini-map",
+        "health-bars",
+        "bar-debuffs",
+        "own-bars",
     ] {
         assert!(keys.contains(&key), "{key} in {keys:?}");
     }
     assert!(own.contains(&("scale".to_owned(), "auto".to_owned())));
+    assert!(own.contains(&("colour-scheme".to_owned(), "horizon".to_owned())));
     for kept in ["movement", "chat-input", "gamepad", "minimap-rotates"] {
         assert!(!keys.contains(&kept), "{kept}");
     }
@@ -559,6 +583,94 @@ fn each_tab_s_defaults_put_back_its_own_rows() {
     }
     assert!(!named.iter().any(|n| n.starts_with("Sound.")), "{named:?}");
     assert!(own.is_empty(), "{own:?}");
+}
+
+/// The radar's rows stand on the Interface tab under Radar and Map; each opens its choices, but
+/// one whose feature the world turns off is greyed and opens nothing.
+#[test]
+fn the_radar_rows_open_their_choices_unless_the_world_turns_the_feature_off() {
+    use pyreal_plugin_api::{FeatureRule, WorldPolicy};
+    let (mut h, mut state) = sound_tab();
+    let open = |h: &mut Harness, state: &GameState, caption: &str| {
+        h.ui.windows.options_page.menu = None;
+        assert!(
+            show_on(h, state, tab::INTERFACE, caption),
+            "no {caption} row"
+        );
+        let r =
+            h.ui.windows
+                .options_page
+                .control(caption)
+                .unwrap_or_else(|| panic!("no {caption} row"));
+        h.move_to(r.x + 10.0, r.y + r.h / 2.0);
+        h.press();
+        h.frame(state);
+        h.release();
+        h.frame(state);
+        h.ui.windows
+            .options_page
+            .menu
+            .as_ref()
+            .map(|m| m.names.clone())
+    };
+    for caption in ["Radar Rings", "Radar Markers", "Mini Map"] {
+        assert!(open(&mut h, &state, caption).is_some(), "{caption} opens");
+    }
+    assert_eq!(
+        open(&mut h, &state, "Radar Rings"),
+        Some(vec![
+            "Off".to_owned(),
+            "10 m and 20 m".to_owned(),
+            "25 m and 50 m".to_owned()
+        ])
+    );
+    let mut policy = WorldPolicy::published(std::collections::BTreeMap::new());
+    policy
+        .features
+        .insert("radar_styles".into(), FeatureRule::Deny);
+    state.world_policy = std::sync::Arc::new(policy);
+    assert_eq!(open(&mut h, &state, "Radar Markers"), None);
+    assert!(open(&mut h, &state, "Mini Map").is_some());
+}
+
+/// Show on Radar stands between Radar Markers and Mini Map with a box for each kind of marker,
+/// ticked to start, and a box's press asks for that kind to be left out.
+#[test]
+fn show_on_radar_has_a_box_for_each_kind_of_marker() {
+    let (mut h, state) = sound_tab();
+    let y_of = |h: &mut Harness, caption: &str| {
+        assert!(
+            show_on(h, &state, tab::INTERFACE, caption),
+            "no {caption} row"
+        );
+        let page = &h.ui.windows.options_page;
+        page.control(caption).expect("shown").y + page.scroll[tab::INTERFACE]
+    };
+    let mut last = y_of(&mut h, "Radar Markers");
+    for (_, caption, _) in pyreal_horizon::ui::awareness::SHOWN {
+        let y = y_of(&mut h, caption);
+        assert!(y > last, "{caption} in order");
+        last = y;
+    }
+    assert!(y_of(&mut h, "Mini Map") > last);
+    assert!(show_on(&mut h, &state, tab::INTERFACE, "Monsters"));
+    let monsters =
+        h.ui.windows
+            .options_page
+            .control("Monsters")
+            .expect("Monsters");
+    h.move_to(monsters.x + 10.0, monsters.y + monsters.h / 2.0);
+    h.press();
+    let mut out = h.frame(&state);
+    h.release();
+    out.settings.extend(h.frame(&state).settings);
+    assert!(
+        out.settings
+            .iter()
+            .any(|(k, v)| k == "radar-show-monsters" && v == "false"),
+        "{:?}",
+        out.settings
+    );
 }
 
 /// Weather Sounds is a row of the Sound tab, after Ambient Sounds, and its box turns
@@ -589,11 +701,37 @@ fn the_sound_tab_has_weather_sounds_after_ambient_sounds() {
     );
 }
 
+/// Chat Alerts is a row of the Sound tab, after Interface Sounds, off by default, and its box
+/// turns `Sound.ChatAlert` on.
+#[test]
+fn the_sound_tab_has_chat_alerts_after_interface_sounds() {
+    use pyreal_client_contract::options::chat_alert_sound;
+    let (mut h, state) = sound_tab();
+    let page = &h.ui.windows.options_page;
+    let interface = page
+        .control("Interface Sounds")
+        .expect("the Interface Sounds row");
+    let alerts = page
+        .control(chat_alert_sound::CAPTION)
+        .expect("the Chat Alerts row");
+    assert!(interface.y < alerts.y);
+    h.move_to(alerts.x + 10.0, alerts.y + alerts.h / 2.0);
+    h.press();
+    let mut out = h.frame(&state).requests;
+    h.release();
+    out.extend(h.frame(&state).requests);
+    assert_eq!(
+        sets(&out, chat_alert_sound::CHAT_ALERT),
+        Some(PrefValue::Bool(true))
+    );
+}
+
 /// Not a claim: draws the Client page scrolled to the experimental effects, with the interface's
 /// own art, as the device draws them, with the pointer over the last effect's caption, and with the
 /// Quality Preset's list open, into the PNG files `PYREAL_HORIZON_SHOT` names (`<path>-page.png`,
-/// `<path>-note.png` and `<path>-list.png`), for a person to look at. The quads are composited in
-/// software: nearest texels, straight alpha.
+/// `<path>-note.png` and `<path>-list.png`, and the Render Scale and Sun Shadows notes in
+/// `<path>-note-scale.png` and `<path>-note-shadows.png`), for a person to look at. The quads are
+/// composited in software: nearest texels, straight alpha.
 #[test]
 #[ignore = "an instrument: set PYREAL_HORIZON_SHOT to an output path without its extension"]
 fn draw_the_effects_section_for_a_person_to_look_at() {
@@ -608,6 +746,8 @@ fn draw_the_effects_section_for_a_person_to_look_at() {
         Away,
         /// Over the last effect's caption, its note shown.
         OverNote,
+        /// Over the caption of the row named, its note shown.
+        OverRow(&'static str),
         /// The Quality Preset's list opened.
         ListOpen,
     }
@@ -626,6 +766,11 @@ fn draw_the_effects_section_for_a_person_to_look_at() {
     for (suffix, pointer) in [
         ("page", Pointer::Away),
         ("note", Pointer::OverNote),
+        ("note-scale", Pointer::OverRow(fidelity::SCALE_CAPTION)),
+        (
+            "note-shadows",
+            Pointer::OverRow(fidelity::OPTIONS[0].caption),
+        ),
         ("list", Pointer::ListOpen),
     ] {
         store::init();
@@ -670,6 +815,12 @@ fn draw_the_effects_section_for_a_person_to_look_at() {
                     .control(fidelity::OPTIONS[fidelity::OPTIONS.len() - 1].caption)
                     .expect("the last effect's box");
                 h.move_to(list.x + 120.0, r.y + r.h / 2.0);
+            }
+            Pointer::OverRow(caption) => {
+                assert!(show(&mut h, &state, caption), "no {caption} row");
+                let list = h.ui.windows.options_page.control("list").expect("list");
+                let r = h.ui.windows.options_page.control(caption).expect("its box");
+                h.move_to(list.x + 40.0, r.y + r.h / 2.0);
             }
             Pointer::ListOpen => {
                 assert!(
@@ -771,4 +922,35 @@ fn the_light_draw_distance_starts_at_one_and_a_half_and_is_on_the_page() {
         Some(PrefValue::Int(150))
     );
     assert!(on_the_page(&mut h, &state, lights));
+}
+
+/// Dim Unready Spells is a row of the Interface tab, ticked by default, and unticking it saves
+/// the setting off.
+#[test]
+fn dim_unready_spells_is_an_interface_row_that_saves_its_setting() {
+    let (mut h, state) = sound_tab();
+    assert!(show_on(
+        &mut h,
+        &state,
+        tab::INTERFACE,
+        "Dim Unready Spells"
+    ));
+    assert!(h.ui.windows.options_page.spell_dimming, "on by default");
+    let r =
+        h.ui.windows
+            .options_page
+            .control("Dim Unready Spells")
+            .expect("shown");
+    h.move_to(r.x + 10.0, r.y + r.h / 2.0);
+    h.press();
+    let mut out = h.frame(&state);
+    h.release();
+    out.settings.extend(h.frame(&state).settings);
+    assert!(
+        out.settings
+            .iter()
+            .any(|(k, v)| k == "spell-dimming" && v == "false"),
+        "{:?}",
+        out.settings
+    );
 }

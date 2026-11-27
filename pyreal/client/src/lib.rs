@@ -43,6 +43,10 @@ pub mod front_door;
 pub mod world_directory;
 // Whether a newer Pyreal is out, read off the frame thread once a day.
 pub mod update_check;
+// Report a Bug: the report made, scrubbed, sent or saved.
+pub mod bug_report;
+// The Import and Export buttons' file pickers.
+pub mod import_export;
 // The Linux desktop's entry.
 #[cfg(any(test, target_os = "linux"))]
 pub mod desktop_entry;

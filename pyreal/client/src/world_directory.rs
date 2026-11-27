@@ -109,6 +109,11 @@ impl WorldDirectory {
         }
     }
 
+    /// Every known world on the list.
+    pub fn listed(&self) -> impl Iterator<Item = &World> {
+        self.worlds.iter()
+    }
+
     /// The known world listed as `slug`.
     #[must_use]
     pub fn world(&self, slug: &str) -> Option<&World> {

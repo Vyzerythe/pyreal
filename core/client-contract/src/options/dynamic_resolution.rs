@@ -8,9 +8,9 @@ use crate::view::PrefValue;
 pub const CAPTION: &str = "Target Frame Rate";
 
 /// What the menu does, for the row's tooltip.
-pub const NOTE: &str = "Sets the frame rate a Dynamic render scale tries to hold. A higher target \
-                        makes the picture softer more often. This row appears only while Render \
-                        Scale is Dynamic.";
+pub const NOTE: &str =
+    "The frame rate that render scaling will target when choosing whether to render more or fewer \
+     pixels.";
 
 /// The frame rates offered.
 pub const CHOICES: [u32; 4] = [30, 60, 90, 120];

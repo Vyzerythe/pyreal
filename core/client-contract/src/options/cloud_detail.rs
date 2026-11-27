@@ -29,7 +29,8 @@ pub const HIGH: i32 = 2;
 /// Retail's flat cloud deck in place of the volumetric clouds.
 pub const OFF: i32 = 3;
 
-/// The level until the player changes it: Medium, as the Medium preset has it.
+/// The level until the player changes it: Medium, the Medium preset's before Very Low came in.
+/// A profile leaves a default out, so it stays as it is.
 pub const DEFAULT: i32 = MEDIUM;
 
 /// The greatest stored value.

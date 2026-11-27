@@ -234,6 +234,8 @@ pub struct Art {
     given_font: Option<Arc<GivenFont>>,
     /// How the widgets draw where the skin has no piece.
     palette: crate::palette::Palette,
+    /// The colour scheme the pieces and plain fills are recoloured to; none draws them as made.
+    scheme: Option<crate::scheme::Scheme>,
 }
 
 impl std::fmt::Debug for Art {
@@ -271,6 +273,38 @@ impl Art {
         &self.palette
     }
 
+    /// The colour scheme the art is recoloured to, if any.
+    #[must_use]
+    pub fn scheme(&self) -> Option<&crate::scheme::Scheme> {
+        self.scheme.as_ref()
+    }
+
+    /// The same art recoloured to `scheme` (none draws it as made), with nothing decoded yet.
+    #[must_use]
+    pub fn with_scheme(&self, scheme: Option<crate::scheme::Scheme>) -> Self {
+        Self {
+            scheme,
+            ..self.reopened()
+        }
+    }
+
+    /// `colour` as a plain fill is drawn in the art's scheme.
+    #[must_use]
+    pub fn fill_colour(&self, colour: crate::draw::Argb) -> crate::draw::Argb {
+        self.scheme.map_or(colour, |s| s.recolour(colour))
+    }
+
+    /// `colour` as text is drawn in the art's scheme: white text takes the scheme's text colour.
+    #[must_use]
+    pub fn text_colour(&self, colour: crate::draw::Argb) -> crate::draw::Argb {
+        match self.scheme {
+            Some(s) if colour & 0x00FF_FFFF == 0x00FF_FFFF => {
+                (colour & 0xFF00_0000) | (s.text & 0x00FF_FFFF)
+            }
+            _ => colour,
+        }
+    }
+
     /// The same art, with nothing decoded yet: what reading it again starts from. The source
     /// comes with it, keeping nothing it made for this art.
     #[must_use]
@@ -279,6 +313,7 @@ impl Art {
             own: self.own.clone(),
             given_font: self.given_font.clone(),
             palette: self.palette,
+            scheme: self.scheme,
             ..Self::empty()
         };
         if let Some(source) = self.source() {
@@ -298,6 +333,7 @@ impl Art {
             own_fonts: std::sync::OnceLock::new(),
             given_font: None,
             palette: crate::palette::Palette::default(),
+            scheme: None,
         }
     }
 
@@ -518,6 +554,13 @@ impl Art {
                 .map_err(|e| tracing::warn!("{path}: {e}"))
                 .ok()
         });
+        let image = match (image, self.scheme, self.manifest()) {
+            (Some(mut image), Some(scheme), Some(manifest)) => {
+                recolour_atlas(&mut image, &scheme, &manifest, scale, index);
+                Some(image)
+            }
+            (image, ..) => image,
+        };
         let tex = image.map(|image| {
             let (width, height) = (image.width, image.height);
             TexRef {
@@ -630,6 +673,54 @@ impl Art {
         };
         face.pages.lock().ok()?.insert(page, id);
         id
+    }
+}
+
+/// Whether piece `name` is part of the windows' stone and metal, which a scheme recolours: not the
+/// lights, the rings and markers drawn over the world, the pad's buttons or the pictures tinted
+/// as they are drawn.
+#[must_use]
+pub fn takes_scheme(name: &str) -> bool {
+    const KEPT: [&str; 13] = [
+        "ring.",
+        "gauge.fill",
+        "cross.glow",
+        "glyph.",
+        "focus.",
+        "minimap.mask",
+        "minimap.cone",
+        "target.",
+        "ground.",
+        "status.",
+        "brand.",
+        "notice.",
+        "crest.",
+    ];
+    !KEPT.iter().any(|k| name.starts_with(k))
+}
+
+/// The pieces of atlas `index` at `scale` that take a scheme, recoloured to `scheme`.
+fn recolour_atlas(
+    image: &mut Image,
+    scheme: &crate::scheme::Scheme,
+    manifest: &crate::pieces::Manifest,
+    scale: u32,
+    index: u32,
+) {
+    let key = scale.to_string();
+    for (name, piece) in &manifest.pieces {
+        let Some(&[atlas, x, y, w, h]) = piece.at.get(&key) else {
+            continue;
+        };
+        if atlas != index || !takes_scheme(name) {
+            continue;
+        }
+        let (x1, y1) = ((x + w).min(image.width), (y + h).min(image.height));
+        for row in y..y1 {
+            let from = ((row * image.width + x) * 4) as usize;
+            let to = ((row * image.width + x1) * 4) as usize;
+            scheme.recolour_bgra(&mut image.bgra[from..to]);
+        }
     }
 }
 

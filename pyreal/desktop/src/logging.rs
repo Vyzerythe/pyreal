@@ -13,6 +13,9 @@
 //!   UTC timestamp, appended, so a run started from the launcher with no console still leaves a
 //!   record. Several clients may share it, so each run starts with a line naming its process.
 //!
+//! * **the recent lines** in memory ([`pyreal_client_runtime::bug_report::ring::RECENT`]): the
+//!   same lines with a UTC timestamp, the last 2,000 or 512 KiB, for a bug report.
+//!
 //! Both are written off the frame: a line is handed to a writer thread, so a slow disk or console
 //! does not stall the frame that logged it (a plugin's console line, written in its entry, once
 //! held a frame 59 ms). The order of the lines is kept, and the thread is drained when the run
@@ -98,6 +101,37 @@ impl Drop for Buffered {
     }
 }
 
+/// A `tracing` writer that keeps each finished line in the recent lines.
+struct Recent;
+
+/// One event's bytes on their way to the recent lines.
+struct RecentLine(Vec<u8>);
+
+impl std::io::Write for RecentLine {
+    fn write(&mut self, b: &[u8]) -> std::io::Result<usize> {
+        self.0.extend_from_slice(b);
+        Ok(b.len())
+    }
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
+impl Drop for RecentLine {
+    fn drop(&mut self) {
+        if !self.0.is_empty() {
+            pyreal_client_runtime::bug_report::ring::RECENT.push(&String::from_utf8_lossy(&self.0));
+        }
+    }
+}
+
+impl<'a> tracing_subscriber::fmt::MakeWriter<'a> for Recent {
+    type Writer = RecentLine;
+    fn make_writer(&'a self) -> RecentLine {
+        RecentLine(Vec::new())
+    }
+}
+
 impl<'a> tracing_subscriber::fmt::MakeWriter<'a> for OffFrame {
     type Writer = Buffered;
     fn make_writer(&'a self) -> Buffered {
@@ -133,6 +167,10 @@ pub fn install<P: Product>(cfg: &Config) -> Guard {
             tx: tx.clone(),
             file: false,
         });
+    let recent = tracing_subscriber::fmt::layer()
+        .compact()
+        .with_span_events(spans.clone())
+        .with_writer(Recent);
     let path = cfg
         .preferences_file
         .parent()
@@ -172,6 +210,7 @@ pub fn install<P: Product>(cfg: &Config) -> Guard {
     let _ = tracing_subscriber::registry()
         .with(filter)
         .with(stderr)
+        .with(recent)
         .with(file)
         .try_init();
     if let Some(e) = refused {
