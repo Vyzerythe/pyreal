@@ -69,6 +69,45 @@ fn door(p: vec2<f32>) -> f32 {
     return fract(fract(52.9829189 * fract(dot(p, vec2<f32>(0.06711056, 0.00583715)))) + phase);
 }
 
+// An instance's sway word while it appears or vanishes (appear.rs `APPEAR`): this bit, and the
+// share of it left out in the low byte.
+const APPEAR: u32 = 0x8000u;
+// Blotches of a dissolving object's noise, per metre of its own model.
+const DISSOLVE_SCALE: f32 = 9.0;
+
+// The share left out of an instance with sway word `sway`, 0 to 255.
+fn appear_share(sway: u32) -> u32 {
+    return select(0u, sway & 0xFFu, (sway & APPEAR) != 0u);
+}
+
+fn appear_hash(p: vec3<f32>) -> f32 {
+    return fract(sin(dot(p, vec3<f32>(127.1, 311.7, 74.7))) * 43758.5453);
+}
+
+// Smooth value noise over a model, 0 to 1.
+fn appear_noise(p: vec3<f32>) -> f32 {
+    let i = floor(p);
+    let f = p - i;
+    let u = f * f * (3.0 - 2.0 * f);
+    let a = mix(mix(appear_hash(i), appear_hash(i + vec3<f32>(1.0, 0.0, 0.0)), u.x),
+                mix(appear_hash(i + vec3<f32>(0.0, 1.0, 0.0)), appear_hash(i + vec3<f32>(1.0, 1.0, 0.0)), u.x), u.y);
+    let b = mix(mix(appear_hash(i + vec3<f32>(0.0, 0.0, 1.0)), appear_hash(i + vec3<f32>(1.0, 0.0, 1.0)), u.x),
+                mix(appear_hash(i + vec3<f32>(0.0, 1.0, 1.0)), appear_hash(i + vec3<f32>(1.0, 1.0, 1.0)), u.x), u.y);
+    return mix(a, b, u.z);
+}
+
+// Whether pixel `p` at `local` on its model is left out of an object dissolving `share` (of 255):
+// blotches over the model with a dithered fringe the temporal resolve softens. The noise is
+// stretched from its middle so the share left out follows `share` near evenly.
+fn dissolved(local: vec3<f32>, share: u32, p: vec2<f32>) -> bool {
+    if (share == 0u) {
+        return false;
+    }
+    let blotch = saturate((appear_noise(local * DISSOLVE_SCALE) - 0.5) * 2.6 + 0.5);
+    let n = blotch * 0.8 + door(p) * 0.2;
+    return n < f32(share) / 255.0;
+}
+
 // An object's fade word: its own fade and its level's crossfade code, with the instance's hash.
 fn fade_word(own: u32, code: u32, instance: u32) -> u32 {
     if (code == 0u) {
@@ -179,7 +218,7 @@ fn vs_main(v: VsIn, @builtin(instance_index) entry: u32) -> VsOut {
         let was = v.position + vec3<f32>(unpack2x16float(v.extra), unpack2x16float(v.extra2).x);
         prev = xform(p[0], p[1], p[2], was);
     }
-    if (inst.sway != 0u && !posed && mode < 2u) {
+    if (inst.sway != 0u && !posed && mode < 2u && (inst.sway & APPEAR) == 0u) {
         // The pack's growth sways in the wind.
         let s = unpack2x16float(inst.sway);
         let foot = vec3<f32>(m[0].w, m[1].w, m[2].w);
@@ -201,7 +240,8 @@ fn vs_main(v: VsIn, @builtin(instance_index) entry: u32) -> VsOut {
     out.material = e.y & 0xFFFFu;
     // A posed body's word is where it stood; any other's, the ground's cell or a polygon's hold.
     out.extra = select(v.extra, 0u, posed);
-    out.cell = inst.cell & 0xFFFFFFu;
+    // The share left out while it appears or vanishes rides in the cell's top byte.
+    out.cell = (inst.cell & 0xFFFFFFu) | (appear_share(inst.sway) << 24u);
     out.fade = fade_word(inst.cell >> 24u, (e.y >> 16u) & 0xFFu, e.x);
     out.object = inst.object + 1u;
     out.fade |= select(0u, 1u << 31u, e.x >= bitcast<u32>(frame.snow.w));
@@ -251,8 +291,7 @@ struct SkyMotion {
 @fragment
 fn fs_sky_motion(@builtin(position) pos: vec4<f32>) -> SkyMotion {
     let ndc = vec2<f32>(pos.x / frame.params.z * 2.0 - 1.0, 1.0 - pos.y / frame.params.w * 2.0);
-    let h = frame.inv_view_proj * vec4<f32>(ndc, 1.0, 1.0);
-    let d = vec4<f32>(h.xyz / h.w - frame.camera.xyz, 0.0);
+    let d = vec4<f32>(view_line(ndc), 0.0);
     var o: SkyMotion;
     o.motion = motion_of(frame.view_proj * d, frame.prev_view_proj * d);
     return o;
@@ -437,7 +476,7 @@ fn relief(m: Material, in: VsOut, n: vec3<f32>, wdx: vec3<f32>, wdy: vec3<f32>, 
     r.uv = in.uv + span * hit;
     // Walk from there toward the key light (ten steps, fewer below High): what of the height
     // stands above the ray shades it.
-    let key = key_light(in.world, in.cell != 0u);
+    let key = key_light(in.world, (in.cell & 0xFFFFFFu) != 0u);
     r.lamp = key.w;
     let l = key.xyz;
     let fl = dot(l, n);
@@ -476,7 +515,7 @@ override HAS_PROJECTED: bool = true;
 
 // `hold`: the axes the polygon's picture is held to its edge along (`HOLD_U`, `HOLD_V`).
 fn object_surface(in: VsOut, front: bool, hold: u32) -> GOut {
-    if (screened(in.clip.xy, in.fade)) {
+    if (screened(in.clip.xy, in.fade) || dissolved(in.local, in.cell >> 24u, in.clip.xy)) {
         discard;
     }
     let dx = dpdx(in.uv);
@@ -581,7 +620,7 @@ fn object_surface(in: VsOut, front: bool, hold: u32) -> GOut {
     if ((m.flags & M_FOLIAGE) != 0u) {
         bits |= G_FOLIAGE;
     }
-    if (in.cell != 0u) {
+    if ((in.cell & 0xFFFFFFu) != 0u) {
         bits |= G_INDOOR;
     }
     if (at.lamp > 0.5) {
@@ -597,11 +636,37 @@ fn object_surface(in: VsOut, front: bool, hold: u32) -> GOut {
         emissive = max(emissive, glow.w);
         bits |= G_GLOWS;
     }
+    if ((m.flags & M_POLISHED) != 0u) {
+        let s = polish_sheen(n, normalize(frame.camera.xyz - in.world), (in.cell & 0xFFFFFFu) != 0u);
+        if (s > 0.01) {
+            emissive = max(emissive, s);
+            bits |= G_GLOWS;
+        }
+    }
     var g = pack(c.rgb, n, rough, metal, emissive, bits, in.material, in.cur, in.prev);
     g.albedo.a = at.lit;
     g.object = in.object;
     return g;
 }
+
+// Polished metal's sheen at normal `n` seen along `v`: the bright band where its mirror meets the
+// horizon and a broad glint of the sun, dimmer by night and indoors, in its own colour.
+fn polish_sheen(n: vec3<f32>, v: vec3<f32>, indoor: bool) -> f32 {
+    let r = reflect(-v, n);
+    let band = exp(-pow((r.z - POLISH_HORIZON) / POLISH_BAND_WIDTH, 2.0));
+    let glint = pow(max(dot(r, frame.sun_dir.xyz), 0.0), POLISH_GLINT_POWER);
+    let day = select(0.3 + 0.7 * clamp(frame.sun_dir.z * 3.0, 0.0, 1.0), POLISH_INDOOR, indoor);
+    return (POLISH_BAND * band + POLISH_GLINT * glint) * day;
+}
+
+// Polished metal: where its horizon band lies, how wide it is and how bright; how tight the sun's
+// glint is and how bright; how much of it shows indoors.
+const POLISH_HORIZON: f32 = 0.05;
+const POLISH_BAND_WIDTH: f32 = 0.16;
+const POLISH_BAND: f32 = 1.8;
+const POLISH_GLINT_POWER: f32 = 10.0;
+const POLISH_GLINT: f32 = 3.0;
+const POLISH_INDOOR: f32 = 0.4;
 
 // An alpha map's walk at `r` quarter turns, as the texture merge walks it.
 fn rotate_uv(uv: vec2<f32>, r: u32) -> vec2<f32> {
@@ -674,6 +739,10 @@ const HEIGHT_REACH: f32 = 0.6;
 // blur reads.
 const BED_GRAIN: f32 = 0.8;
 const BED_BLUR: f32 = 32.0;
+// Steep ground under retail's water picture: its colour without the rock picture, and its
+// roughness.
+const CLIFF_ROCK: vec3<f32> = vec3<f32>(0.28, 0.26, 0.22);
+const CLIFF_ROUGH: f32 = 0.9;
 const HEIGHT_SHARPEN: f32 = 3.0;
 // The second placement's patches and the tint's two scales, metres.
 const MACRO_PATCH: f32 = 31.0;
@@ -682,7 +751,7 @@ const MACRO_TINT: vec2<f32> = vec2<f32>(57.0, 197.0);
 const MACRO_TURN: vec2<f32> = vec2<f32>(0.6, 0.8);
 const MACRO_SHIFT: vec2<f32> = vec2<f32>(0.31, 0.57);
 // How strongly the close detail bends the ground, per surface kind (`SurfaceKind::ALL`'s order).
-const DETAIL_BEND = array<f32, 10>(0.5, 0.8, 0.5, 0.2, 0.3, 0.6, 0.4, 0.0, 0.25, 0.8);
+const DETAIL_BEND = array<f32, 11>(0.5, 0.8, 0.5, 0.2, 0.3, 0.6, 0.4, 0.0, 0.25, 0.8, 0.15);
 
 // Layer `l`'s close detail: none on wind-rippled sand (yellow, grey), whose ripples are its relief.
 fn detail_of(l: vec4<u32>, kind: u32) -> f32 {
@@ -856,7 +925,7 @@ fn ground_detail(more: vec4<u32>, lay: Lay) -> f32 {
 // steep.
 fn ground_layer(l: vec4<u32>, lay: Lay, up: f32) -> GroundSample {
     let tiling = bitcast<f32>(l.w);
-    let kind = min((l.z >> 8u) & 0xFFu, 9u);
+    let kind = min((l.z >> 8u) & 0xFFu, 10u);
     let rough = KIND_ROUGHNESS[kind];
     let molten = kind == KIND_MOLTEN;
     if (tiling >= 0.0) {
@@ -900,6 +969,34 @@ fn bed_layer(water: GroundSample, lay: Lay) -> GroundSample {
     // Its height stays the water picture's, so the shore blends and stands as before.
     g.height = water.height;
     g.has = water.has;
+    return g;
+}
+
+// Steep ground drawn over retail's water picture `water`: the land's bare rock (`frame.bed.zw`),
+// dry, its height the water picture's as the bed's is.
+fn cliff_rock_layer(water: GroundSample, lay: Lay) -> GroundSample {
+    let slot = bitcast<u32>(frame.bed.z);
+    var g = water;
+    if (slot == 0u) {
+        g.colour = CLIFF_ROCK;
+        g.rough = CLIFF_ROUGH;
+    } else {
+        g = ground_picture(slot, frame.bed.w, lay, CLIFF_ROUGH, false);
+        g.height = water.height;
+        g.has = water.has;
+    }
+    return g;
+}
+
+// `a` and `b` mixed by `t`.
+fn mix_ground(a: GroundSample, b: GroundSample, t: f32) -> GroundSample {
+    var g = a;
+    g.colour = mix(a.colour, b.colour, t);
+    g.rough = mix(a.rough, b.rough, t);
+    g.bend = mix(a.bend, b.bend, t);
+    g.height = mix(a.height, b.height, t);
+    g.has = max(a.has, b.has);
+    g.heat = mix(a.heat, b.heat, t);
     return g;
 }
 
@@ -1145,6 +1242,8 @@ fn fs_terrain(in: VsOut) -> GOut {
     var detail = 0.0;
     var heat = vec2<f32>(0.0);
     let water_drawn = has(F_WATER);
+    // No water drawn on steep ground: retail's water picture there is rock, as a cliff's is.
+    let cliff = select(0.0, 1.0 - smoothstep(0.62, 0.78, n0.z), water_drawn);
     // The distant ground's grain, from the layer that shows most: its picture read 6 and 17 times
     // larger, about its mean.
     let grain_k = select(0.0, smoothstep(DISTANT_FROM.x, DISTANT_FROM.y, distance(in.world, frame.camera.xyz)), has(F_DISTANT));
@@ -1152,12 +1251,18 @@ fn fs_terrain(in: VsOut) -> GOut {
     var grain_share = 0.0;
     for (var k = 0u; k < min(cell.count, 6u); k++) {
         let l = cell.layers[k];
-        let kind = min((l.z >> 8u) & 0xFFu, 9u);
+        let kind = min((l.z >> 8u) & 0xFFu, 10u);
         var g = ground_layer(l, lay, n0.z);
         // Under water drawn as water, retail's water picture is the bed: silt, the picture's own
-        // light and dark kept, and the land's mud picture's grain and bend where it has one.
+        // light and dark kept, and the land's mud picture's grain and bend where it has one; on
+        // steep ground, the land's bare rock.
         if (water_drawn && kind == 7u) {
-            g = bed_layer(g, lay);
+            let bed = bed_layer(g, lay);
+            if (cliff > 0.0) {
+                g = mix_ground(bed, cliff_rock_layer(g, lay), cliff);
+            } else {
+                g = bed;
+            }
         }
         if (k == 0u || l.y == NO_TEXTURE) {
             grain_layer = l.xw;

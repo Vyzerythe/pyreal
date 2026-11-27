@@ -345,6 +345,20 @@ impl Audio {
         }
     }
 
+    /// The chat alert's chime ([`pyreal_audio::alert`]), made away from the lock the first time.
+    pub fn play_alert(&mut self) {
+        let wanted = self.system.lock().ok().and_then(|s| s.chime_wanted());
+        let made = wanted.map(|rate| (pyreal_audio::alert::render(rate), rate));
+        if let Ok(mut s) = self.system.lock() {
+            if let Some((samples, rate)) = made {
+                s.give_chime(samples, rate);
+            }
+            if s.play_alert() {
+                self.stats.sounds_started += 1;
+            }
+        }
+    }
+
     /// `WM_ACTIVATEAPP` — `Focus::set_active`, which is what the "play only when active"
     /// preference reads.
     pub fn set_focus(&self, active: bool) {
@@ -931,9 +945,13 @@ impl Audio {
     }
 
     /// What the weather asks of its sound this frame: how much rain, how far a storm has come in
-    /// and how hard it gusts, and whether the listener is indoors. At the Weather Sounds volume.
+    /// and how hard it gusts, and whether the listener is indoors, at the Weather Sounds volume;
+    /// and the waterfalls it hears, at the Ambient Sounds volume.
     pub fn set_weather_sound(&mut self, mut w: pyreal_audio::WeatherSound) {
-        w.gain = self.system.lock().map_or(0.0, |s| s.weather_gain());
+        (w.gain, w.falls.gain) = self
+            .system
+            .lock()
+            .map_or((0.0, 0.0), |s| (s.weather_gain(), s.falls_gain()));
         if let Some(Ok(mut b)) = self.weather.as_ref().map(|b| b.lock()) {
             b.set(w);
         }

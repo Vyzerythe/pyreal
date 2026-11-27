@@ -152,14 +152,15 @@ fn vs_water(@builtin(vertex_index) v: u32, @builtin(instance_index) n: u32) -> W
 // Whether the frame's pixel `ip`, at `q`, is the bed: the near ground within a little of the
 // water's level, which the waves' troughs dip under (it neither hides nor is mirrored in them).
 // Only in a cell with a water corner: a dry vertex's level is its own height. Up a bank, as high
-// as the edge's wander reaches out over it.
+// as the edge's wander reaches out over it. Never a fall's face, which the pool mirrors.
 fn is_bed(ip: vec2<i32>, q: vec3<f32>) -> bool {
     let bits = u32(textureLoad(g_material, ip, 0).a * 255.0 + 0.5);
     let plain = water_plain(q.xy);
     let up = select(0.0, bank_reach(plain.w), plain.z > -4.0);
     return (bits & G_TERRAIN) != 0u && textureLoad(g_ids, ip, 0).r == frame.lists.z
         && plain.x > -LAND_CELL * 0.5
-        && q.z <= plain.y + 0.02 + up + distance(q, frame.camera.xyz) * 1e-4;
+        && q.z <= plain.y + 0.02 + up + distance(q, frame.camera.xyz) * 1e-4
+        && !no_pool(q.xy, false);
 }
 
 // How far under its bed the water may lie and still be the water over it: a trough's depth.
@@ -190,6 +191,10 @@ fn fs_water_depth(in: WaterOut) -> @location(0) vec2<f32> {
         if (w.inside + swash_at(in.world.xy, w).x <= 0.0) {
             discard;
         }
+    }
+    // Never sloping or over a drop, as down a fall's face between a pool and its foot.
+    if (no_pool(in.world.xy, false)) {
+        discard;
     }
     if (water_hidden(in.clip, in.world)) {
         discard;
@@ -861,7 +866,8 @@ fn fs_far_water(in: FsIn) -> WaterFrag {
     // The level along the view, hidden where the ground stands nearer (as the near water's depth
     // test has it, a hair nearer).
     let t = (w.level - eye.z) / min(dir.z, -1e-6);
-    if (edge <= 0.0 || dir.z >= 0.0 || t <= 0.0 || t > reach * 1.0002 + 0.01) {
+    if (edge <= 0.0 || dir.z >= 0.0 || t <= 0.0 || t > reach * 1.0002 + 0.01
+        || no_pool(ground.xy, true)) {
         discard;
     }
     let p = eye + dir * t;
@@ -1134,7 +1140,9 @@ fn water_colour(px: vec2<f32>, p: vec3<f32>, here: WaterHere, edge: f32, running
 
     // Foam: a lace along the edge and the surf's lines rolling in, the caps of the sea's highest
     // crests, round what stands in the water, and where the simulation laps a body's legs.
-    var q_foam = foam_share(p.xy, max(edge, 0.0), running, foot, look, wave.crest);
+    // None of the shore's against a fall's foot.
+    let shore_foams = 1.0 - smoothstep(0.1, 0.5, fall_share(p.xy));
+    var q_foam = foam_share(p.xy, max(edge, 0.0), running, foot, look, wave.crest) * shore_foams;
     if (has_scene && !terrain) {
         let wet = 1.0 - smoothstep(0.0, 0.3, p.z - scene_world.z);
         // A wading body froths even calm water, if less than the sea.
@@ -1152,7 +1160,8 @@ fn water_colour(px: vec2<f32>, p: vec3<f32>, here: WaterHere, edge: f32, running
             + drifting_noise(p.xy + vec2<f32>(5.3, 1.7), 0.25, finer_drift(fd, 1u)) * 0.45;
         foam = max(foam, foam_cover(lace, wade) * mix(0.4, 1.0, smoothstep(0.4, 0.7, fleck)));
     }
-    foam = max(foam, breaking_cover(p.xy, wave.breaking, look) * smoothstep(0.0, 0.2, edge));
+    foam = max(foam, breaking_cover(p.xy, wave.breaking, look) * smoothstep(0.0, 0.2, edge)
+        * shore_foams);
     foam = clamp(foam * (1.0 - smoothstep(200.0, 600.0, dist) * 0.7), 0.0, 1.0);
     let white = light_in * 0.75 * pre;
     var froth = mix(white, vec3<f32>(dot(white, vec3<f32>(0.2126, 0.7152, 0.0722))), 0.6);

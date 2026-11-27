@@ -50,3 +50,38 @@ fn the_waterfalls_are_told_by_their_emitters() {
     assert_eq!(sheets, [0x0200_03E4, 0x0200_0859, 0x0200_085A, 0x0200_0B4E]);
     assert_eq!(mists, [0x0200_03C5]);
 }
+
+/// The built base pack: `$PYREAL_TEST_BASE_PACK`, or `<target>/base-pack/base-pack.dat`
+/// (`cargo xtask base-pack build`). A missing pack fails.
+fn base_pack() -> pyreal_engine::pack::EnginePack {
+    let path = std::env::var_os("PYREAL_TEST_BASE_PACK").map_or_else(
+        || {
+            std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+                .join("../../../../target/base-pack/base-pack.dat")
+        },
+        std::path::PathBuf::from,
+    );
+    pyreal_engine::pack::EnginePack::open(&path)
+        .unwrap_or_else(|e| panic!("the base pack at {}: {e}", path.display()))
+}
+
+/// Every waterfall model the base pack carries, all drawn whole in one frame with none culled,
+/// fits the room the frame makes for them, with the land's own falls' room left over.
+#[test]
+fn every_fall_model_of_the_base_pack_drawn_at_once_fits() {
+    use pyreal_engine::falls::{drawn_at_once, fall_room, RUNTIME_FALLS};
+    let models = base_pack().fall_models();
+    let room = fall_room(&models);
+    let mut drawn = 0;
+    for m in &models {
+        let (made, most) = (drawn_at_once(m), m.pieces());
+        assert!(made > 0, "a model of the pack draws nothing");
+        assert!(made <= most, "a model draws {made} pieces, over its {most}");
+        drawn += made;
+    }
+    println!(
+        "{} fall models, {drawn} pieces drawn at once, room for {room}",
+        models.len()
+    );
+    assert!(drawn + RUNTIME_FALLS <= room, "{drawn} of {room}");
+}

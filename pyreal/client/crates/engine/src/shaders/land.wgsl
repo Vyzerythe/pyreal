@@ -44,6 +44,18 @@ const LW_BANK_MOST: f32 = 1.6;
 const LW_BANK_CLEAR: f32 = 0.05;
 // The most the edge's wander carries the water over the ground up a bank, metres.
 const BANK_REACH_MOST: f32 = 0.4;
+// Painted running water left ground: a fall's face or foot (`land::FALL_TYPE`).
+const LW_FALL_TYPE: u32 = 22u;
+// How far a cell's corners' water levels spread for it to be a fall's face, metres.
+const FALL_FACE_SPAN: f32 = 2.0;
+// How steeply a fall's foot is taken to rise from its pool, metres up a metre across.
+const FALL_BANK: f32 = 0.5;
+// The steepest still water lies on a fall's own ground, and the steepest any painted water runs
+// as water (steeper, it falls), metres up a metre across; and how far under a pool's level the
+// ground beside it lies before the pool is not drawn over it (`land::POOL_OVER`).
+const WATER_TILT_MOST: f32 = 0.12;
+const WATER_TILT_FALLS: f32 = 0.75;
+const LW_POOL_OVER: f32 = 0.5;
 
 struct LandVertex {
     height: f32,
@@ -122,6 +134,21 @@ fn on_triangles(cut: bool, h: vec4<f32>, f: vec2<f32>) -> f32 {
         return h.x + f.x * (h.y - h.x) + f.y * (h.z - h.x);
     }
     return h.w + (1.0 - f.x) * (h.z - h.w) + (1.0 - f.y) * (h.y - h.w);
+}
+
+// How steeply the plane `on_triangles` lays through `h` rises at `f`, its height per cell across
+// east and north.
+fn triangles_slope(cut: bool, h: vec4<f32>, f: vec2<f32>) -> vec2<f32> {
+    if (cut) {
+        if (f.x >= f.y) {
+            return vec2<f32>(h.y - h.x, h.w - h.y);
+        }
+        return vec2<f32>(h.w - h.z, h.z - h.x);
+    }
+    if (f.x + f.y <= 1.0) {
+        return vec2<f32>(h.y - h.x, h.z - h.x);
+    }
+    return vec2<f32>(h.w - h.z, h.w - h.y);
 }
 
 // A lattice point's hash, 0..1.
@@ -249,6 +276,10 @@ fn water_from(p: vec2<f32>, foot: f32, far: bool) -> WaterHere {
     let banks = banks_at(vec4<u32>(a.word, b.word, d.word, e.word), f);
     w.bank = banks.x;
     w.shift = banks.y;
+    // A fall's foot stands from the pool as a bank does: deep to it, its edge wandering little.
+    if (!far) {
+        w.bank = max(w.bank, fall_share(p) * FALL_BANK);
+    }
     // Drawn where the still water stops showing, so the ground's facets never clip its wander.
     w.inside = mix(mix(a.inside, b.inside, f.x), mix(d.inside, e.inside, f.x), f.y) - w.shift;
     let resolved9 = 1.0 - smoothstep(2.25, 4.5, foot);
@@ -285,6 +316,78 @@ fn banks_at(words: vec4<u32>, f: vec2<f32>) -> vec2<f32> {
 // How far over the level the edge's wander carries the water up a bank rising `bank`.
 fn bank_reach(bank: f32) -> f32 {
     return select(0.0, min(LW_BANK_CLEAR + 4.0 * bank, BANK_REACH_MOST), bank > 0.0);
+}
+
+// Whether a near field vertex is a fall's face or foot, or the cliff's base beside the foot (the
+// only dry ground inside the water, `land::FOOT_REACH`), 0 or 1.
+fn fall_corner(v: LandVertex) -> f32 {
+    return f32((v.word & LW_WATER) == 0u && ((v.word & LW_TYPE) == LW_FALL_TYPE || v.inside > 0.0));
+}
+
+// How near render-space `p` lies to a fall's face or foot, 0 to 1 (bilinear between the near
+// field's vertices; in a cell with a face's or foot's corner, its lip's corners over it too);
+// nought outside the near field.
+fn fall_share(p: vec2<f32>) -> f32 {
+    if (!has_land()) {
+        return 0.0;
+    }
+    let q = (p - frame.land.xy) / LAND_CELL;
+    if (any(q < vec2<f32>(0.0)) || any(q >= frame.land.zw - 1.0)) {
+        return 0.0;
+    }
+    let c = vec2<i32>(floor(q));
+    let f = q - floor(q);
+    let v = array<LandVertex, 4>(land_vertex(c), land_vertex(c + vec2<i32>(1, 0)),
+                                 land_vertex(c + vec2<i32>(0, 1)), land_vertex(c + vec2<i32>(1, 1)));
+    var k = vec4<f32>(fall_corner(v[0]), fall_corner(v[1]), fall_corner(v[2]), fall_corner(v[3]));
+    if (all(k == vec4<f32>(0.0))) {
+        return 0.0;
+    }
+    var top = -1e9;
+    for (var i = 0; i < 4; i++) {
+        if (k[i] > 0.0) {
+            top = max(top, v[i].height);
+        }
+    }
+    for (var i = 0; i < 4; i++) {
+        if ((v[i].word & LW_WATER) != 0u && v[i].level > top + FALL_FACE_SPAN) {
+            k[i] = 1.0;
+        }
+    }
+    return mix(mix(k.x, k.y, f.x), mix(k.z, k.w, f.x), f.y);
+}
+
+// Whether no pool can lie at render-space `p` (the near field's, or the far's), so no water is
+// drawn there, nothing is taken for its bed and nothing is wet by it: its level tilts across its
+// triangle more than running water may (a face it falls down), or more than still water may
+// where a corner of its cell is land and its water corners lie level, or the ground lies more
+// than `LW_POOL_OVER` under it (`land::no_pool`).
+fn no_pool(p: vec2<f32>, far: bool) -> bool {
+    let cell = water_cell(p, far);
+    let c = vec2<i32>(cell.xy);
+    let v = array<LandVertex, 4>(water_vertex(c, far), water_vertex(c + vec2<i32>(1, 0), far),
+                                 water_vertex(c + vec2<i32>(0, 1), far), water_vertex(c + vec2<i32>(1, 1), far));
+    let cut = (v[0].word & LW_SW_TO_NE) != 0u;
+    let levels = vec4<f32>(v[0].level, v[1].level, v[2].level, v[3].level);
+    let heights = vec4<f32>(v[0].height, v[1].height, v[2].height, v[3].height);
+    if (on_triangles(cut, levels, cell.zw) - on_triangles(cut, heights, cell.zw) > LW_POOL_OVER) {
+        return true;
+    }
+    let tilt = length(triangles_slope(cut, levels, cell.zw)) / LAND_CELL;
+    // A land corner, and the water corners level with one another: the tilt is the land's.
+    var land = false;
+    var lo = 1e9;
+    var hi = -1e9;
+    for (var i = 0; i < 4; i++) {
+        if ((v[i].word & LW_WATER) == 0u) {
+            land = true;
+        } else {
+            lo = min(lo, v[i].height);
+            hi = max(hi, v[i].height);
+        }
+    }
+    let lands = land && hi - lo <= WATER_TILT_MOST * LAND_CELL;
+    return tilt > WATER_TILT_FALLS || (lands && tilt > WATER_TILT_MOST);
 }
 
 // The water at render-space `p` from the near field, without the edge's wander: how far inside
@@ -372,7 +475,8 @@ fn waterline_wet(world: vec3<f32>, foot: f32) -> vec2<f32> {
         return vec2<f32>(0.0);
     }
     let w = water_here(world.xy, foot);
-    if (w.inside < -6.0) {
+    // Nothing is wet where no pool can lie: down a fall's face, or over a drop beside one.
+    if (w.inside < -6.0 || no_pool(world.xy, false)) {
         return vec2<f32>(0.0);
     }
     let above = world.z - w.level;
@@ -389,7 +493,7 @@ fn waterline_wet(world: vec3<f32>, foot: f32) -> vec2<f32> {
     }
     let wet = near * (1.0 - smoothstep(band * 0.5, band, above)) * mix(0.6, 1.0, film);
     let up = bank_reach(w.bank);
-    let covered = water_cover(edge, foot) * (1.0 - smoothstep(up, up + 0.03, above));
+    var covered = water_cover(edge, foot) * (1.0 - smoothstep(up, up + 0.03, above));
     return vec2<f32>(max(wet, covered), covered);
 }
 
@@ -521,26 +625,7 @@ fn far_look(world: vec3<f32>, c: vec3<f32>, n: vec3<f32>) -> vec3<f32> {
     return far_slope_tint(world.xy, out, n.z, h, k);
 }
 
-// Retail's own triangle's normal at `p`, from the far field's heights and its cut.
-fn far_facet(p: vec2<f32>) -> vec3<f32> {
-    let q = (p - far_rings.origin) / LAND_CELL;
-    let i = vec2<i32>(floor(q));
-    let f = q - floor(q);
-    let a = far_vertex(i);
-    let sw = a.height;
-    let se = far_vertex(i + vec2<i32>(1, 0)).height;
-    let nw = far_vertex(i + vec2<i32>(0, 1)).height;
-    let ne = far_vertex(i + vec2<i32>(1, 1)).height;
-    var d: vec2<f32>;
-    if ((a.word & LW_SW_TO_NE) != 0u) {
-        d = select(vec2<f32>(ne - nw, nw - sw), vec2<f32>(se - sw, ne - se), f.x >= f.y);
-    } else {
-        d = select(vec2<f32>(ne - nw, ne - se), vec2<f32>(se - sw, nw - sw), f.x + f.y <= 1.0);
-    }
-    return normalize(vec3<f32>(-d, LAND_CELL));
-}
-
-// The distant ground's normal `n` at `world` with retail's facets and rough bends.
+// The distant ground's normal `n` at `world` with rough bends.
 fn far_relief(world: vec3<f32>, n: vec3<f32>) -> vec3<f32> {
     if (!has(F_DISTANT) || !far_heights_on()) {
         return n;
@@ -552,11 +637,6 @@ fn far_relief(world: vec3<f32>, n: vec3<f32>) -> vec3<f32> {
     }
     let foot = dist * 2.0 * frame.cluster_z.w / frame.params.w;
     var out = n;
-    {
-        // Gone where a facet is only a few pixels across.
-        let keep = k * (1.0 - smoothstep(5.0, 14.0, foot));
-        out = normalize(mix(out, far_facet(world.xy), keep * 0.7));
-    }
     {
         let cells = array<f32, 3>(7.0, 19.0, 53.0);
         let heights = array<f32, 3>(0.9, 2.2, 5.0);

@@ -118,7 +118,7 @@ pub mod source {
     #[must_use]
     pub fn forward() -> String {
         format!(
-            "{}\n{}\n{}\n{}\n{}\n{}\n{}\n{}\n{}\n{}\n{}\n{}\n{}\n{}\n{}\n{}\n{}\n{}\n{}",
+            "{}\n{}\n{}\n{}\n{}\n{}\n{}\n{}\n{}\n{}\n{}\n{}\n{}\n{}\n{}\n{}\n{}\n{}\n{}\n{}",
             gbuffer(),
             include_str!("shaders/sun_shadow.wgsl"),
             include_str!("shaders/lamp_types.wgsl"),
@@ -137,7 +137,8 @@ pub mod source {
             include_str!("shaders/smoke.wgsl"),
             include_str!("shaders/gates.wgsl"),
             include_str!("shaders/beacons.wgsl"),
-            include_str!("shaders/bolts.wgsl")
+            include_str!("shaders/bolts.wgsl"),
+            include_str!("shaders/haze.wgsl")
         )
     }
 
@@ -524,10 +525,30 @@ pub fn graph_decl() -> GraphDecl {
             PassDecl::new("ui blur up and down", PassKind::Render)
                 .reads(&["blur b"])
                 .writes(&["blur"]),
-            PassDecl::new("composite", PassKind::Render)
-                .reads(&["picture", "ui", "blur"])
-                .writes(&["output"]),
-        ],
+        ]
+        .into_iter()
+        // Each later round: the world, the earlier rounds and the UI before it, blurred again.
+        .chain(
+            crate::frost::ROUND_PASSES
+                .iter()
+                .flat_map(|[stack, across, down]| {
+                    [
+                        PassDecl::new(stack, PassKind::Render)
+                            .reads(&["picture", "ui", "blur"])
+                            .writes(&["blur a"]),
+                        PassDecl::new(across, PassKind::Render)
+                            .reads(&["blur a"])
+                            .writes(&["blur b"]),
+                        PassDecl::new(down, PassKind::Render)
+                            .reads(&["blur b"])
+                            .writes(&["blur"]),
+                    ]
+                }),
+        )
+        .chain([PassDecl::new("composite", PassKind::Render)
+            .reads(&["picture", "ui", "blur"])
+            .writes(&["output"])])
+        .collect(),
         imported: vec![
             "instances",
             "meshes",
@@ -608,6 +629,8 @@ pub struct View<'a> {
     pub falls: &'a [u8],
     /// Each of `falls`' pieces' distance from the eye, far to near.
     pub fall_distances: &'a [f32],
+    /// The most fall pieces a frame can hold ([`crate::falls::fall_room`]).
+    pub fall_room: usize,
     /// The fountains' jets, as `fountains.wgsl` reads them ([`crate::fountains::frame_jets`]).
     pub jets: &'a [u8],
     /// Where the bodies near the eye stand (their feet): they stir the water.
@@ -750,7 +773,7 @@ pub fn lamps_held(lamps: f32, own: f32, ceiling: f32) -> f32 {
 }
 
 /// The frame uniform's bytes.
-pub const FRAME_SIZE: u64 = 1280;
+pub const FRAME_SIZE: u64 = 1312;
 /// Where the waypoint's ring lies in the frame uniform: after the shadows' pools of darkness.
 const WAYPOINT_AT: usize = 1216;
 /// The most shadows' pools of darkness a frame lays.
@@ -840,7 +863,7 @@ pub struct Surfaces {
     pub detail: bool,
     /// Tint and a second, turned placement of the ground's pictures across large areas.
     pub macro_variation: bool,
-    /// The distant ground's shape, colour, facets, grain and hill shadows, past about 50 m.
+    /// The distant ground's shape, colour, rough bends, grain and hill shadows, past about 50 m.
     pub distant: bool,
 }
 
@@ -942,6 +965,29 @@ pub struct Selection {
     pub colour: u32,
 }
 
+/// The teleport aim's mark: a ring on the ground round where it lands and a pillar of light
+/// rising from it, both kept a few pixels wide however far off it is.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct TeleMark {
+    /// Where it lands, render space.
+    pub at: glam::Vec3,
+}
+
+/// The teleport mark's sizes for a camera `distance` metres off with vertical field of view
+/// `fov_y` on a target `height` pixels tall: the ring's radius, the pillar's radius and its
+/// height, metres.
+#[must_use]
+pub fn tele_mark_sizes(distance: f32, fov_y: f32, height: u32) -> (f32, f32, f32) {
+    #[allow(clippy::cast_precision_loss)] // target sizes are a few thousand
+    let per_px =
+        distance * 2.0 * pyreal_primitives::num::math::tanf(fov_y * 0.5) / height.max(1) as f32;
+    (
+        (16.0 * per_px).max(1.2),
+        (2.5 * per_px).max(0.12),
+        (140.0 * per_px).max(6.0),
+    )
+}
+
 /// The waypoint's ring: laid on the ground round its middle, with an arrow on its rim
 /// pointing the way to the waypoint.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -1037,6 +1083,8 @@ pub struct Picked {
     pub object: Option<u32>,
     /// How far from the eye the drawn surface there is, metres; `None` for the sky.
     pub distance: Option<f32>,
+    /// Where the drawn surface there is, render space; `None` for the sky.
+    pub point: Option<glam::Vec3>,
 }
 
 /// A pick's readback buffer, and the pixel's place and the frame's view to read its depth by.
@@ -1130,6 +1178,8 @@ pub struct Renderer {
     flames_drawn: u32,
     /// This frame's waterfalls' pieces, and how many.
     fall_buffer: wgpu::Buffer,
+    /// The pieces `fall_buffer` holds; it grows to the frame's room ([`Self::fit_falls`]).
+    fall_room: usize,
     falls_drawn: u32,
     /// This frame's fountains' jets (with their header), and how many pieces.
     jet_buffer: wgpu::Buffer,
@@ -1243,6 +1293,8 @@ pub struct Renderer {
     pub card_edge: f32,
     /// Translucent draws sorted and drawn last frame.
     pub sorted_draws: usize,
+    /// Whether last frame's view held a part of [`Selection::selected`].
+    pub selected_drawn: bool,
     cull_params: wgpu::Buffer,
     stats: wgpu::Buffer,
     pipelines: Vec<(PipelineKind, wgpu::RenderPipeline)>,
@@ -1278,15 +1330,23 @@ pub struct Renderer {
     pub selection: Selection,
     /// The waypoint's ring round the player, when a waypoint is followed.
     pub waypoint: Option<WaypointMark>,
+    /// The teleport aim's mark, while an administrator aims one.
+    pub tele: Option<TeleMark>,
     /// The mud picture the bed is drawn with under water drawn as water: its slot and repeats a
     /// metre ([`crate::world::set_bed_picture`]).
     pub bed: Option<(u32, f32)>,
+    /// The rock steep ground under retail's water picture is drawn with: its slot and repeats a
+    /// metre (also
+    /// [`crate::world::set_bed_picture`]'s).
+    pub cliff_rock: Option<(u32, f32)>,
     /// Translucent surfaces and particles drawn order-independently (weighted, blended) rather
     /// than sorted.
     pub oit: bool,
     /// Objects numbered from here up are picked on their translucent surfaces too; below, a
     /// translucent surface leaves the pick to what is behind it. 0 for every object.
     pub pick_from: u32,
+    /// Only the dats' own objects (the ground, buildings, scenery) are drawn: no dynamic slot.
+    pub statics_only: bool,
     /// Writes a translucent surface's object into the objects target.
     translucent_object_pipeline: wgpu::RenderPipeline,
     /// The particles drawn last frame and their draws.
@@ -1306,6 +1366,7 @@ pub struct Renderer {
     bolt_pipelines: [wgpu::RenderPipeline; 2],
     /// Liquid balls ([`crate::particles::Look::Blob`]).
     blob_pipeline: wgpu::RenderPipeline,
+    haze_pipeline: wgpu::RenderPipeline,
     /// Vapour, a volume a body ([`crate::particles::Look::Puff`]).
     puff_pipeline: wgpu::RenderPipeline,
     /// Glacier ice ([`PipelineKind::Ice`]).
@@ -2099,7 +2160,7 @@ impl Renderer {
         });
         let fall_buffer = device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("frame falls"),
-            size: crate::falls::FALL_SIZE * crate::falls::MAX_FRAME_FALLS as u64,
+            size: crate::falls::FALL_SIZE * crate::falls::RUNTIME_FALLS as u64,
             usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST,
             mapped_at_creation: false,
         });
@@ -2753,6 +2814,49 @@ impl Renderer {
                             write_mask: wgpu::ColorWrites::ALL,
                         }),
                         // The reactive mask, which only the vapour marks.
+                        Some(wgpu::ColorTargetState {
+                            format: wgpu::TextureFormat::R8Unorm,
+                            blend: None,
+                            write_mask: wgpu::ColorWrites::empty(),
+                        }),
+                    ],
+                }),
+                multiview_mask: None,
+                cache: None,
+            })
+        );
+        // Heat haze, drawn with the ice over what is behind it ([`crate::particles::Look::Haze`]).
+        let haze_pipeline = job!(
+            jobs,
+            [gpu, forward_layout, forward_module],
+            gpu.render_pipeline(wgpu::RenderPipelineDescriptor {
+                label: Some("haze"),
+                layout: Some(&forward_layout),
+                vertex: wgpu::VertexState {
+                    module: &forward_module,
+                    entry_point: Some("vs_haze"),
+                    compilation_options: Default::default(),
+                    buffers: &[],
+                },
+                primitive: wgpu::PrimitiveState::default(),
+                depth_stencil: Some(wgpu::DepthStencilState {
+                    format: DEPTH,
+                    depth_write_enabled: Some(false),
+                    depth_compare: Some(wgpu::CompareFunction::GreaterEqual),
+                    stencil: Default::default(),
+                    bias: Default::default(),
+                }),
+                multisample: Default::default(),
+                fragment: Some(wgpu::FragmentState {
+                    module: &forward_module,
+                    entry_point: Some("fs_haze"),
+                    compilation_options: Default::default(),
+                    targets: &[
+                        Some(wgpu::ColorTargetState {
+                            format: HDR,
+                            blend: None,
+                            write_mask: wgpu::ColorWrites::ALL,
+                        }),
                         Some(wgpu::ColorTargetState {
                             format: wgpu::TextureFormat::R8Unorm,
                             blend: None,
@@ -3536,6 +3640,7 @@ impl Renderer {
             flame_buffer,
             flames_drawn: 0,
             fall_buffer,
+            fall_room: crate::falls::RUNTIME_FALLS,
             falls_drawn: 0,
             jet_buffer,
             jets_drawn: 0,
@@ -3606,6 +3711,7 @@ impl Renderer {
             particles_lit_once: true,
             card_edge: 0.0,
             sorted_draws: 0,
+            selected_drawn: false,
             cull_params,
             stats,
             pipelines,
@@ -3628,9 +3734,12 @@ impl Renderer {
             output_size: (0, 0),
             selection: Selection::default(),
             waypoint: None,
+            tele: None,
             bed: None,
+            cliff_rock: None,
             oit: false,
             pick_from: 0,
+            statics_only: false,
             translucent_object_pipeline: translucent_object_pipeline.wait(),
             particles_drawn: 0,
             particle_draws: 0,
@@ -3645,6 +3754,7 @@ impl Renderer {
             pool_pipeline: pool_pipeline.wait(),
             jet_pipeline: jet_pipeline.wait(),
             blob_pipeline: blob_pipeline.wait(),
+            haze_pipeline: haze_pipeline.wait(),
             puff_pipeline: puff_pipeline.wait(),
             oit_pipelines,
             faded_depth_pipelines,
@@ -3759,6 +3869,21 @@ impl Renderer {
         self.cluster_counts = counts;
         self.cluster_lamps = lamps;
         self.cluster_capacity = tiles;
+    }
+
+    /// Grows the falls' buffer to hold `room` pieces, and has the frame's bindings made anew.
+    fn fit_falls(&mut self, gpu: &Gpu, room: usize) {
+        if room <= self.fall_room {
+            return;
+        }
+        self.fall_buffer = gpu.device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("frame falls"),
+            size: crate::falls::FALL_SIZE * room as u64,
+            usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
+        self.fall_room = room;
+        self.targets = None;
     }
 
     fn targets(&mut self, gpu: &Gpu, width: u32, height: u32) -> &Targets {
@@ -4243,6 +4368,7 @@ impl Renderer {
         output_size: (u32, u32),
     ) -> Result<(), EngineError> {
         let (camera, light) = (view.camera, view.light);
+        self.selected_drawn = false;
         if self.last_time.is_some_and(|t| {
             let d = (light.time - t).abs();
             d.min(1.0 - d) > TIME_CUT
@@ -4325,6 +4451,10 @@ impl Renderer {
         let physical = self.calibration == Calibration::Physical;
         let bloom = if physical { self.bloom } else { 0.0 };
         self.bind_far(gpu, view.far);
+        // Room for the frame's own pieces too, should it ever be given more.
+        let pieces =
+            usize::try_from(view.falls.len() as u64 / crate::falls::FALL_SIZE).unwrap_or(0);
+        self.fit_falls(gpu, view.fall_room.max(pieces));
         self.targets(gpu, width, height);
         for v in [
             [p.x, p.y, p.z, self.tone.word()],
@@ -4764,10 +4894,28 @@ impl Renderer {
         });
         f32s(&mut frame, &ring);
         f32s(&mut frame, &way);
-        // The bed's mud picture: its slot and repeats a metre.
+        // The bed's mud picture and the cliffs' rock: their slots and repeats a metre.
         let (bed_slot, bed_per_m) = self.bed.unwrap_or((0, 0.0));
-        f32s(&mut frame, &[f32::from_bits(bed_slot), bed_per_m, 0.0, 0.0]);
+        let (stone_slot, stone_per_m) = self.cliff_rock.unwrap_or((0, 0.0));
+        f32s(
+            &mut frame,
+            &[
+                f32::from_bits(bed_slot),
+                bed_per_m,
+                f32::from_bits(stone_slot),
+                stone_per_m,
+            ],
+        );
         f32s(&mut frame, &gale);
+        // The teleport aim's mark: where it lands and its ring's radius (0: none), then its
+        // pillar's radius and height.
+        let (tele, beam) = self.tele.map_or(([0.0; 4], [0.0; 4]), |m| {
+            let (ring, radius, tall) =
+                tele_mark_sizes(m.at.distance(camera.position), camera.fov_y, height);
+            (m.at.extend(ring).to_array(), [radius, tall, 0.0, 0.0])
+        });
+        f32s(&mut frame, &tele);
+        f32s(&mut frame, &beam);
         frame.resize(usize::try_from(FRAME_SIZE).unwrap_or(0), 0);
         gpu.queue.write_buffer(&self.frame_buffer, 0, &frame);
 
@@ -4796,7 +4944,10 @@ impl Renderer {
             f32s(&mut params, &plane.to_array());
         }
         f32s(&mut params, &plain.to_cols_array());
-        let range = scene.cull_range();
+        let mut range = scene.cull_range();
+        if self.statics_only {
+            range.dynamic_count = 0;
+        }
         for v in [
             range.static_count,
             u32::from(ground),
@@ -4926,17 +5077,30 @@ impl Renderer {
                 .write_buffer(&self.shadow_params, u64::from(k) * SHADOW_PARAMS_STRIDE, &p);
         }
         // Translucent draws far to near, each object whole, from the visible list's tail.
-        let sorted = scene.sorted_translucent(
+        let mut sorted = scene.sorted_translucent(
             camera.position,
             &camera.frustum(aspect),
             view.rects,
             &plain,
             lod_scale,
         );
+        if self.statics_only {
+            sorted.retain(|(i, ..)| *i < range.dynamic_base);
+        }
         let sorted_base = scene.sorted_base();
         self.sorted_draws = sorted.len();
+        self.selected_drawn = self.selection.selected.is_some_and(|o| {
+            scene.object_drawn(
+                o,
+                camera.position,
+                &camera.frustum(aspect),
+                view.rects,
+                &plain,
+                lod_scale,
+            )
+        });
         // Faded objects' own surfaces, after the translucent in the visible list's tail.
-        let faded = scene.sorted_faded(
+        let mut faded = scene.sorted_faded(
             camera.position,
             &camera.frustum(aspect),
             view.rects,
@@ -4944,6 +5108,9 @@ impl Renderer {
             lod_scale,
             usize::try_from(crate::scene::SORTED_ENTRIES).unwrap_or(0) - sorted.len(),
         );
+        if self.statics_only {
+            faded.retain(|(i, _)| *i < range.dynamic_base);
+        }
         let faded_base = sorted_base + u32::try_from(sorted.len()).unwrap_or(0);
         if !faded.is_empty() {
             let bytes: Vec<u8> = faded
@@ -4966,6 +5133,7 @@ impl Renderer {
             }
         }
         let blobs = view.particles.map_or((0, 0), |p| p.blobs);
+        let hazes = view.particles.map_or((0, 0), |p| p.hazes);
         let puffs = view.particles.map_or((0, 0), |p| p.puffs);
         let puff_runs: &[crate::particles::PuffRun] = view.particles.map_or(&[], |p| &p.puff_runs);
         let bolts = view.particles.map_or((0, 0), |p| p.bolts);
@@ -4976,6 +5144,7 @@ impl Renderer {
                 .iter()
                 .any(|(_, d, _)| d.pipeline == PipelineKind::Pool);
         let ice_drawn = blobs.1 > 0
+            || hazes.1 > 0
             || self.oit && puffs.1 > 0
             || pools_drawn
             || self.jets_drawn > 0
@@ -4994,10 +5163,9 @@ impl Renderer {
         let batches: &[crate::particles::Batch] = view.particles.map_or(&[], |p| &p.batches);
         self.particle_draws = batches.len();
         self.particles_drawn = view.particles.map_or(0, |p| p.drawn.len());
-        if let Some(p) = view
-            .particles
-            .filter(|_| !batches.is_empty() || blobs.1 > 0 || puffs.1 > 0 || bolts.1 > 0)
-        {
+        if let Some(p) = view.particles.filter(|_| {
+            !batches.is_empty() || blobs.1 > 0 || hazes.1 > 0 || puffs.1 > 0 || bolts.1 > 0
+        }) {
             gpu.queue.write_buffer(&self.particle_buffer, 0, &p.bytes());
         }
         let buckets = scene.buckets();
@@ -5691,8 +5859,9 @@ impl Renderer {
             }
         }
         {
-            // The ice reads the frame and the depth behind it, then writes its own depth.
-            if ice_drawn {
+            // The ice reads the frame and the depth behind it, then writes its own depth; the
+            // waterfalls read the frame behind them too.
+            if ice_drawn || self.falls_drawn > 0 {
                 rec.encoder().copy_texture_to_texture(
                     t.textures[T_HDR].as_image_copy(),
                     t.scene.as_image_copy(),
@@ -5778,6 +5947,11 @@ impl Renderer {
                 if self.oit && puffs.1 > 0 {
                     pass.set_pipeline(&self.puff_pipeline);
                     pass.draw(0..6, puffs.0..puffs.0 + puffs.1);
+                }
+                // Heat haze, last: each a card over its ball, bending the copy behind it.
+                if hazes.1 > 0 {
+                    pass.set_pipeline(&self.haze_pipeline);
+                    pass.draw(0..6, hazes.0..hazes.0 + hazes.1);
                 }
             }
         }
@@ -6353,13 +6527,15 @@ impl Renderer {
             return Picked::default();
         };
         // Reverse Z: zero is the sky, as far as anything goes.
-        let distance = copy.view.filter(|_| depth > 0.0).map(|(inverse, eye)| {
+        let hit = copy.view.filter(|_| depth > 0.0).map(|(inverse, eye)| {
             let p = inverse * glam::Vec4::new(copy.ndc.x, copy.ndc.y, depth, 1.0);
-            (p.truncate() / p.w).distance(eye)
+            let p = p.truncate() / p.w;
+            (p.distance(eye), p)
         });
         Picked {
             object: word.checked_sub(1),
-            distance,
+            distance: hit.map(|h| h.0),
+            point: hit.map(|h| h.1),
         }
     }
 

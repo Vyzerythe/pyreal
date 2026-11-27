@@ -51,6 +51,25 @@ impl EnginePack {
         Self { pack, models }
     }
 
+    /// The waterfalls it carries modelled ahead of time: the first to stand for a landblock
+    /// draws there (the pack's own before its base's), and a file that is not one is left out.
+    #[must_use]
+    pub fn fall_models(&self) -> Vec<crate::falls::FallModel> {
+        let mut models: Vec<crate::falls::FallModel> = Vec::new();
+        for bytes in &self.pack.falls {
+            let Some(m) = crate::falls::FallModel::decode(bytes) else {
+                continue;
+            };
+            if !models
+                .iter()
+                .any(|o| o.blocks.iter().any(|b| m.blocks.contains(b)))
+            {
+                models.push(m);
+            }
+        }
+        models
+    }
+
     /// Opens the pack at `path` (a folder, or the file it was packed into).
     ///
     /// # Errors

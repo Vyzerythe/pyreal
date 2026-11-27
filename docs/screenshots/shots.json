@@ -629,6 +629,36 @@
         "commit": "b09ed8ed",
         "base_pack": "0.5.4.0"
       }
+    },
+    {
+      "slug": "waterfall-rainbow",
+      "name": "Ithaenc Island",
+      "caption": "The falls below Ithaenc Cathedral in the morning, with a rainbow in the spray",
+      "alt": "The falls below Ithaenc Cathedral with a rainbow in the spray, retail on the left and Pyreal on the right",
+      "order": 10,
+      "site": true,
+      "site_top": false,
+      "readme": null,
+      "world": "eor",
+      "camera": {
+        "block": "0xF519",
+        "cell": "0xF5190019",
+        "x": 83.04297,
+        "y": 6.3476563,
+        "z": 136.7216,
+        "yaw": -4.072946,
+        "pitch": -0.21083492,
+        "fov": 90.0
+      },
+      "time": 0.341,
+      "clock": 29476.879145,
+      "weather": "clear",
+      "exposure": 0.28,
+      "captured": {
+        "date": "2026-11-27",
+        "commit": "23f0bf3e",
+        "base_pack": "0.5.4.0 + pack main e49d025c"
+      }
     }
   ]
 }

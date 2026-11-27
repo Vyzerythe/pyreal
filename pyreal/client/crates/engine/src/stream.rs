@@ -161,6 +161,8 @@ struct Workers {
     stop: Arc<AtomicBool>,
     /// Landscape Smoothing's strength (0 off): the planners work out each block's drawn offset.
     smooth: Arc<AtomicU8>,
+    /// Ground Landscape Smoothing leaves as retail has it besides ([`Planner::keeping`]).
+    kept: Arc<Mutex<Arc<Vec<pyreal_terrain::land::drawn::Pin>>>>,
     done: mpsc::Receiver<Done>,
     threads: Vec<std::thread::JoinHandle<()>>,
 }
@@ -173,15 +175,21 @@ impl Workers {
         ));
         let stop = Arc::new(AtomicBool::new(false));
         let smooth = Arc::new(AtomicU8::new(0));
+        let kept = Arc::new(Mutex::new(Arc::default()));
         let (tx, done) = mpsc::channel();
         let threads = (0..WORKERS)
             .filter_map(|k| {
                 let (queues, stop, tx) = (Arc::clone(&queues), Arc::clone(&stop), tx.clone());
                 let (store, region) = (Arc::clone(store), Arc::clone(region));
                 let (prefetch, smooth) = (Arc::clone(prefetch), Arc::clone(&smooth));
+                let kept = Arc::clone(&kept);
                 std::thread::Builder::new()
                     .name(format!("land planner {k}"))
-                    .spawn(move || work(&queues, &stop, &smooth, &tx, &store, &region, &prefetch))
+                    .spawn(move || {
+                        work(
+                            &queues, &stop, &smooth, &kept, &tx, &store, &region, &prefetch,
+                        );
+                    })
                     .ok()
             })
             .collect();
@@ -189,6 +197,7 @@ impl Workers {
             queues,
             stop,
             smooth,
+            kept,
             done,
             threads,
         }
@@ -247,10 +256,12 @@ impl Drop for Workers {
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 fn work(
     queues: &Queues,
     stop: &AtomicBool,
     smooth: &AtomicU8,
+    kept: &Mutex<Arc<Vec<pyreal_terrain::land::drawn::Pin>>>,
     tx: &mpsc::Sender<Done>,
     store: &RetailDatStore,
     region: &Region,
@@ -258,6 +269,7 @@ fn work(
 ) {
     let mut planner = Planner::new(region);
     let mut smoothing = 0;
+    let mut pins: Arc<Vec<pyreal_terrain::land::drawn::Pin>> = Arc::default();
     // ORDER-OK: a memo, looked up only.
     let mut seen = HashSet::new();
     loop {
@@ -279,9 +291,15 @@ fn work(
             }
         };
         let level = smooth.load(Ordering::Relaxed);
-        if level != smoothing {
+        let now = kept
+            .lock()
+            .map_or_else(|_| Arc::clone(&pins), |k| Arc::clone(&k));
+        if level != smoothing || !Arc::ptr_eq(&now, &pins) {
             smoothing = level;
-            planner = Planner::new(region).smoothing(level);
+            pins = now;
+            planner = Planner::new(region)
+                .smoothing(level)
+                .keeping(Arc::clone(&pins));
         }
         let done = match job {
             Job::Block(g, b, ahead) => {
@@ -493,6 +511,14 @@ impl Stream {
     /// update; a change takes the blocks planned after it.
     pub fn set_smoothing(&mut self, level: u8) {
         self.workers.smooth.store(level, Ordering::Relaxed);
+    }
+
+    /// The ground Landscape Smoothing leaves as retail has it besides the buildings' and the
+    /// water's: under the falls modelled ahead of time. Set before the first update.
+    pub fn keep_ground(&mut self, pins: Vec<pyreal_terrain::land::drawn::Pin>) {
+        if let Ok(mut k) = self.workers.kept.lock() {
+            *k = Arc::new(pins);
+        }
     }
 
     /// Landscape Smoothing's strength asked for, 0 off.

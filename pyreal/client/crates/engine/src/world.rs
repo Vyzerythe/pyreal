@@ -34,9 +34,9 @@ use crate::terrain::{build_block, GroundTextures};
 use crate::Engine;
 use pyreal_assets::fingerprint::Fingerprint;
 
-/// A material by surface, sidedness, palette variant, the picture put in place of its own and
-/// whether it is a shadow's smoke.
-type MaterialKey = (u32, bool, Option<PaletteSwap>, Option<u32>, bool);
+/// A material by surface, sidedness, palette variant, the picture put in place of its own,
+/// whether it is a shadow's smoke and whether it is polished metal ([`crate::spell_blade`]).
+type MaterialKey = (u32, bool, Option<PaletteSwap>, Option<u32>, bool, bool);
 
 /// How a part is dressed: pictures put in place of others (an object description's texture
 /// changes, by original texture), the palette its palette-indexed pictures are drawn in, and
@@ -286,6 +286,8 @@ pub struct AssetLoader {
     face_clock: (std::time::Instant, f64, f64),
     /// Faces given their detail on the frame (an offline view, where nothing waits), or off it.
     pub faces_now: bool,
+    /// A Whirling Blade drawn as polished metal ([`crate::spell_blade`]).
+    pub polish: bool,
     /// A part's near mesh dressed: its pictures' mean linear luminance and their weight.
     lumas: HashMap<(u32, Dress), Option<(f32, f32)>>,
     /// Each loaded mesh's sub-meshes, which a variant draws with other materials.
@@ -407,6 +409,7 @@ impl AssetLoader {
             face_maps: HashMap::new(),
             face_clock: (std::time::Instant::now(), 0.0, 0.0),
             faces_now: false,
+            polish: true,
             shaded: HashMap::new(),
             lumas: HashMap::new(),
             submeshes: HashMap::new(),
@@ -751,7 +754,7 @@ impl AssetLoader {
         two_sided: bool,
         swap: Option<PaletteSwap>,
     ) -> Option<(u32, u32)> {
-        self.material_with(engine, store, surface, two_sided, swap, None, false)
+        self.material_with(engine, store, surface, two_sided, swap, None, false, false)
     }
 
     /// [`Self::material`] dressed as `dress` says: the surface's original picture replaced where
@@ -789,6 +792,7 @@ impl AssetLoader {
             swap,
             texture,
             dress.smoke,
+            false,
         )
     }
 
@@ -960,8 +964,16 @@ impl AssetLoader {
         swap: Option<PaletteSwap>,
         texture: Option<DataId>,
         smoke: bool,
+        polished: bool,
     ) -> Option<(u32, u32)> {
-        let key = (surface.0, two_sided, swap, texture.map(|t| t.0), smoke);
+        let key = (
+            surface.0,
+            two_sided,
+            swap,
+            texture.map(|t| t.0),
+            smoke,
+            polished,
+        );
         if let Some(m) = self.materials.get(&key) {
             return *m;
         }
@@ -997,6 +1009,9 @@ impl AssetLoader {
             // A shadow's smoke is drawn sorted with the translucent; what already blends stays.
             if smoke && desc.flags & (flags::TRANSLUCENT | flags::ICE) == 0 {
                 desc.flags |= flags::SMOKE | flags::TRANSLUCENT;
+            }
+            if polished {
+                crate::spell_blade::polish(&mut desc);
             }
             // A player's face or hair picture, drawn opaque: the shader lays skin and hair over it
             // once its maps are made (at once for an offline view; off the frame in the world,
@@ -1147,6 +1162,7 @@ impl AssetLoader {
         variant: u32,
     ) -> Option<MeshId> {
         let webs = self.weave_webs(engine, store, &mut mesh, id, variant);
+        let polished = self.polish && crate::spell_blade::is_blade(id);
         let mut draws = Vec::with_capacity(mesh.submeshes.len());
         for (k, s) in mesh.submeshes.iter().enumerate() {
             if let Some((silk, material, cards)) = &webs {
@@ -1176,7 +1192,12 @@ impl AssetLoader {
                     }
                 }
             }
-            let m = self.material(engine, store, surface, s.sides == Sides::Both);
+            let two_sided = s.sides == Sides::Both;
+            let m = if polished {
+                self.material_with(engine, store, surface, two_sided, None, None, false, true)
+            } else {
+                self.material(engine, store, surface, two_sided)
+            };
             draws.push(m.map(|(index, f)| (index, pipeline_for(f, s.sides))));
         }
         let id = engine
@@ -3840,7 +3861,7 @@ fn tinted_average(
 fn kind_colour(kind: SurfaceKind) -> [u8; 3] {
     match kind {
         SurfaceKind::Water => [40, 70, 90],
-        SurfaceKind::Snow => [220, 225, 230],
+        SurfaceKind::Snow | SurfaceKind::Ice => [220, 225, 230],
         SurfaceKind::Stone | SurfaceKind::Molten => [110, 105, 95],
         SurfaceKind::Foliage => [80, 100, 45],
         _ => [115, 100, 70],
@@ -3893,6 +3914,8 @@ pub struct Planner {
     /// the models' footprints.
     smooth: Option<pyreal_terrain::land::drawn::Knobs>,
     footprints: HashMap<u32, Option<[f32; 4]>>,
+    /// Ground kept as retail has it besides: under the falls modelled ahead of time.
+    kept: Arc<Vec<pyreal_terrain::land::drawn::Pin>>,
 }
 
 impl std::fmt::Debug for Planner {
@@ -3950,6 +3973,7 @@ impl Planner {
             grounds: HashMap::new(),
             smooth: None,
             footprints: HashMap::new(),
+            kept: Arc::default(),
         }
     }
 
@@ -3958,6 +3982,14 @@ impl Planner {
     #[must_use]
     pub fn smoothing(mut self, level: u8) -> Self {
         self.smooth = pyreal_terrain::land::drawn::Knobs::smoothing(level);
+        self
+    }
+
+    /// The same, with Landscape Smoothing leaving the ground under `pins` (world metres) as
+    /// retail has it.
+    #[must_use]
+    pub fn keeping(mut self, pins: Arc<Vec<pyreal_terrain::land::drawn::Pin>>) -> Self {
+        self.kept = pins;
         self
     }
 
@@ -3984,11 +4016,13 @@ impl Planner {
                 (*b, i)
             })
             .collect();
-        let pins = crate::drawn::pins(store, (bx, by), &infos, &mut self.footprints, knobs);
+        let mut pins = crate::drawn::pins(store, (bx, by), &infos, &mut self.footprints, knobs);
+        pins.extend(self.kept.iter().copied());
         let src = crate::drawn::Around {
             records: around,
             table: &self.table,
         };
+        pins.extend(crate::drawn::fall_pins(&src, (bx, by)));
         Some(crate::drawn::block_field(&src, (bx, by), &pins, knobs))
     }
 
@@ -4474,7 +4508,7 @@ fn stone_picture(
 }
 
 /// Gives the bed under water drawn as water the region's mud ground as the land draws it (the
-/// pack's where it has one), once.
+/// pack's where it has one), and steep ground under it its bare rock, once.
 pub fn set_bed_picture(
     engine: &mut Engine,
     loader: &mut AssetLoader,
@@ -4483,6 +4517,9 @@ pub fn set_bed_picture(
 ) {
     if engine.renderer.bed.is_none() {
         engine.renderer.bed = pinned_ground(engine, loader, store, region, "MudRichDirt", 5);
+    }
+    if engine.renderer.cliff_rock.is_none() {
+        engine.renderer.cliff_rock = stone_picture(engine, loader, store, region);
     }
 }
 
@@ -4958,6 +4995,7 @@ pub fn land_field(
 /// reading of it.
 pub fn set_land(engine: &mut Engine, land: crate::land::LandField) {
     engine.renderer.set_land(&engine.gpu, &land);
+    engine.land_serial += 1;
     engine.land = Some(land);
 }
 
@@ -4983,7 +5021,14 @@ pub fn load_area_smoothed(
     area: Area,
     smoothing: u8,
 ) {
-    let mut planner = Planner::new(region).smoothing(smoothing);
+    let kept = Arc::new(
+        engine
+            .fall_models
+            .iter()
+            .flat_map(crate::falls::FallModel::pins)
+            .collect(),
+    );
+    let mut planner = Planner::new(region).smoothing(smoothing).keeping(kept);
     let plans: Vec<BlockPlan> = area
         .blocks()
         .into_iter()

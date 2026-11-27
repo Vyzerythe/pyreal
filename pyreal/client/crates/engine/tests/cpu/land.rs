@@ -89,8 +89,8 @@ fn the_upper_pool_stays_level_at_the_top_of_a_fall() {
     );
 }
 
-/// A pool at 60 whose ground falls away to 0 past its last vertex (a fall's brink): its edge stops
-/// at that vertex, as against a cliff, rather than halfway out over the drop.
+/// A pool at 60 whose ground falls away to 0 past its last vertex (a fall's brink): the pool
+/// stops at that vertex rather than halfway out over the drop.
 #[test]
 fn a_pools_edge_stops_at_the_brink_of_a_fall() {
     let mut heights = [0.0; 81];
@@ -113,12 +113,9 @@ fn a_pools_edge_stops_at_the_brink_of_a_fall() {
         drawn: None,
     });
     f.finish(&WaterTable::default());
-    let drawn = |y: f32| {
-        let p = Vec2::new(4.0 * 24.0, y * 24.0);
-        f.water_at(p).expect("in the field").1 - f.bank_at(p).1
-    };
-    assert!(drawn(3.5) > 0.0, "{}", drawn(3.5));
-    assert!(drawn(4.1) <= 0.0, "{}", drawn(4.1));
+    let pool = |y: f32| f.pool_at(Vec2::new(4.0 * 24.0, y * 24.0));
+    assert_eq!(pool(3.5), Some(60.0));
+    assert_eq!(pool(4.1), None, "over the drop");
 }
 
 /// A body's look comes from its water's terrain type and its shore: the same pond is a clear lake
@@ -237,4 +234,112 @@ fn the_drawn_offset_lifts_the_ground_and_what_stands_on_it() {
     assert!((g.drawn_height(p).unwrap() - 10.75).abs() < 1e-5);
     assert!((g.lift(Vec3::new(50.0, 70.0, 10.0)) - 0.75).abs() < 1e-5);
     assert_eq!(g.lift(Vec3::new(50.0, 70.0, 30.0)), 0.0);
+}
+
+/// A fall from a pool at 60 down a face (painted running water, type 22) to a pool at 0: the
+/// lower pool reaches `FOOT_REACH` past the fall's foot, so the water meets the face rather than
+/// stopping halfway with a shore between; painted water with no pool level beside it keeps its
+/// halfway edge.
+#[test]
+fn a_pool_runs_up_to_a_falls_foot() {
+    use pyreal_engine::land::{FALL_TYPE, FOOT_REACH};
+    let mut heights = [0.0; 81];
+    let mut terrain = [1u16 << 2; 81];
+    let fall = u16::try_from(FALL_TYPE).expect("a terrain type") << 2;
+    for x in 0..9 {
+        for y in 0..9 {
+            let k = x * 9 + y;
+            (terrain[k], heights[k]) = match y {
+                0..=3 => (17 << 2, 60.0),
+                4 => (fall, 0.0),
+                _ => (17 << 2, 0.0),
+            };
+        }
+    }
+    // Painted water up on the bank at 30, beside no water level with it.
+    terrain[8 * 9 + 2] = fall;
+    heights[8 * 9 + 2] = 30.0;
+    let mut f = LandField::new((10, 10), (1, 1), Vec2::ZERO);
+    f.add_block(&BlockLand {
+        block: (10, 10),
+        heights,
+        terrain,
+        buildings: Vec::new(),
+        footprints: Vec::new(),
+        clearings: Vec::new(),
+        drawn: None,
+    });
+    f.finish(&WaterTable::default());
+    let foot = 4 * 9 + 4;
+    assert!(f.is_fall(foot));
+    assert!(
+        (f.inside[foot] - FOOT_REACH).abs() < 1e-5,
+        "{}",
+        f.inside[foot]
+    );
+    let inside = |y: f32| {
+        f.water_at(Vec2::new(96.0, y * 24.0))
+            .expect("in the field")
+            .1
+    };
+    assert!(
+        inside(4.5) > 0.0,
+        "halfway to the foot is water: {}",
+        inside(4.5)
+    );
+    assert!(inside(4.0) > 0.0, "so is the foot: {}", inside(4.0));
+    assert!(f.inside[2 * 9 + 8] <= -12.0, "{}", f.inside[2 * 9 + 8]);
+    assert!((f.fall_share(Vec2::new(96.0, 96.0)) - 1.0).abs() < 1e-5);
+    assert!(f.fall_share(Vec2::new(96.0, 6.0 * 24.0)).abs() < 1e-5);
+}
+
+/// A fall only three vertices wide, from a pool at 60 to a pool at 0, with grass along the cliff's
+/// base beside its foot: the pool reaches the foot and the ground all along the cliff's base
+/// under the pool above; no pool lies down the face, one does in the pool's cell.
+#[test]
+fn a_pool_runs_along_the_cliffs_base_beside_a_falls_foot() {
+    use pyreal_engine::land::{FALL_TYPE, FOOT_REACH};
+    let mut heights = [0.0; 81];
+    let mut terrain = [1u16 << 2; 81];
+    let fall = u16::try_from(FALL_TYPE).expect("a terrain type") << 2;
+    for x in 0..9 {
+        for y in 0..9 {
+            let k = x * 9 + y;
+            (terrain[k], heights[k]) = match y {
+                0..=3 => (17 << 2, 60.0),
+                4 if (3..=5).contains(&x) => (fall, 0.0),
+                4 => (1 << 2, 0.0),
+                _ => (17 << 2, 0.0),
+            };
+        }
+    }
+    let mut f = LandField::new((10, 10), (1, 1), Vec2::ZERO);
+    f.add_block(&BlockLand {
+        block: (10, 10),
+        heights,
+        terrain,
+        buildings: Vec::new(),
+        footprints: Vec::new(),
+        clearings: Vec::new(),
+        drawn: None,
+    });
+    f.finish(&WaterTable::default());
+    let at = |x: usize| 4 * 9 + x;
+    for x in 1..=7 {
+        assert!(f.feet[at(x)], "({x}, 4)");
+        assert!(
+            (f.inside[at(x)] - FOOT_REACH).abs() < 1e-5,
+            "({x}, 4): {}",
+            f.inside[at(x)]
+        );
+    }
+    assert!((f.fall_share(Vec2::new(48.0, 96.0)) - 1.0).abs() < 1e-5);
+    assert!(
+        f.no_pool(Vec2::new(4.5 * 24.0, 3.5 * 24.0)),
+        "down the face"
+    );
+    assert!(
+        !f.no_pool(Vec2::new(4.5 * 24.0, 4.5 * 24.0)),
+        "the pool below"
+    );
 }

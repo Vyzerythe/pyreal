@@ -22,7 +22,7 @@ struct Fall {
     more: vec4<f32>,
     // Bank: a and b its ends out from where the water lands (w how far along the run), c and d
     // which way that water runs and (z) how tall it stands there.
-    // x its kind (0 foam, 1 sheet, 2 mist, 3 bank); y 1 in a room, 2 a sheet starting under the pool above
+    // x its kind (0 foam, 1 sheet, 2 mist, 3 bank, 4 haze); y 1 in a room, 2 a sheet starting under the pool above
     // the lip; z the wrapped clock and w how strongly
     // the sun makes a bow in the spray (f32 bits).
     kind: vec4<u32>,
@@ -30,14 +30,23 @@ struct Fall {
 
 @group(3) @binding(15) var<storage, read> falls: array<Fall>;
 
-// The water: deep where it runs clear, and its white where the air churns into it.
-const FALL_DEEP: vec3<f32> = vec3<f32>(0.04, 0.12, 0.14);
+// The water's white, where the air churns into it (its clear water is its pool's colour).
 const FALL_WHITE: vec3<f32> = vec3<f32>(0.7, 0.8, 0.86);
 // How far down its fall (a share of it) the water turns white, and how torn that edge is.
 const FALL_WHITENS: vec2<f32> = vec2<f32>(0.18, 0.8);
 // How much of what is behind it clear water and white water hide.
 const FALL_CLEAR: f32 = 0.55;
 const FALL_SOLID: f32 = 0.96;
+// How deep the water is (`falls::THICK`), the most of it a view crosses, metres, how much deeper
+// its churned body reads than its sheet is, the farthest it bends what is behind it, a share of
+// the screen, and how white it is before its white water hides the clear wholly.
+const FALL_THICK: f32 = 2.0;
+const FALL_DEEPEST: f32 = 5.0;
+const FALL_BODY: f32 = 2.0;
+const FALL_BEND: f32 = 0.04;
+const FALL_FROTHS: f32 = 0.6;
+// The slant past which a sheet seen from its side thickens no more (the cosine).
+const FALL_SIDE_FACING: f32 = 0.15;
 // How wide its frayed sides are, metres, and over how deep it fades into what is behind it.
 const FALL_FRAY: f32 = 4.0;
 const FALL_SOFT: f32 = 0.3;
@@ -57,6 +66,9 @@ const FALL_MIST_LIFE: f32 = 5.0;
 const FALL_MIST_OPACITY: f32 = 0.5;
 const FALL_MIST_RISE: f32 = 0.9;
 const FALL_MIST_ALBEDO: vec3<f32> = vec3<f32>(0.92, 0.95, 0.97);
+// The haze over the mist: a puff's life, seconds, and how much it hides at its heart.
+const FALL_HAZE_LIFE: f32 = 9.0;
+const FALL_HAZE_OPACITY: f32 = 0.22;
 // The bank of mist along a fall's foot: how much it hides at its heart, and over how deep it
 // fades into the pool and the ground it lies on.
 const FALL_BANK_OPACITY: f32 = 0.8;
@@ -66,7 +78,7 @@ const FALL_FOOT_SOFT: f32 = 1.5;
 // The spray's rainbow: the angles from the point opposite the sun its violet and red edges lie
 // at, degrees, and how bright it is beside the sunlit mist.
 const FALL_BOW_ANGLES: vec2<f32> = vec2<f32>(39.8, 43.0);
-const FALL_BOW_GAIN: f32 = 0.8;
+const FALL_BOW_GAIN: f32 = 1.5;
 
 struct FallOut {
     @builtin(position) clip: vec4<f32>,
@@ -120,6 +132,22 @@ fn fall_bow(dir: vec3<f32>, sun: vec3<f32>, bow: f32) -> vec3<f32> {
     return rgb * sin(3.14159 * x) * bow;
 }
 
+// The two ways packed in `packed`, folded onto an octahedron (`falls::pack_facing`), each in a
+// column.
+fn end_facing(packed: f32) -> mat2x3<f32> {
+    let p = u32(round(packed));
+    return mat2x3<f32>(unfold(p >> 12u), unfold(p));
+}
+
+fn unfold(p: u32) -> vec3<f32> {
+    let f = vec2<f32>(vec2<u32>(p >> 6u, p) & vec2<u32>(63u)) / 31.5 - 1.0;
+    var n = vec3<f32>(f, 1.0 - abs(f.x) - abs(f.y));
+    let t = max(-n.z, 0.0);
+    n.x += select(t, -t, n.x >= 0.0);
+    n.y += select(t, -t, n.y >= 0.0);
+    return normalize(n);
+}
+
 @vertex
 fn vs_fall(@builtin(vertex_index) vi: u32, @builtin(instance_index) i: u32) -> FallOut {
     let f = falls[i];
@@ -132,7 +160,19 @@ fn vs_fall(@builtin(vertex_index) vi: u32, @builtin(instance_index) i: u32) -> F
     if (f.kind.x == 1u) {
         world = mix(mix(f.a.xyz, f.b.xyz, c.x), mix(f.c.xyz, f.d.xyz, c.x), c.y);
         out.normal = normalize(cross(f.b.xyz - f.a.xyz, mix(f.c.xyz - f.a.xyz, f.d.xyz - f.b.xyz, 0.5)));
-        out.at = vec2<f32>(mix(f.a.w, f.b.w, c.x), mix(mix(f.times.x, f.times.y, c.x), mix(f.c.w, f.d.w, c.x), c.y));
+        var top = mix(f.times.x, f.times.y, c.x);
+        // A sheet faces as its path does at its rows, so it shades smooth down its fall.
+        if ((f.kind.y & 8u) != 0u) {
+            let ways = end_facing(f.more.w);
+            out.normal = select(ways[0], ways[1], c.y > 0.5);
+        }
+        // A run's rounded end faces out from its round at each corner, so it shades smooth.
+        if ((f.kind.y & 4u) != 0u) {
+            top = f.times.x;
+            let ways = end_facing(select(f.more.w, f.times.y, c.y > 0.5));
+            out.normal = normalize(mix(ways[0], ways[1], c.x) + vec3<f32>(1e-4, 0.0, 0.0));
+        }
+        out.at = vec2<f32>(mix(f.a.w, f.b.w, c.x), mix(top, mix(f.c.w, f.d.w, c.x), c.y));
         out.share = mix(f.times.z, f.times.w, c.y);
     } else if (f.kind.x == 0u) {
         // Foam: over the pool out from where the water lands, a little over the water.
@@ -161,7 +201,9 @@ fn vs_fall(@builtin(vertex_index) vi: u32, @builtin(instance_index) i: u32) -> F
         out.at = vec2<f32>(mix(f.a.w, f.b.w, c.x), q);
     } else {
         // Mist: a card turned to the eye, rising and swelling over its life, out from the fall.
-        let life = fract(fall_clock(f) / FALL_MIST_LIFE + f.more.z * 0.618);
+        // The haze over the mist (kind 4) is the same, wider and slower.
+        let lives = select(FALL_MIST_LIFE, FALL_HAZE_LIFE, f.kind.x == 4u);
+        let life = fract(fall_clock(f) / lives + f.more.z * 0.618);
         let r = f.a.w * mix(0.6, 1.25, life);
         let centre = f.a.xyz + vec3<f32>(f.c.xy * f.a.w * (0.2 + 0.5 * life), f.a.w * (0.3 + FALL_MIST_RISE * life));
         let to_eye = normalize(frame.camera.xyz - centre);
@@ -201,19 +243,31 @@ fn sheet_seen(in: FallOut, f: Fall, dir: vec3<f32>, bits: u32, indoor: bool) -> 
     let fine = fall_noise(vec2<f32>(p.x * 9.0 + 9.0, p.y * 5.0));
     let water = ropes * 0.55 + streaks * 0.3 + fine * 0.15;
     // Whiter as it falls, torn where the ropes run thin.
-    let white = smoothstep(FALL_WHITENS.x, FALL_WHITENS.y, in.share + (water - 0.5) * 1.3);
+    // Water that has already fallen once in a cascade is churned from its start.
+    let fallen = select(in.share, 0.5 + 0.5 * max(in.share, 0.0), (f.kind.y & 16u) != 0u);
+    let white = smoothstep(FALL_WHITENS.x, FALL_WHITENS.y, fallen + (water - 0.5) * 1.3);
     // Between its ropes the water runs thin.
     let thick = smoothstep(0.2, 0.75, water);
-    var a = mix(FALL_CLEAR, FALL_SOLID, white) * mix(mix(0.55, 0.92, white), 1.12, thick);
-    // Frayed at the run's ends, broken up where it lands.
-    let edge = min(in.at.x, f.more.x - in.at.x) + (streaks - 0.5) * FALL_FRAY;
-    a *= smoothstep(0.0, FALL_FRAY, edge);
-    a *= 1.0 - smoothstep(0.9, 1.0, in.share + (ropes - 0.5) * 0.1);
+    // How much of its own colour hides what is seen through it.
+    var cover = mix(FALL_CLEAR, FALL_SOLID, white) * mix(mix(0.55, 0.92, white), 1.12, thick);
+    // Seen slanting, from its side, the eye looks through more of it: as much more as the slant.
+    let facing = max(abs(dot(normalize(in.normal), dir)), FALL_SIDE_FACING);
+    cover = 1.0 - pow(1.0 - clamp(cover, 0.0, 0.999), 1.0 / facing);
+    // Broken up where it lands.
+    var a = 1.0 - smoothstep(0.9, 1.0, in.share + (ropes - 0.5) * 0.1);
     // Water that starts under the pool above needs no fade in at its top.
+    var soft = fall_soft(in, mix(FALL_SOFT, FALL_FOOT_SOFT, smoothstep(0.7, 1.0, in.share)));
     if ((f.kind.y & 2u) == 0u) {
         a *= smoothstep(0.0, 0.03, in.share);
+    } else {
+        // Nor does it thin where it leaves the pool's edge, close over the rock.
+        soft = mix(1.0, soft, smoothstep(0.02, 0.12, in.share));
     }
-    a = clamp(a, 0.0, 1.0) * fall_soft(in, mix(FALL_SOFT, FALL_FOOT_SOFT, smoothstep(0.7, 1.0, in.share)));
+    if ((f.kind.y & 32u) != 0u) {
+        // A fall modelled on this land rides it closely: only its foot fades into what it meets.
+        soft = mix(1.0, soft, smoothstep(0.7, 1.0, in.share));
+    }
+    a = clamp(a, 0.0, 1.0) * soft;
     if (a <= 0.003) {
         discard;
     }
@@ -225,14 +279,62 @@ fn sheet_seen(in: FallOut, f: Fall, dir: vec3<f32>, bits: u32, indoor: bool) -> 
     let tilt = (streaks - 0.5) * 0.5 * (1.0 - white);
     let across = normalize(cross(n, vec3<f32>(0.0, 0.0, 1.0)) + vec3<f32>(1e-4, 0.0, 0.0));
     n = normalize(n + across * tilt);
-    let albedo = mix(FALL_DEEP, FALL_WHITE * mix(0.6, 1.0, streaks), white * mix(0.7, 1.0, fine));
-    var lit = forward_light(albedo, in.world, n, -dir, mix(0.12, 0.7, white), 0.0, 0.0, bits, in.clip.xy);
+    // Its white water, lit as a surface; how much of it there is to hide the clear water.
+    let froth = cover * smoothstep(0.0, FALL_FROTHS, white * mix(0.7, 1.0, fine));
+    var lit = forward_light(FALL_WHITE * mix(0.6, 1.0, streaks), in.world, n, -dir, 0.7, 0.0, 0.0, bits, in.clip.xy);
     // Clear water mirrors the sky.
     let fresnel = 0.02 + 0.98 * pow(1.0 - clamp(dot(n, -dir), 0.0, 1.0), 5.0);
+    var mirror = vec3<f32>(0.0);
     if (!indoor) {
-        lit += sky_colour(reflect(dir, n)) * mix(fresnel, 0.08, white) * 0.8;
+        mirror = sky_colour(reflect(dir, n)) * 0.8;
     }
-    return vec4<f32>(through_air(lit, in.world, dir, indoor), a);
+    // Its clear water, shaded as its pool's is: what is behind it, bent by its rippled face
+    // through its depth (the frame as drawn before it, `ice_behind`) and drunk by the pool's
+    // water, and the pool's own colour by the light that reaches it.
+    let deep = min(FALL_THICK / facing, FALL_DEEPEST) * FALL_BODY;
+    let px = in.clip.xy;
+    var uv = px / frame.params.zw;
+    let out_at = frame.view_proj * vec4<f32>(in.world + refract(dir, n, 1.0 / 1.33) * deep, 1.0);
+    if (out_at.w > 1e-3) {
+        let q = out_at.xy / out_at.w;
+        uv += clamp(vec2<f32>(q.x * 0.5 + 0.5, 0.5 - q.y * 0.5) - uv, vec2<f32>(-FALL_BEND), vec2<f32>(FALL_BEND));
+    }
+    let kept = exp(-fall_drink(f) * deep);
+    var sun = frame.sun_light.rgb;
+    var sky = frame.sky_light.rgb;
+    if (!has(F_PHYSICAL)) {
+        sun = pow(frame.sun.rgb, vec3<f32>(2.2));
+        sky = pow(min(frame.ambient.rgb, vec3<f32>(1.0)), vec3<f32>(2.2));
+    }
+    var sun_vis = 0.0;
+    if (indoor) {
+        sky = frame.indoor_light.rgb;
+    } else {
+        sun_vis = 1.0;
+        if (has(F_SHADOWS)) {
+            sun_vis = sun_shadow(in.world, n, view_depth_at(in.world), px);
+        }
+    }
+    let light_in = sun * max(frame.sun_dir.z, 0.0) * sun_vis + sky;
+    let own = fall_tint(f) * light_in * pre_exposure();
+    let clear = textureSampleLevel(ice_behind, samp_clamp, uv, 0.0).rgb * kept + own * (1.0 - kept)
+        + mirror * fresnel;
+    let white_water = through_air(lit + mirror * 0.08, in.world, dir, indoor);
+    return vec4<f32>(mix(clear, white_water, froth), a);
+}
+
+// A sheet's pool's own colour and what a metre of its water takes of each colour
+// (`falls::pack_water`).
+fn fall_tint(f: Fall) -> vec3<f32> {
+    let p = u32(round(f.more.y));
+    let q = vec3<f32>(vec3<u32>(p >> 16u, p >> 8u, p) & vec3<u32>(255u)) / 255.0;
+    return q * q;
+}
+
+fn fall_drink(f: Fall) -> vec3<f32> {
+    let p = f.kind.y >> 8u;
+    let q = vec3<f32>(vec3<u32>(p >> 16u, p >> 8u, p) & vec3<u32>(255u)) / 255.0;
+    return q * q * 4.0;
 }
 
 fn foam_seen(in: FallOut, f: Fall, dir: vec3<f32>, bits: u32, indoor: bool) -> vec4<f32> {
@@ -304,10 +406,8 @@ fn bank_seen(in: FallOut, f: Fall, dir: vec3<f32>, bits: u32, indoor: bool) -> v
     if (a <= 0.003) {
         discard;
     }
-    var light = mist_light(in.world, -dir, bits, in.clip.xy);
-    if (!indoor) {
-        light += fall_bow(dir, frame.sun_dir.xyz, bitcast<f32>(f.kind.w)) * frame.sun_light.rgb * FALL_BOW_GAIN;
-    }
+    let light = mist_light(in.world, -dir, bits, in.clip.xy)
+        + mist_bow(f, in.world, in.clip.xy, dir, indoor, FALL_BANK_OPACITY);
     return vec4<f32>(through_air(light, in.world, dir, indoor), a);
 }
 
@@ -319,8 +419,11 @@ fn mist_puff_seen(in: FallOut, f: Fall, dir: vec3<f32>, bits: u32, indoor: bool)
     let clock = fall_clock(f);
     let seed = f.more.z;
     let billow = fall_fbm(in.at * 1.6 + vec2<f32>(seed * 3.1, seed * 1.7 - clock * 0.12));
-    let body = (1.0 - r2) * (1.0 - r2);
-    var a = smoothstep(0.15, 0.75, billow * 0.7 + body * 0.6) * body * FALL_MIST_OPACITY * in.share;
+    let haze = f.kind.x == 4u;
+    // A puff is thick at its heart; the haze is a thin veil out to its edge.
+    let body = select((1.0 - r2) * (1.0 - r2), 1.0 - r2, haze);
+    var a = smoothstep(select(0.15, 0.0, haze), 0.75, billow * 0.7 + body * 0.6) * body * in.share
+        * select(FALL_MIST_OPACITY, FALL_HAZE_OPACITY, haze);
     // Thin near the eye, so standing in it is a haze, not a wall.
     let near = distance(frame.camera.xyz, in.world);
     a *= smoothstep(0.6, 1.6, near / max(f.a.w, 1.0));
@@ -328,12 +431,29 @@ fn mist_puff_seen(in: FallOut, f: Fall, dir: vec3<f32>, bits: u32, indoor: bool)
     if (a <= 0.003) {
         discard;
     }
-    // Sunlight bent through the drops: a faint bow where the spray lies at its angle.
-    var light = mist_light(in.world, -dir, bits, in.clip.xy);
-    if (!indoor) {
-        light += fall_bow(dir, frame.sun_dir.xyz, bitcast<f32>(f.kind.w)) * frame.sun_light.rgb * FALL_BOW_GAIN;
-    }
+    let light = mist_light(in.world, -dir, bits, in.clip.xy)
+        + mist_bow(f, in.world, in.clip.xy, dir, indoor, select(FALL_MIST_OPACITY, FALL_HAZE_OPACITY, haze));
     return vec4<f32>(through_air(light, in.world, dir, indoor), a);
+}
+
+// Sunlight bent through the drops: the bow, where mist lies at its angle. The haze sets how far
+// it shows and how strong; the thicker mist under and before it (hiding `opacity` at its heart)
+// carries it as faintly as the haze would, so where the layers lie over one another the bow runs
+// on unbroken and even.
+fn mist_bow(f: Fall, world: vec3<f32>, px: vec2<f32>, dir: vec3<f32>, indoor: bool, opacity: f32) -> vec3<f32> {
+    if (indoor) {
+        return vec3<f32>(0.0);
+    }
+    let bow = fall_bow(dir, frame.sun_dir.xyz, bitcast<f32>(f.kind.w));
+    if (dot(bow, bow) <= 0.0) {
+        return vec3<f32>(0.0);
+    }
+    // Only drops the sun reaches bend its light: mist in a cliff's shade shows no bow.
+    var sun_vis = 1.0;
+    if (has(F_SHADOWS)) {
+        sun_vis = sun_shadow(world, frame.sun_dir.xyz, view_depth_at(world), px);
+    }
+    return bow * frame.sun_light.rgb * sun_vis * FALL_BOW_GAIN * FALL_HAZE_OPACITY / opacity;
 }
 
 fn fall_seen(in: FallOut) -> vec4<f32> {

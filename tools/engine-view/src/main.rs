@@ -19,18 +19,19 @@
 //!             [--no-bounce] [--no-lamp-rays] [--god-rays 0-3] [--no-water] [--water-detail 0-2] [--no-cover] [--cover-reach 1.0] [--light-reach 1.5] [--tone neutral|aces|agx]
 //!             [--no-surfaces] [--no-relief] [--relief 0-3] [--no-height-blend] [--no-triplanar] [--no-detail]
 //!             [--no-macro] [--no-distant] [--fog-density 0.4] [--smoothing 0-3]
-//!             [--day-group N] [--clock SECONDS] [--frames 8] [--out place.png] [--window]
-//!             [--studio] [--walk] [--no-cut] [--no-hiz] [--lod-bias 1.0] [--lod-pixels 0] [--no-caster-cull] [--particles-every-pixel] [--cards-from 1.0] [--far BLOCKS] [--fog-end METRES]
+//!             [--day-group N] [--clock SECONDS] [--frames 8] [--warm SECONDS] [--out place.png] [--window]
+//!             [--studio] [--grey-studio] [--roles] [--walk] [--no-cut] [--no-hiz] [--lod-bias 1.0] [--lod-pixels 0] [--no-caster-cull] [--particles-every-pixel] [--cards-from 1.0] [--far BLOCKS] [--fog-end METRES]
 //!             [--object SETUP[/MOTION_TABLE][*SCALE][@X,Y[,Z]][;KEY=VALUE]...] [--character male|female[@X,Y[,Z]][;KEY=VALUE]...]
 //!             [--stance HandCombat] [--motion WalkForward] [--time-in-anim SECONDS] [--facing DEG]
 //!             [--dress CLOTHING,TEMPLATE,SHADE[,PALETTE]]... [--wear CLOTHING,TEMPLATE,SHADE]... [--translucency T]
 //!             [--no-aa] [--upscaler metalfx|temporal|spatial|plain] [--render-scale 1.0]
-//!             [--budget MS] [--ui overlay.png] [--ui-grounds FILE] [--select X,Y] [--hover X,Y]
+//!             [--budget MS] [--ui overlay.png] [--ui-grounds FILE] [--ui-layers FILE] [--ui-flat] [--ui-finish-runs N] [--select X,Y] [--hover X,Y] [--tele X,Y] [--waypoint DEG[,RADIUS]]
 //!             [--no-particles] [--no-flames] [--no-face-detail] [--no-weather] [--oit] [--script SCRIPT@X,Y[,Z]] [--body-script SCRIPT@SECONDS] [--no-webs] [--no-volumes] [--retail-portals] [--tunnel SECONDS] [--retail-beacons] [--retail-falls] [--retail-fountains] [--no-wind] [--stride VX,VY]
-//!             [--turn DEG] [--orbit DEG] [--save-every N] [--set-time FRAME:TIME] [--moon-phase REZ,ALB]
+//!             [--turn DEG] [--orbit DEG] [--save-every N] [--no-appear] [--set-time FRAME:TIME] [--moon-phase REZ,ALB]
 //! ```
 //!
 //! Scripted objects run their default scripts, and their emitters' particles are drawn;
+//! `--warm` runs them that long before the first frame with the bodies held, so a fall's cards are out;
 //! `--script` plays a script (a spell's effect) at a block-local place, `--body-script` on the
 //! asked-for bodies that far into the clip; `--oit` draws the
 //! translucent surfaces and particles order-independently rather than sorted.
@@ -38,9 +39,14 @@
 //! The world is drawn at `--render-scale` of the output (or at what holds `--budget` ms of GPU
 //! time a frame) and rebuilt at the output's size by the first upscaler that runs from
 //! `--upscaler` on; `--ui` lays a picture over the output as the UI, the world blurred under the
-//! grounds `--ui-grounds` lists. `--select` and `--hover`
+//! grounds `--ui-grounds` lists; `--ui-layers` draws the UI's layers (`ui_shots`' `PYREAL_UI_LAYERS`)
+//! through the engine's overlay, each ground blurring what was drawn before it (`--ui-flat`: the
+//! world alone; `--ui-finish-runs` times drawing them that many times, flat and layered).
+//! `--select` and `--hover`
 //! pick the object under an output pixel after the first frame and highlight it, a body with its
-//! target ring.
+//! target ring; `--tele` marks the surface under one as an administrator's teleport aims at it.
+//! `--waypoint` rings the first body with the waypoint's ring, its arrow pointing to
+//! a compass heading.
 //!
 //! The place is a landblock and a block-local position (the height defaults to the ground plus
 //! two metres), a compass heading and a pitch, or a report line's camera (the format of
@@ -63,7 +69,8 @@
 //! `--translucency` describe them as a server describes a creature. A body's own `;KEY=VALUE`
 //! settings (`stance`, `motion`, `facing`, `time`, `stride`, `dress`, `wear`, `script`,
 //! `translucency`, and `lift`, metres over the ground it keeps as it walks) win over those flags
-//! for it alone; `fade` fades every part as the close camera fades the player.
+//! for it alone; `fade` fades every part as the close camera fades the player; `appear` and
+//! `vanish` (seconds into the clip) have it come into view and be deleted as a server object is.
 
 mod bodies;
 
@@ -142,6 +149,8 @@ struct Args {
     god_rays: u32,
     tone: ToneCurve,
     frames: usize,
+    /// Seconds the particles run before the first frame, the bodies held.
+    warm: f64,
     out: Option<PathBuf>,
     window: bool,
     /// A report line's yaw, in the client's radians, which wins over the heading.
@@ -215,6 +224,12 @@ struct Args {
     retail_beacons: bool,
     /// Retail's waterfall cards, not the falling sheets.
     retail_falls: bool,
+    /// Fall models to draw (`--fall-model FILE`, repeatable), and one to bake from the loaded
+    /// land's falls in `bake_blocks` (`--bake-falls OUT --bake-blocks 0xF418,0xF518`), or in every
+    /// landblock a fall starts in when none is named.
+    fall_models: Vec<PathBuf>,
+    bake_falls: Option<PathBuf>,
+    bake_blocks: Vec<(u8, u8)>,
     /// Retail's fountains: their basins' picture and their bubbles.
     retail_fountains: bool,
     /// No wind: the grass, shrubs and trees stand still.
@@ -223,6 +238,10 @@ struct Args {
     statics: bool,
     /// A neutral stage: no world, a flat grey floor and a low grey sun over the camera's left shoulder.
     studio: bool,
+    /// The studio walled in grey, with a 1 m grid on its floor.
+    grey_studio: bool,
+    /// Print each body's emitters with the role each is drawn by.
+    roles: bool,
     /// Every body walked at this velocity, metres a second east and north.
     stride: Option<(f32, f32)>,
     /// The camera turned this many degrees a frame, clockwise.
@@ -244,6 +263,8 @@ struct Args {
     moon_phase: Option<(f32, f32)>,
     /// Every this many frames written beside `--out`, numbered.
     save_every: usize,
+    /// Bodies show whole when they appear and go at once when they vanish, as retail's do.
+    no_appear: bool,
     /// A frame at which the time of day is set, as `@tod` sets it, and the time.
     set_time: Option<(usize, f32)>,
     oit: bool,
@@ -261,9 +282,17 @@ struct Args {
     ui: Option<PathBuf>,
     /// The UI's see-through grounds, one `x y w h strength` a line, blurred under (UI Blur).
     ui_grounds: Option<PathBuf>,
+    /// The UI's layers and their grounds, drawn through the overlay; with `ui_flat`, every ground
+    /// blurring the world alone.
+    ui_layers: Option<PathBuf>,
+    ui_flat: bool,
+    ui_finish_runs: usize,
     /// Output pixels whose object is selected, and hovered, after the first frame.
     select: Option<(u32, u32)>,
     hover: Option<(u32, u32)>,
+    tele: Option<(u32, u32)>,
+    /// The waypoint's ring round the first body: the compass way to it and its radius.
+    waypoint: Option<(f32, f32)>,
 }
 
 impl Args {
@@ -319,6 +348,7 @@ impl Default for Args {
             god_rays: 0,
             tone: ToneCurve::Neutral,
             frames: 8,
+            warm: 0.0,
             out: None,
             window: false,
             yaw: None,
@@ -358,10 +388,15 @@ impl Default for Args {
             retail_portals: false,
             retail_beacons: false,
             retail_falls: false,
+            fall_models: Vec::new(),
+            bake_falls: None,
+            bake_blocks: Vec::new(),
             retail_fountains: false,
             no_wind: false,
             statics: false,
             studio: false,
+            grey_studio: false,
+            roles: false,
             stride: None,
             turn: 0.0,
             orbit: 0.0,
@@ -372,6 +407,7 @@ impl Default for Args {
             no_weather: false,
             moon_phase: None,
             save_every: 0,
+            no_appear: false,
             set_time: None,
             oit: false,
             scripts: Vec::new(),
@@ -381,8 +417,13 @@ impl Default for Args {
             budget: None,
             ui: None,
             ui_grounds: None,
+            ui_layers: None,
+            ui_flat: false,
+            ui_finish_runs: 0,
             select: None,
+            waypoint: None,
             hover: None,
+            tele: None,
         }
     }
 }
@@ -427,8 +468,13 @@ fn num(s: &str) -> Result<f32, String> {
     s.trim().parse::<f32>().map_err(|e| format!("{s}: {e}"))
 }
 
-/// The camera, time and field of view of a report line.
+/// The camera, time and field of view of a report line, or of the report line in a pasted
+/// `@report` with its objects on the lines after it.
 fn apply_report(a: &mut Args, line: &str) -> Result<(), String> {
+    let line = line
+        .lines()
+        .find(|l| l.contains("dereth report"))
+        .unwrap_or(line);
     let cam = line
         .split(';')
         .map(str::trim)
@@ -479,14 +525,14 @@ const USAGE: &str =
             [--dress CLOTHING,TEMPLATE,SHADE[,PALETTE]]... [--wear CLOTHING,TEMPLATE,SHADE]... [--translucency T]
             [--time 0.5] [--size 1280x720] [--radius 4] [--fov DEG] [--exposure 1.0]
             [--ev STOPS] [--retail] [--no-bloom] [--rain] [--storm] [--snow] [--blizzard] [--no-shadows] [--shadow-distance M] [--no-lamps] [--no-ao] [--clouds 0-3]
-            [--no-bounce] [--no-lamp-rays] [--god-rays 0-3] [--no-water] [--water-detail 0-2] [--no-cover] [--cover-reach 1.0] [--light-reach 1.5] [--tone neutral|aces|agx] [--day-group N] [--clock SECONDS] [--frames 8]
+            [--no-bounce] [--no-lamp-rays] [--god-rays 0-3] [--no-water] [--water-detail 0-2] [--no-cover] [--cover-reach 1.0] [--light-reach 1.5] [--tone neutral|aces|agx] [--day-group N] [--clock SECONDS] [--frames 8] [--warm SECONDS]
             [--no-surfaces] [--no-relief] [--relief 0-3] [--no-height-blend] [--no-triplanar] [--no-detail] [--no-macro]
-            [--out place.png] [--window] [--studio] [--walk] [--no-cut] [--no-hiz] [--no-high-res] [--ground-coloring classic|tod] [--lod-bias 1.0] [--lod-pixels 0] [--no-caster-cull] [--particles-every-pixel] [--cards-from 1.0]
+            [--out place.png] [--window] [--studio] [--grey-studio] [--roles] [--walk] [--no-cut] [--no-hiz] [--no-high-res] [--ground-coloring classic|tod] [--lod-bias 1.0] [--lod-pixels 0] [--no-caster-cull] [--particles-every-pixel] [--cards-from 1.0]
             [--far BLOCKS] [--fog-end METRES]
             [--no-aa] [--upscaler metalfx|temporal|spatial|plain] [--render-scale 1.0] [--budget MS]
-            [--ui overlay.png] [--ui-grounds FILE] [--select X,Y] [--hover X,Y] [--no-particles] [--no-flames] [--no-face-detail] [--no-weather] [--oit]
+            [--ui overlay.png] [--ui-grounds FILE] [--select X,Y] [--hover X,Y] [--tele X,Y] [--waypoint DEG[,RADIUS]] [--no-particles] [--no-flames] [--no-face-detail] [--no-weather] [--oit]
             [--script SCRIPT@X,Y[,Z]] [--body-script SCRIPT@SECONDS] [--no-webs] [--no-volumes] [--retail-portals] [--tunnel SECONDS] [--retail-beacons] [--retail-falls] [--no-wind] [--stride VX,VY]
-            [--turn DEG] [--orbit DEG] [--save-every N] [--set-time FRAME:TIME] [--moon-phase REZ,ALB]";
+            [--turn DEG] [--orbit DEG] [--save-every N] [--no-appear] [--set-time FRAME:TIME] [--moon-phase REZ,ALB]";
 
 fn parse() -> Result<Args, String> {
     let mut a = Args::default();
@@ -579,6 +625,7 @@ fn parse() -> Result<Args, String> {
             "--day-group" => a.group_given = Some(val()?.parse().map_err(|_| "--day-group")?),
             "--clock" => a.clock = Some(val()?.parse().map_err(|_| "--clock")?),
             "--frames" => a.frames = val()?.parse().map_err(|_| "--frames")?,
+            "--warm" => a.warm = val()?.parse().map_err(|_| "--warm")?,
             "--out" => a.out = Some(PathBuf::from(val()?)),
             "--window" => a.window = true,
             "--walk" => a.walk = true,
@@ -624,10 +671,24 @@ fn parse() -> Result<Args, String> {
             "--retail-portals" => a.retail_portals = true,
             "--retail-beacons" => a.retail_beacons = true,
             "--retail-falls" => a.retail_falls = true,
+            "--fall-model" => a.fall_models.push(PathBuf::from(val()?)),
+            "--bake-falls" => a.bake_falls = Some(PathBuf::from(val()?)),
+            "--bake-blocks" => {
+                for b in val()?.split(',') {
+                    let id = u16::from_str_radix(b.trim().trim_start_matches("0x"), 16)
+                        .map_err(|_| format!("--bake-blocks: {b} is not a landblock"))?;
+                    a.bake_blocks.push(((id >> 8) as u8, (id & 0xFF) as u8));
+                }
+            }
             "--retail-fountains" => a.retail_fountains = true,
             "--no-wind" => a.no_wind = true,
             "--statics" => a.statics = true,
             "--studio" => a.studio = true,
+            "--grey-studio" => {
+                a.studio = true;
+                a.grey_studio = true;
+            }
+            "--roles" => a.roles = true,
             "--stride" => {
                 let v = val()?;
                 let (x, y) = v.split_once(',').ok_or("--stride takes VX,VY")?;
@@ -646,6 +707,7 @@ fn parse() -> Result<Args, String> {
                 a.moon_phase = Some((num(r)?, num(l)?));
             }
             "--save-every" => a.save_every = val()?.parse().map_err(|_| "--save-every")?,
+            "--no-appear" => a.no_appear = true,
             "--set-time" => {
                 let v = val()?;
                 let (f, t) = v.split_once(':').ok_or("--set-time takes FRAME:TIME")?;
@@ -683,8 +745,17 @@ fn parse() -> Result<Args, String> {
             "--budget" => a.budget = Some(f64::from(num(&val()?)?)),
             "--ui" => a.ui = Some(PathBuf::from(val()?)),
             "--ui-grounds" => a.ui_grounds = Some(PathBuf::from(val()?)),
+            "--ui-layers" => a.ui_layers = Some(PathBuf::from(val()?)),
+            "--ui-flat" => a.ui_flat = true,
+            "--ui-finish-runs" => a.ui_finish_runs = val()?.parse().map_err(|e| format!("{e}"))?,
             "--select" => a.select = Some(pixel(&val()?)?),
+            "--waypoint" => {
+                let v = val()?;
+                let (deg, radius) = v.split_once(',').unwrap_or((&v, "1.6"));
+                a.waypoint = Some((num(deg)?, num(radius)?));
+            }
             "--hover" => a.hover = Some(pixel(&val()?)?),
+            "--tele" => a.tele = Some(pixel(&val()?)?),
             other => return Err(format!("unknown argument {other}")),
         }
     }
@@ -884,13 +955,138 @@ fn load(engine: &mut Engine, v: &View, a: &Args) -> Loaded {
     // One view drawn at once: faces are given their detail on the spot, unless asked to wait as
     // the game does.
     loader.faces_now = !a.faces_async;
+    loader.polish = !a.retail;
     if a.no_face_detail {
         pyreal_engine::face_detail::set_enabled(false);
     }
+    if let Some(p) = loader.pack() {
+        engine.fall_models.extend(p.fall_models());
+    }
+    for path in &a.fall_models {
+        match std::fs::read(path)
+            .ok()
+            .and_then(|b| pyreal_engine::falls::FallModel::decode(&b))
+        {
+            Some(m) => engine.fall_models.push(m),
+            None => eprintln!("{} is not a fall model", path.display()),
+        }
+    }
     if a.studio {
-        studio_floor(engine, v.camera.position);
+        studio_floor(engine, v.camera.position, a.grey_studio);
     } else {
         load_area_smoothed(engine, &mut loader, &v.store, &v.region, area, a.smoothing);
+    }
+    if let (Some(out), Some(land)) = (&a.bake_falls, engine.land.as_ref()) {
+        if let Ok(probe) = std::env::var("PYREAL_PROBE") {
+            // x0,x1,y0,y1 in world vertices: each vertex's kind (W water, F fall, . land), height, level, inside.
+            let v: Vec<i32> = probe.split(',').filter_map(|n| n.parse().ok()).collect();
+            if let [x0, x1, y0, y1] = v[..] {
+                for y in (y0..=y1).rev() {
+                    let row: Vec<String> = (x0..=x1)
+                        .map(|x| match land.index(x, y) {
+                            Some(i) => format!(
+                                "{}{:4.0}/{:4.0}/{:5.1}",
+                                if land.is_water(i) {
+                                    'W'
+                                } else if land.is_fall(i) {
+                                    'F'
+                                } else {
+                                    '.'
+                                },
+                                land.height[i],
+                                land.level[i],
+                                land.inside[i]
+                            ),
+                            None => "?".into(),
+                        })
+                        .collect();
+                    println!("probe {y}: {}", row.join("  "));
+                }
+            }
+        }
+        if std::env::var_os("PYREAL_BRINKS").is_some() {
+            let world =
+                glam::Vec2::new(land.first.0 as f32, land.first.1 as f32) * 24.0 - land.origin;
+            for b in &land.brinks {
+                let pts: Vec<String> = b
+                    .line
+                    .iter()
+                    .map(|p| {
+                        format!(
+                            "({:.2}, {:.2})",
+                            (p.x + world.x) / 24.0,
+                            (p.y + world.y) / 24.0
+                        )
+                    })
+                    .collect();
+                println!(
+                    "brink level {:.0} drop {:.0}: {}",
+                    b.level,
+                    b.drop,
+                    pts.join(" ")
+                );
+            }
+        }
+        // With no landblocks named: every one a fall of the loaded land starts in.
+        let mut blocks = a.bake_blocks.clone();
+        if blocks.is_empty() {
+            let world =
+                glam::Vec2::new(land.first.0 as f32, land.first.1 as f32) * 24.0 - land.origin;
+            for b in &land.brinks {
+                // Its line and the face under it, a few metres out.
+                let steps = (b.length() / 6.0).ceil().max(1.0);
+                #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+                // a few steps, block numbers
+                for k in 0..=steps as usize {
+                    let (p, dir) = b.along(b.length() * k as f32 / steps);
+                    for out in [0.0, 6.0] {
+                        let at = ((p + dir * out + world) / 192.0).floor();
+                        let id = (at.x as u8, at.y as u8);
+                        if !blocks.contains(&id) {
+                            blocks.push(id);
+                        }
+                    }
+                }
+            }
+            blocks.sort_unstable();
+            let names: Vec<String> = blocks
+                .iter()
+                .map(|(x, y)| format!("0x{x:02X}{y:02X}"))
+                .collect();
+            println!("landblocks {}", names.join(","));
+        }
+        let model = pyreal_engine::falls::FallModel::bake(land, &blocks);
+        println!(
+            "pieces: {} modelled, {} as the land's own falls are drawn",
+            model.pieces(),
+            pyreal_engine::falls::FallModel::bake_as_drawn(land, &blocks).pieces()
+        );
+        let columns: usize = model.sheets.iter().map(|s| s.columns.len()).sum();
+        let bytes = model.encode();
+        println!(
+            "baked {} sheets, {columns} columns, {} bytes to {}",
+            model.sheets.len(),
+            bytes.len(),
+            out.display()
+        );
+        for (k, s) in model.sheets.iter().enumerate() {
+            let (a, b) = (&s.columns[0], &s.columns[s.columns.len() - 1]);
+            let tops = s.columns.iter().map(|c| c.at.z);
+            println!(
+                "  sheet {k}: {} columns{} from ({:.1}, {:.1}) to ({:.1}, {:.1}), lips at {:.0} to {:.0} m",
+                s.columns.len(),
+                if s.churned { ", churned" } else { "" },
+                a.at.x / 24.0,
+                a.at.y / 24.0,
+                b.at.x / 24.0,
+                b.at.y / 24.0,
+                tops.clone().fold(f32::MAX, f32::min),
+                tops.fold(f32::MIN, f32::max),
+            );
+        }
+        if let Err(e) = std::fs::write(out, bytes) {
+            eprintln!("could not write {}: {e}", out.display());
+        }
     }
     let heavens = pyreal_engine::heavens::Heavens::load(engine, &mut loader, &v.store, &v.region);
     let (cards, decks, other, pack_moons) = heavens.counts();
@@ -1058,6 +1254,9 @@ fn load(engine: &mut Engine, v: &View, a: &Args) -> Loaded {
             }
             Err(e) => println!("body: {e}"),
         }
+    }
+    for (b, pose) in made.iter_mut().zip(&poses) {
+        bodies::show(b, pose, 0.0, !a.no_appear);
     }
     bodies::place_all(engine, &mut loader, &v.store, &mut made, named, a.block);
     // A character has no setup lamps; a creature's are placed each frame ([`bodies::gather`]).
@@ -1321,24 +1520,71 @@ fn headless(a: &Args) -> Result<(), String> {
                 Some(g) => load_grounds(g)?,
                 None => Vec::new(),
             },
+            below: None,
         });
     }
+    let mut layers = None;
+    if let Some(path) = &a.ui_layers {
+        let mut overlay = pyreal_engine::overlay::Overlay::new(&engine.gpu);
+        load_layers(&engine.gpu, &mut overlay, path, a.size)?;
+        // The UI's own drawing, the device waited on each time: flat, then layered.
+        if a.ui_finish_runs > 0 {
+            for layered in [false, true] {
+                let mut ms: Vec<f64> = (0..a.ui_finish_runs)
+                    .map(|_| {
+                        let t = Instant::now();
+                        let _ = overlay.finish_layered(&engine.gpu, a.size, layered);
+                        engine.gpu.wait();
+                        t.elapsed().as_secs_f64() * 1000.0
+                    })
+                    .collect();
+                ms.sort_by(f64::total_cmp);
+                println!(
+                    "ui finish ({}): median {:.3} ms, min {:.3} over {}",
+                    if layered { "layered" } else { "flat" },
+                    ms[ms.len() / 2],
+                    ms[0],
+                    ms.len()
+                );
+            }
+        }
+        let ui = overlay.finish_layered(&engine.gpu, a.size, !a.ui_flat);
+        let rounds = ui.backdrops.iter().map(|b| b.round + 1).max().unwrap_or(0);
+        println!(
+            "ui layers: {} grounds in {rounds} rounds",
+            ui.backdrops.len()
+        );
+        engine.renderer.ui = Some(ui);
+        layers = Some(overlay);
+    }
+    let _layers = layers;
     let mut timings: Vec<(String, Vec<f64>)> = Vec::new();
     let mut spans = Vec::new();
     let mut cpu = Vec::new();
     let mut pixels = Vec::new();
     let mut camera = v.camera;
     let mut light = v.light;
-    for frame in 0..a.frames.max(1) {
-        if let Some((at, time)) = a.set_time.filter(|&(at, _)| at == frame) {
+    // Frames drawn before the first, the particles running and the bodies held.
+    #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+    let warm = (a.warm.max(0.0) / FRAME_STEP).round() as usize;
+    for step in 0..warm + a.frames.max(1) {
+        let frame = step.saturating_sub(warm);
+        if step > 0 && frame == 0 {
+            engine.renderer.clock += FRAME_STEP;
+        }
+        if let Some((at, time)) = a.set_time.filter(|&(at, _)| at == frame && step >= warm) {
             light = SkyLight::at(&v.region, light.group, time);
             println!("frame {at}: the time of day set to {time:.3}");
         }
         if frame > 0 {
             #[allow(clippy::cast_possible_truncation)]
             let step = FRAME_STEP as f32;
+            #[allow(clippy::cast_precision_loss)]
+            let now = frame as f64 * FRAME_STEP;
             for (b, pose) in bodies.iter_mut().zip(&poses) {
-                if let Some((x, y)) = pose.stride {
+                // A deleted object moves no more.
+                let stride = pose.stride.filter(|_| pose.vanish.is_none_or(|v| now < v));
+                if let Some((x, y)) = stride {
                     b.frame.origin.x += x * step;
                     b.frame.origin.y += y * step;
                     // On the drawn ground, as the client stands a walker; indoors or flying at its height.
@@ -1365,6 +1611,7 @@ fn headless(a: &Args) -> Result<(), String> {
                             .play_script_internal(pyreal_primitives::DataId(script));
                     }
                 }
+                bodies::show(b, pose, t, !a.no_appear);
             }
             bodies::advance(&mut engine, &mut loader, &v.store, &mut bodies, FRAME_STEP);
             engine.renderer.clock += FRAME_STEP;
@@ -1382,6 +1629,19 @@ fn headless(a: &Args) -> Result<(), String> {
         }
         if frame == 1 {
             select(&mut engine, a, &bodies);
+        }
+        if let (Some((deg, radius)), Some(b)) = (a.waypoint, bodies.first()) {
+            let way = deg.to_radians();
+            let (sin, cos) = (
+                pyreal_primitives::num::math::sinf(way),
+                pyreal_primitives::num::math::cosf(way),
+            );
+            engine.renderer.waypoint = Some(pyreal_engine::renderer::WaypointMark {
+                at: glam::Vec3::new(b.frame.origin.x, b.frame.origin.y, b.frame.origin.z),
+                radius,
+                way: glam::Vec2::new(sin, cos),
+                around: Some(b.object),
+            });
         }
         bodies::gather(
             &mut engine,
@@ -1424,7 +1684,10 @@ fn headless(a: &Args) -> Result<(), String> {
             .map_err(|e| e.to_string())?;
         cpu.push(started.elapsed().as_secs_f64() * 1e3);
         pixels = pyreal_engine::read_texture(&engine.gpu, &target, 4);
-        if let (Some(out), true) = (&a.out, a.save_every > 0 && frame % a.save_every.max(1) == 0) {
+        if let (Some(out), true) = (
+            &a.out,
+            step >= warm && a.save_every > 0 && frame % a.save_every.max(1) == 0,
+        ) {
             write_png(
                 &out.with_extension(format!("{frame:03}.png")),
                 a.size,
@@ -1525,6 +1788,38 @@ fn headless(a: &Args) -> Result<(), String> {
             bodies.first().map_or(0.0, Body::clock)
         );
     }
+    if a.roles {
+        for (i, b) in bodies.iter().enumerate() {
+            let o = b.frame.origin;
+            println!("body {i} at [{:.2}, {:.2}, {:.2}]", o.x, o.y, o.z);
+            for (k, p) in b.driver.part_array.parts.iter().enumerate() {
+                let q = p.pos.origin;
+                println!(
+                    "  part {k} at [{:.2} {:.2} {:.2}] from it",
+                    q.x - o.x,
+                    q.y - o.y,
+                    q.z - o.z
+                );
+            }
+            for e in b.driver.particles.iter() {
+                println!(
+                    "body {i} emitter (type {}, scale {:.2}) picture {:#010X}: {} live, role {:?}",
+                    e.info.emitter_type,
+                    e.info.start_scale,
+                    pyreal_engine::particles::sprite_of(&e.info).0,
+                    e.live().count(),
+                    engine.particles.role_now(e)
+                );
+                let (n, sum) = e.live().fold((0.0f32, glam::Vec3::ZERO), |(n, s), p| {
+                    let q = p.frame.origin;
+                    (n + 1.0, s + glam::Vec3::new(q.x, q.y, q.z))
+                });
+                if n > 0.0 {
+                    println!("  its particles' mean place {:.2}", sum / n);
+                }
+            }
+        }
+    }
     if a.walk {
         let held = engine
             .cells
@@ -1570,48 +1865,119 @@ fn studio_sun(camera: &Camera) -> Vec3 {
 }
 
 /// The studio's floor: a level grey square 80 m across at height 0 under the camera, one plain
-/// material and no picture.
-fn studio_floor(engine: &mut Engine, under: Vec3) {
+/// material and no picture. `grey` walls it in with grey lit as the floor is, so no sky shows,
+/// and lays a darker 1 m grid on it.
+fn studio_floor(engine: &mut Engine, under: Vec3, grey: bool) {
     use pyreal_engine::asset::material::{MaterialRecord, NO_TEXTURE};
-    use pyreal_engine::asset::mesh::{MeshData, Sides, SubMesh, Vertex};
-    use pyreal_engine::scene::{Instance, PipelineKind};
     const HALF: f32 = 40.0;
-    let record = MaterialRecord {
-        base_color: [0.18, 0.18, 0.18, 1.0],
+    let plain = |shade: f32| MaterialRecord {
+        base_color: [shade, shade, shade, 1.0],
         textures: [NO_TEXTURE; 6],
         roughness: 0.9,
         ..MaterialRecord::default()
     };
+    // Each quad's four corners, every one facing up so walls take the floor's light.
+    let mut room = vec![[
+        Vec3::new(-HALF, -HALF, 0.0),
+        Vec3::new(HALF, -HALF, 0.0),
+        Vec3::new(HALF, HALF, 0.0),
+        Vec3::new(-HALF, HALF, 0.0),
+    ]];
+    let mut grid = Vec::new();
+    if grey {
+        let c = [
+            (-1.0, -1.0),
+            (1.0, -1.0),
+            (1.0, 1.0),
+            (-1.0, 1.0),
+            (-1.0, -1.0),
+        ];
+        for w in c.windows(2) {
+            let (a, b) = (
+                Vec3::new(w[0].0 * HALF, w[0].1 * HALF, 0.0),
+                Vec3::new(w[1].0 * HALF, w[1].1 * HALF, 0.0),
+            );
+            room.push([b, a, a + Vec3::Z * HALF, b + Vec3::Z * HALF]);
+        }
+        const REACH: f32 = 16.0;
+        const LINE: f32 = 0.015;
+        for k in -16..=16i8 {
+            let at = f32::from(k);
+            grid.push([
+                Vec3::new(at - LINE, -REACH, 0.002),
+                Vec3::new(at + LINE, -REACH, 0.002),
+                Vec3::new(at + LINE, REACH, 0.002),
+                Vec3::new(at - LINE, REACH, 0.002),
+            ]);
+            grid.push([
+                Vec3::new(-REACH, at - LINE, 0.002),
+                Vec3::new(REACH, at - LINE, 0.002),
+                Vec3::new(REACH, at + LINE, 0.002),
+                Vec3::new(-REACH, at + LINE, 0.002),
+            ]);
+        }
+    }
+    // The grid on whole metres.
+    let at = if grey {
+        Vec3::new(under.x.round(), under.y.round(), 0.0)
+    } else {
+        Vec3::new(under.x, under.y, 0.0)
+    };
+    studio_quads(engine, &room, plain(0.18), at, "the floor");
+    if !grid.is_empty() {
+        studio_quads(engine, &grid, plain(0.1), at, "the grid");
+    }
+}
+
+/// Quads drawn in one plain material at `at`, each facing up.
+fn studio_quads(
+    engine: &mut Engine,
+    quads: &[[Vec3; 4]],
+    record: pyreal_engine::asset::material::MaterialRecord,
+    at: Vec3,
+    what: &str,
+) {
+    use pyreal_engine::asset::mesh::{MeshData, Sides, SubMesh, Vertex};
+    use pyreal_engine::scene::{Instance, PipelineKind};
     let Ok(material) = engine.materials.add_material(record) else {
-        println!("studio: no room for the floor's material");
+        println!("studio: no room for {what}'s material");
         return;
     };
     engine.materials.pin_material(material);
-    let corner = |x: f32, y: f32| Vertex {
-        position: [x * HALF, y * HALF, 0.0],
-        normal: [0.0, 0.0, 1.0],
-        uv: [x, y],
-        extra: [0, 0],
-    };
+    let mut vertices = Vec::new();
+    let mut indices = Vec::new();
+    let mut radius = 0.0f32;
+    for q in quads {
+        let first = u32::try_from(vertices.len()).unwrap_or(0);
+        for (p, uv) in q
+            .iter()
+            .zip([[0.0, 0.0], [1.0, 0.0], [1.0, 1.0], [0.0, 1.0]])
+        {
+            radius = radius.max(p.length());
+            vertices.push(Vertex {
+                position: p.to_array(),
+                normal: [0.0, 0.0, 1.0],
+                uv,
+                extra: [0, 0],
+            });
+        }
+        indices.extend([0, 1, 2, 0, 2, 3].map(|i| first + i));
+    }
+    let count = u32::try_from(indices.len()).unwrap_or(0);
     let mesh = MeshData {
-        vertices: vec![
-            corner(-1.0, -1.0),
-            corner(1.0, -1.0),
-            corner(1.0, 1.0),
-            corner(-1.0, 1.0),
-        ],
-        indices: vec![0, 1, 2, 0, 2, 3],
+        vertices,
+        indices,
         submeshes: vec![SubMesh {
             surface_index: 0,
             surface: None,
             sides: Sides::One,
             first_index: 0,
-            index_count: 6,
+            index_count: count,
         }],
         center: [0.0; 3],
-        radius: HALF * std::f32::consts::SQRT_2,
+        radius,
     };
-    let at = glam::Affine3A::from_translation(Vec3::new(under.x, under.y, 0.0));
+    let at = glam::Affine3A::from_translation(at);
     let placed = engine
         .scene
         .add_mesh(&engine.gpu, &mesh, |_| {
@@ -1628,7 +1994,7 @@ fn studio_floor(engine: &mut Engine, under: Vec3) {
             })
         });
     if let Err(e) = placed {
-        println!("studio: the floor: {e}");
+        println!("studio: {what}: {e}");
     }
 }
 
@@ -1782,6 +2148,11 @@ fn select(engine: &mut Engine, a: &Args, bodies: &[Body]) {
         Some((glam::Vec3::new(p.x, p.y, p.z), r))
     });
     println!("selected {selected:?} (ring {ring:?}), hovered {hovered:?}");
+    engine.renderer.tele = a.tele.and_then(|p| {
+        let hit = engine.renderer.pick_texel(gpu, p);
+        println!("teleport aimed at {:?}, {:?} away", hit.point, hit.distance);
+        Some(pyreal_engine::renderer::TeleMark { at: hit.point? })
+    });
     engine.renderer.selection = pyreal_engine::renderer::Selection {
         selected,
         hovered,
@@ -1806,9 +2177,122 @@ fn load_grounds(path: &std::path::Path) -> Result<Vec<pyreal_engine::frost::Back
             Ok(pyreal_engine::frost::Backdrop {
                 rect: [x, y, x + w, y + h],
                 strength,
+                round: 0,
             })
         })
         .collect()
+}
+
+/// A PNG's straight RGBA pixels and its size.
+fn read_rgba(path: &std::path::Path) -> Result<(Vec<u8>, (u32, u32)), String> {
+    let file = std::fs::File::open(path).map_err(|e| format!("{}: {e}", path.display()))?;
+    let mut dec = png::Decoder::new(std::io::BufReader::new(file));
+    dec.set_transformations(
+        png::Transformations::EXPAND | png::Transformations::ALPHA | png::Transformations::STRIP_16,
+    );
+    let mut reader = dec.read_info().map_err(|e| e.to_string())?;
+    let mut buf = vec![0; reader.output_buffer_size()];
+    let info = reader.next_frame(&mut buf).map_err(|e| e.to_string())?;
+    let channels = info.line_size / info.width.max(1) as usize;
+    let rgba = buf[..info.buffer_size()]
+        .chunks_exact(channels)
+        .flat_map(|c| match channels {
+            2 => [c[0], c[0], c[0], c[1]],
+            4 => [c[0], c[1], c[2], c[3]],
+            _ => [c[0], c[1], c[2], 255],
+        })
+        .collect();
+    Ok((rgba, (info.width, info.height)))
+}
+
+/// The UI's layers `path` lists (`layer FILE`, then its grounds, `ground x y w h strength
+/// surface`) pushed into `overlay` in order, each layer as squares where it draws anything.
+fn load_layers(
+    gpu: &Gpu,
+    overlay: &mut pyreal_engine::overlay::Overlay,
+    path: &std::path::Path,
+    size: (u32, u32),
+) -> Result<(), String> {
+    use pyreal_engine::overlay::{Blend, Sampling, Vertex};
+    const TILE: u32 = 32;
+    let text = std::fs::read_to_string(path).map_err(|e| format!("{}: {e}", path.display()))?;
+    let dir = path.parent().unwrap_or(std::path::Path::new("."));
+    let mut layers: Vec<(PathBuf, Vec<[f32; 6]>)> = Vec::new();
+    for l in text.lines() {
+        let mut w = l.split_whitespace();
+        match w.next() {
+            Some("layer") => {
+                let name = w.next().ok_or_else(|| format!("{l}: no file"))?;
+                layers.push((dir.join(name), Vec::new()));
+            }
+            Some("ground") => {
+                let v: Vec<f32> = w
+                    .map(|n| n.parse::<f32>().map_err(|e| format!("{l}: {e}")))
+                    .collect::<Result<_, _>>()?;
+                let g: [f32; 6] = v[..].try_into().map_err(|_| format!("{l}: not a ground"))?;
+                layers
+                    .last_mut()
+                    .ok_or_else(|| format!("{l}: a ground before any layer"))?
+                    .1
+                    .push(g);
+            }
+            _ => {}
+        }
+    }
+    overlay.begin();
+    #[allow(clippy::cast_precision_loss)]
+    let (w, h) = (size.0 as f32, size.1 as f32);
+    for (key, (file, grounds)) in layers.iter().enumerate() {
+        #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+        for g in grounds {
+            let px = |v: f32| v.max(0.0).round() as u32;
+            overlay.push_backdrop((px(g[0]), px(g[1]), px(g[2]), px(g[3])), g[4], g[5] as u32);
+        }
+        let (rgba, dims) = read_rgba(file)?;
+        if dims != size {
+            return Err(format!(
+                "{} is {}x{}, the output {}x{}",
+                file.display(),
+                dims.0,
+                dims.1,
+                size.0,
+                size.1
+            ));
+        }
+        let key = key as u64 + 1;
+        overlay.upload(gpu, key, size.0, size.1, std::slice::from_ref(&rgba));
+        let mut vertices = Vec::new();
+        for ty in 0..size.1.div_ceil(TILE) {
+            for tx in 0..size.0.div_ceil(TILE) {
+                let (x0, y0) = (tx * TILE, ty * TILE);
+                let (x1, y1) = ((x0 + TILE).min(size.0), (y0 + TILE).min(size.1));
+                let any = (y0..y1)
+                    .any(|y| (x0..x1).any(|x| rgba[((y * size.0 + x) * 4 + 3) as usize] > 0));
+                if !any {
+                    continue;
+                }
+                #[allow(clippy::cast_precision_loss)]
+                let corner = |x: u32, y: u32| Vertex {
+                    position: [x as f32 / w * 2.0 - 1.0, 1.0 - y as f32 / h * 2.0, 0.0],
+                    colour: 0xFFFF_FFFF,
+                    uv: [x as f32 / w, y as f32 / h],
+                };
+                let (a, b, c, d) = (
+                    corner(x0, y0),
+                    corner(x1, y0),
+                    corner(x1, y1),
+                    corner(x0, y1),
+                );
+                vertices.extend_from_slice(&[a, b, c, a, c, d]);
+            }
+        }
+        let point = Sampling {
+            point: true,
+            ..Sampling::default()
+        };
+        overlay.push(key, Blend::Image, point, &vertices, None);
+    }
+    Ok(())
 }
 
 /// A PNG as the UI's picture, the output's size, premultiplied as it is laid over.
@@ -2281,5 +2765,31 @@ fn main() -> ExitCode {
             eprintln!("engine-view: {e}");
             ExitCode::FAILURE
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{apply_report, Args};
+
+    #[test]
+    fn a_pasted_report_with_its_objects_reads_as_its_line() {
+        let line = "dereth report 1; loc 0xA9B4002A [100 100 10] 1 0 0 0; camera 0xA9B4 [96.5 98 12.25] \
+                    yaw -1.5 pitch -0.25 cell 0xA9B4002A; fov 90 vertical 61.9 aspect 1.6; time 0.4 Midsong, \
+                    server's clock; clock 1234.5; build x";
+        let paste = format!(
+            "{line}\nnearby objects 1 within 50 m, nearest first\n0x80000002 \"camera 0x0101 [1 2 3]\" \
+             wcid 940 loc 0xA9B4002A [104 100 10] 1 0 0 0; time 0.9; 4.0 m; in view"
+        );
+        let mut alone = Args::default();
+        apply_report(&mut alone, line).expect("the line reads");
+        let mut pasted = Args::default();
+        apply_report(&mut pasted, &paste).expect("the paste reads");
+        assert_eq!(pasted.block, 0xA9B4);
+        assert_eq!(pasted.at, (96.5, 98.0, Some(12.25)));
+        assert_eq!(pasted.cell, Some(0xA9B4_002A));
+        assert_eq!((pasted.time, pasted.clock), (alone.time, alone.clock));
+        assert_eq!(pasted.hfov_deg, Some(90.0));
+        assert!((pasted.time - 0.4).abs() < 1e-6, "{}", pasted.time);
     }
 }

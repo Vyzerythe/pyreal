@@ -187,7 +187,8 @@ const FALLS: u16 = 0x22E6;
 
 /// From the upper pool's beach (the owner's waterfall report), the lower pools behind and below
 /// the beach are not drawn over it: the beach is the bed of the water over it, not of water 30 m
-/// down beyond the falls.
+/// down beyond the falls. The upper pool's own water reaching out over its level beach, right of
+/// the lower pools, is not counted.
 #[test]
 fn a_lower_pool_is_not_drawn_through_the_upper_pools_beach() {
     let store = pyreal_dat::testing::open_store_or_fail();
@@ -213,11 +214,11 @@ fn a_lower_pool_is_not_drawn_through_the_upper_pools_beach() {
     let rgba = engine
         .render_to_rgba(&camera, &noon, size)
         .expect("a frame");
-    // The beach between the eye and the falls.
+    // The beach between the eye and the lower pools.
     let px = rgba.as_chunks::<4>().0;
     let (mut blue, mut n) = (0, 0);
     for y in 66..96 {
-        for x in 40..140 {
+        for x in 40..95 {
             let p = px[y * size.0 as usize + x];
             n += 1;
             if p[2] > p[0].saturating_add(8) {
@@ -258,19 +259,62 @@ fn an_upper_pool_is_not_drawn_through_the_face_below_it() {
     let rgba = engine
         .render_to_rgba(&camera, &noon, size)
         .expect("a frame");
-    // The face beside the fall, under its brink.
+    // The face beside the fall, under its brink. The pool drawn over it tints it green; the film
+    // running down the face's wet stone is blue-grey.
     let px = rgba.as_chunks::<4>().0;
     let (mut wet, mut n) = (0, 0);
     for y in 25..60 {
         for x in 118..160 {
             let p = px[y * size.0 as usize + x];
             n += 1;
-            if p[2].saturating_add(4) > p[1] {
+            if p[1] > p[0].saturating_add(12) {
                 wet += 1;
             }
         }
     }
     assert!(wet * 10 < n, "{wet} of {n} face pixels show water");
+}
+
+/// Below the falls at 0xF418 the pool runs up to the big fall's foot: its painted running water at
+/// (5, 6) and (6, 6) lies level with the pool, so it is the pool's, reaching half a cell past it,
+/// and the face above it is no pool.
+#[test]
+fn the_pool_runs_up_to_the_falls_foot() {
+    let store = pyreal_dat::testing::open_store_or_fail();
+    let region = pyreal_world_data::landblock::load_region(&store).expect("the region");
+    let engine = super::light::loaded(
+        &store,
+        &region,
+        Area {
+            center: FACE,
+            radius: 0,
+        },
+    );
+    let land = engine.land.as_ref().expect("the land field");
+    let at = |x: i32, y: i32| {
+        land.index(land.first.0 + x, land.first.1 + y)
+            .expect("in the field")
+    };
+    let place = |x: f32, y: f32| land.origin + Vec2::new(x, y) * 24.0;
+    for x in [5, 6] {
+        let foot = at(x, 6);
+        assert!(land.is_water(foot) && !land.is_fall(foot), "({x}, 6)");
+        assert!(
+            (land.inside[foot] - pyreal_engine::land::FOOT_REACH).abs() < 1e-5,
+            "({x}, 6): {}",
+            land.inside[foot]
+        );
+        assert!(land.is_water(at(x, 7)) && land.is_water(at(x, 5)), "({x})");
+        let pool = land.height[at(x, 7)];
+        #[allow(clippy::cast_precision_loss)]
+        let x = x as f32 + 0.5;
+        let by = land.pool_at(place(x, 6.05));
+        assert!(
+            by.is_some_and(|l| (l - pool).abs() < 1e-3),
+            "({x}, 6.05): {by:?}"
+        );
+        assert!(land.no_pool(place(x, 5.5)), "the face at ({x}, 5.5)");
+    }
 }
 
 /// Under water drawn as water the bed is drawn with the land's mud picture, so it shows a grain

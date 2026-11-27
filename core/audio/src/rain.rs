@@ -1,4 +1,5 @@
-//! The weather's own sound: rain, and a storm's wind, made as it plays. **Not retail**: the game
+//! The weather's own sound: rain, and a storm's wind, made as it plays (and with it the
+//! waterfalls', [`crate::falls`]). **Not retail**: the game
 //! has no rain sound. Nothing is a recording, so nothing loops: every drop falls at a moment and
 //! a place of its own, for as long as it rains.
 //!
@@ -14,6 +15,8 @@
 
 use pyreal_primitives::num::math::{expf, sinf};
 
+use crate::falls::{FallBed, FallSound};
+
 /// What the weather asks of the sound, set each frame.
 #[derive(Debug, Clone, Copy, Default, PartialEq)]
 pub struct WeatherSound {
@@ -27,6 +30,8 @@ pub struct WeatherSound {
     pub indoors: f32,
     /// How loud, from the sound preferences: 0 for none.
     pub gain: f32,
+    /// The waterfalls heard from here ([`crate::falls`]).
+    pub falls: FallSound,
 }
 
 /// The overall level: a full storm peaks a little under full scale at gain 1.
@@ -40,20 +45,20 @@ const TAU: f32 = std::f32::consts::TAU;
 
 /// A one-pole low pass.
 #[derive(Debug, Clone, Copy)]
-struct Low {
+pub(crate) struct Low {
     a: f32,
     y: f32,
 }
 
 impl Low {
-    fn new(cut: f32, rate: f32) -> Self {
+    pub(crate) fn new(cut: f32, rate: f32) -> Self {
         Self {
             a: 1.0 - expf(-TAU * cut / rate),
             y: 0.0,
         }
     }
 
-    fn run(&mut self, x: f32) -> f32 {
+    pub(crate) fn run(&mut self, x: f32) -> f32 {
         self.y += self.a * (x - self.y);
         self.y
     }
@@ -61,20 +66,20 @@ impl Low {
 
 /// A band pass of two one-poles.
 #[derive(Debug, Clone, Copy)]
-struct Band {
+pub(crate) struct Band {
     lo: Low,
     hi: Low,
 }
 
 impl Band {
-    fn new(from: f32, to: f32, rate: f32) -> Self {
+    pub(crate) fn new(from: f32, to: f32, rate: f32) -> Self {
         Self {
             lo: Low::new(to, rate),
             hi: Low::new(from, rate),
         }
     }
 
-    fn run(&mut self, x: f32) -> f32 {
+    pub(crate) fn run(&mut self, x: f32) -> f32 {
         let l = self.lo.run(x);
         l - self.hi.run(l)
     }
@@ -82,10 +87,10 @@ impl Band {
 
 /// Pink noise from white (Paul Kellet's economy filter).
 #[derive(Debug, Clone, Copy, Default)]
-struct Pink([f32; 3]);
+pub(crate) struct Pink([f32; 3]);
 
 impl Pink {
-    fn run(&mut self, w: f32) -> f32 {
+    pub(crate) fn run(&mut self, w: f32) -> f32 {
         let b = &mut self.0;
         b[0] = 0.997_65 * b[0] + w * 0.099_046;
         b[1] = 0.963 * b[1] + w * 0.296_516_4;
@@ -140,6 +145,7 @@ pub struct WeatherBed {
     muffle: [[Low; 2]; 2],
     splats: Vec<Splat>,
     taps: Vec<Tap>,
+    falls: FallBed,
 }
 
 impl WeatherBed {
@@ -167,6 +173,7 @@ impl WeatherBed {
             muffle: [[Low::new(650.0, rate); 2]; 2],
             splats: Vec::with_capacity(MOST_SPLATS),
             taps: Vec::with_capacity(MOST_TAPS),
+            falls: FallBed::new(rate),
         }
     }
 
@@ -179,6 +186,12 @@ impl WeatherBed {
             gust: real(w.gust),
             indoors: real(w.indoors),
             gain: real(w.gain),
+            falls: FallSound {
+                level: real(w.falls.level),
+                pan: real(w.falls.pan),
+                near: real(w.falls.near),
+                gain: real(w.falls.gain),
+            },
         };
     }
 
@@ -199,7 +212,10 @@ impl WeatherBed {
     /// Whether it makes no sound and is asked for none.
     #[must_use]
     pub fn is_silent(&self) -> bool {
-        let quiet = |w: &WeatherSound| w.gain < 1.0e-4 || (w.rain < 1.0e-4 && w.storm < 1.0e-4);
+        let quiet = |w: &WeatherSound| {
+            (w.gain < 1.0e-4 || (w.rain < 1.0e-4 && w.storm < 1.0e-4))
+                && (w.falls.gain < 1.0e-4 || w.falls.level < 1.0e-4)
+        };
         quiet(&self.asked) && quiet(&self.now) && self.splats.is_empty() && self.taps.is_empty()
     }
 
@@ -254,6 +270,10 @@ impl WeatherBed {
             (&mut n.gust, a.gust),
             (&mut n.indoors, a.indoors),
             (&mut n.gain, a.gain),
+            (&mut n.falls.level, a.falls.level),
+            (&mut n.falls.pan, a.falls.pan),
+            (&mut n.falls.near, a.falls.near),
+            (&mut n.falls.gain, a.falls.gain),
         ] {
             *v += (to - *v) * k;
         }
@@ -288,6 +308,12 @@ impl WeatherBed {
             let walled = self.muffle[c][1].run(once);
             let heard = open + (walled * 0.6 - open) * w.indoors;
             *v = heard * MASTER * w.gain;
+        }
+        if w.falls.level * w.falls.gain >= 1.0e-5 {
+            let noise: [f32; 8] = std::array::from_fn(|_| self.signed());
+            let [l, r] = self.falls.frame(w.falls, w.indoors, noise);
+            lr[0] += l;
+            lr[1] += r;
         }
         lr
     }
@@ -426,6 +452,7 @@ mod tests {
             gust: 0.5,
             indoors: 0.0,
             gain: 1.0,
+            falls: FallSound::default(),
         }
     }
 

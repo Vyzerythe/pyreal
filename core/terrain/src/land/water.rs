@@ -37,8 +37,9 @@ pub const FAUX_WATER_RUNNING: u16 = 22;
 
 /// A block's terrain words `terrain` (`x * 9 + y`, heights `height` as table indices) as drawn:
 /// painted running water made running water where it lies level, so it is drawn as water; where
-/// water or painted water beside it lies more than a step higher, it runs down a slope (a fall's
-/// face) and stays the ground it is.
+/// water or painted water beside it lies more than a step higher and none lies level with it, it
+/// runs down a slope (a fall's face) and stays the ground it is. A level shelf of it part way
+/// down a fall is a pool.
 #[must_use]
 pub fn drawn_words(
     terrain: &[u16; VERTEX_COUNT],
@@ -61,7 +62,12 @@ pub fn drawn_words(
                     (y.saturating_sub(1)..=(y + 1).min(side - 1)).map(move |b| a * side + b)
                 })
                 .any(|j| wet(j) && height[j] > height[i].saturating_add(1));
-            if !above {
+            let level = (x.saturating_sub(1)..=(x + 1).min(side - 1))
+                .flat_map(|a| {
+                    (y.saturating_sub(1)..=(y + 1).min(side - 1)).map(move |b| a * side + b)
+                })
+                .any(|j| j != i && wet(j) && height[j] == height[i]);
+            if !above || level {
                 out[i] = (terrain[i] & !0x007C) | (16 << 2);
             }
         }

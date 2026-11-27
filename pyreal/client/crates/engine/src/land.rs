@@ -51,6 +51,35 @@ pub const BANK_MOST: f32 = 1.6;
 pub const BANK_CLEAR: f32 = 0.05;
 /// How far the ground beside a water vertex falls below it, metres, to be a brink its edge stops at.
 const BRINK_DROP: f32 = 4.0;
+/// How far over a pool's level the land at the end of its edge may stand and the fall still reach
+/// along it, as far as the pool's water is painted.
+const BRINK_RISE: f32 = 12.0;
+/// Metres about a corner of a brink's line its water turns over from one piece's way to the next's.
+const BRINK_TURN: f32 = 3.0;
+/// Steps along a land edge the pool's reach along it is looked for at, and how far in from the
+/// edge, metres, the pool must lie.
+const BRINK_STEPS: usize = 24;
+const BRINK_IN: f32 = 0.3;
+/// How nearly two pieces of a pool's edge face the same way (cosine) to be one brink.
+const BRINK_JOINS: f32 = 0.6;
+/// How near a bigger fall's edge a smaller one facing another way lies, metres, to yield to it.
+const BRINK_YIELDS: f32 = 30.0;
+/// The steepest a pool's level lies across a triangle and is still a pool, metres up a metre
+/// across (the shader's `WATER_TILT_MOST`).
+const TILT_MOST: f32 = 0.12;
+/// The steepest painted water lies and still runs as water; steeper, it falls (the shader's
+/// `WATER_TILT_FALLS`).
+const TILT_FALLS: f32 = 0.75;
+/// How far under a pool's level the ground beside it lies before the pool is not drawn over it,
+/// metres (the shader's `LW_POOL_OVER`).
+const POOL_OVER: f32 = 0.5;
+/// Painted running water left ground ([`pyreal_terrain::land::water::drawn_words`]): a fall's face.
+pub const FALL_TYPE: u32 = 22;
+/// How far past a fall's foot a pool lying level beside it reaches, metres: as far as past one of
+/// its own vertices, so its shore lies where retail's painted water ends; the face hides the rest.
+pub const FOOT_REACH: f32 = CELL_SIZE * 0.5;
+/// How far over or under a fall's foot the pool beside it lies and still reaches it, metres.
+const FOOT_LEVEL: f32 = 2.0;
 
 /// The bank's rise (metres up a metre across) a word's five bits keep.
 #[must_use]
@@ -138,6 +167,10 @@ pub struct LandField {
     pub inside: Vec<f32>,
     /// The water's level at each vertex (on land, the water beside it).
     pub level: Vec<f32>,
+    /// The ground a pool reaches up to under a fall: its foot and the cliff's base beside it.
+    pub feet: Vec<bool>,
+    /// The stretches of the pools' edges their water falls over ([`Self::find_brinks`]).
+    pub brinks: Vec<Brink>,
     pub bodies: Vec<Body>,
     /// The loaded buildings' footprints, in render space.
     pub footprints: Vec<Footprint>,
@@ -148,6 +181,90 @@ pub struct LandField {
     pub drawn: Vec<f32>,
     /// The shore field ([`crate::shore`]), when built.
     pub shore: Option<std::sync::Arc<crate::shore::ShoreField>>,
+}
+
+/// A stretch of a pool's edge its water falls over: along `line` (render space, the drop on its
+/// right) at the pool's `level`, each piece of it falling toward its own of `dirs`, the pool's
+/// water of look `look`.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Brink {
+    pub line: Vec<Vec2>,
+    pub dirs: Vec<Vec2>,
+    /// Its highest level, and its level at each point of `line` (it steps down between shelves).
+    pub level: f32,
+    pub levels: Vec<f32>,
+    /// How far the land under it falls at most, metres.
+    pub drop: f32,
+    /// Its pool's look ([`crate::water::WaterTable`]'s index).
+    pub look: usize,
+}
+
+impl Brink {
+    /// Its length along its line, metres.
+    #[must_use]
+    pub fn length(&self) -> f32 {
+        self.line.windows(2).map(|p| p[0].distance(p[1])).sum()
+    }
+
+    /// The point `s` metres along its line (before its start and past its end, straight on), and
+    /// the way its water falls there, turning over [`BRINK_TURN`] about a corner.
+    #[must_use]
+    pub fn along(&self, s: f32) -> (Vec2, Vec2) {
+        let last = self.dirs.len() - 1;
+        let mut from = 0.0;
+        for (k, p) in self.line.windows(2).enumerate() {
+            let piece = p[0].distance(p[1]);
+            if s <= from + piece || k == last {
+                let at = p[0] + (p[1] - p[0]) / piece.max(1e-6) * (s - from);
+                let (before, after) = (s - from, from + piece - s);
+                let other = if before < after && k > 0 {
+                    Some((self.dirs[k - 1], before))
+                } else if after <= before && k < last {
+                    Some((self.dirs[k + 1], after))
+                } else {
+                    None
+                };
+                let dir = match other {
+                    Some((d, near)) if near < BRINK_TURN => {
+                        let own = 0.5 + 0.5 * (near / BRINK_TURN).max(0.0);
+                        (self.dirs[k] * own + d * (1.0 - own)).normalize_or(self.dirs[k])
+                    }
+                    _ => self.dirs[k],
+                };
+                return (at, dir);
+            }
+            from += piece;
+        }
+        (self.line[0], self.dirs[0])
+    }
+
+    /// Its level `s` metres along its line.
+    #[must_use]
+    pub fn level_at(&self, s: f32) -> f32 {
+        let mut from = 0.0;
+        for (k, p) in self.line.windows(2).enumerate() {
+            let piece = p[0].distance(p[1]);
+            if s <= from + piece {
+                let t = ((s - from) / piece.max(1e-6)).clamp(0.0, 1.0);
+                return self.levels[k] + (self.levels[k + 1] - self.levels[k]) * t;
+            }
+            from += piece;
+        }
+        self.levels[self.levels.len() - 1]
+    }
+
+    /// How far render-space `p` lies from its line, metres.
+    #[must_use]
+    pub fn distance(&self, p: Vec2) -> f32 {
+        self.line
+            .windows(2)
+            .map(|l| {
+                let along = l[1] - l[0];
+                let t = ((p - l[0]).dot(along) / along.length_squared().max(1e-6)).clamp(0.0, 1.0);
+                (l[0] + along * t).distance(p)
+            })
+            .fold(f32::MAX, f32::min)
+    }
 }
 
 impl LandField {
@@ -165,6 +282,8 @@ impl LandField {
             word: vec![0; n],
             inside: vec![-(REACH as f32) * CELL_SIZE; n],
             level: vec![0.0; n],
+            feet: vec![false; n],
+            brinks: Vec::new(),
             bodies: Vec::new(),
             footprints: Vec::new(),
             clearings: Vec::new(),
@@ -321,6 +440,7 @@ impl LandField {
     /// Works out where the water lies: each vertex's distance inside it, the water's level, its
     /// bodies and their looks (picked from `looks` by its water's terrain types and its shore's).
     pub fn finish(&mut self, looks: &crate::water::WaterTable) {
+        self.demote_steps();
         let (w, h) = (self.side.0, self.side.1);
         let at = |x: i32, y: i32| -> Option<usize> {
             (x >= 0 && y >= 0 && (x as usize) < w && (y as usize) < h)
@@ -380,13 +500,447 @@ impl LandField {
                 }
             }
         }
+        self.reach_feet();
         self.find_bodies(looks);
         self.find_banks();
+        self.find_brinks();
+    }
+
+    /// Whether vertex `i` is a fall's face or foot: painted running water left ground.
+    #[must_use]
+    pub fn is_fall(&self, i: usize) -> bool {
+        !self.is_water(i) && self.word[i] & bits::TYPE == FALL_TYPE
+    }
+
+    /// How near render-space `p` lies to a fall's face or foot or the cliff's base beside it, 0
+    /// to 1, bilinear between the vertices ([`Self::is_fall`], [`Self::feet`]); nought outside the
+    /// field.
+    #[must_use]
+    pub fn fall_share(&self, p: Vec2) -> f32 {
+        let q = (p - self.origin) / CELL_SIZE;
+        let c = q.floor();
+        let (x, y) = (
+            pyreal_primitives::num::floor_to_i32(c.x),
+            pyreal_primitives::num::floor_to_i32(c.y),
+        );
+        let f = q - c;
+        let at = |dx: i32, dy: i32| {
+            self.index(self.first.0 + x + dx, self.first.1 + y + dy)
+                .map_or(0.0, |i| {
+                    f32::from(u8::from(self.is_fall(i) || self.feet[i]))
+                })
+        };
+        (at(0, 0) * (1.0 - f.x) + at(1, 0) * f.x) * (1.0 - f.y)
+            + (at(0, 1) * (1.0 - f.x) + at(1, 1) * f.x) * f.y
+    }
+
+    /// Whether no water lies at render-space `p`, as the water's shader takes it: the water's
+    /// level tilts across its triangle there more than [`TILT_FALLS`] (a face its water falls
+    /// down), or more than [`TILT_MOST`] where a corner of its cell is land and its water
+    /// corners lie level (the tilt is the land's, not water running down), or the ground lies
+    /// more than
+    /// [`POOL_OVER`] under it (land dropping away beside the pool, which it would run off). True
+    /// outside the field.
+    #[must_use]
+    pub fn no_pool(&self, p: Vec2) -> bool {
+        let q = (p - self.origin) / CELL_SIZE;
+        let c = q.floor();
+        let (x, y) = (
+            pyreal_primitives::num::floor_to_i32(c.x),
+            pyreal_primitives::num::floor_to_i32(c.y),
+        );
+        let mut at = [0usize; 4];
+        for (k, (dx, dy)) in [(0, 0), (1, 0), (0, 1), (1, 1)].into_iter().enumerate() {
+            let Some(i) = self.index(self.first.0 + x + dx, self.first.1 + y + dy) else {
+                return true;
+            };
+            at[k] = i;
+        }
+        let cut = self.word[at[0]] & bits::SW_TO_NE != 0;
+        let (l, g) = (at.map(|i| self.level[i]), at.map(|i| self.height[i]));
+        let tilt = triangles_slope(cut, l, q - c).length() / CELL_SIZE;
+        on_triangles(cut, l, q - c) - on_triangles(cut, g, q - c) > POOL_OVER
+            || tilt > TILT_FALLS
+            || (tilt > TILT_MOST && at.iter().any(|&i| !self.is_water(i)) && {
+                let wet = at
+                    .iter()
+                    .filter(|&&i| self.is_water(i))
+                    .map(|&i| self.height[i]);
+                let (lo, hi) = wet.fold((f32::MAX, f32::MIN), |(lo, hi), h| (lo.min(h), hi.max(h)));
+                hi - lo <= TILT_MOST * CELL_SIZE
+            })
+    }
+
+    /// Whether the land at render-space `p` is a fall's own ground, which its water runs on
+    /// across even where it lies level: a corner of its cell is a fall's ([`Self::is_fall`]).
+    #[must_use]
+    pub fn fall_ground_at(&self, p: Vec2) -> bool {
+        let q = ((p - self.origin) / CELL_SIZE).floor();
+        let (x, y) = (
+            pyreal_primitives::num::floor_to_i32(q.x),
+            pyreal_primitives::num::floor_to_i32(q.y),
+        );
+        [(0, 0), (1, 0), (0, 1), (1, 1)].iter().any(|&(dx, dy)| {
+            self.index(self.first.0 + x + dx, self.first.1 + y + dy)
+                .is_some_and(|i| self.is_fall(i))
+        })
+    }
+
+    /// The level of the pool lying at render-space `p`, where one does ([`Self::water_at`] inside
+    /// it and not [`Self::no_pool`]).
+    #[must_use]
+    pub fn pool_at(&self, p: Vec2) -> Option<f32> {
+        self.water_at(p)
+            .filter(|w| w.1 > 0.5 && !self.no_pool(p))
+            .map(|w| w.0)
+    }
+
+    /// A lone water vertex on a step down a fall (no water level with it about it, a fall's
+    /// vertex beside it and painted water more than [`BRINK_DROP`] under it beside it) is the
+    /// fall's ground, not a pool perched on the cliff.
+    fn demote_steps(&mut self) {
+        let (w, h) = (self.side.0, self.side.1);
+        let falls = |i: usize| self.word[i] & (bits::TYPE | bits::WATER) == FALL_TYPE;
+        let steps: Vec<usize> = (0..w * h)
+            .filter(|&i| {
+                if !self.is_water(i) {
+                    return false;
+                }
+                let (x, y) = (i % w, i / w);
+                let about = (y.saturating_sub(1)..=(y + 1).min(h - 1))
+                    .flat_map(|b| {
+                        (x.saturating_sub(1)..=(x + 1).min(w - 1)).map(move |a| b * w + a)
+                    })
+                    .filter(|&j| j != i);
+                let beside = [
+                    (x > 0).then(|| i - 1),
+                    (x + 1 < w).then(|| i + 1),
+                    (y > 0).then(|| i - w),
+                    (y + 1 < h).then(|| i + w),
+                ];
+                let drop = |j: usize| self.height[i] - self.height[j];
+                !about
+                    .clone()
+                    .any(|j| self.is_water(j) && drop(j).abs() <= 1.0)
+                    && beside.iter().flatten().any(|&j| falls(j))
+                    && beside
+                        .iter()
+                        .flatten()
+                        .any(|&j| (falls(j) || self.is_water(j)) && drop(j) > BRINK_DROP)
+            })
+            .collect();
+        for i in steps {
+            self.word[i] = (self.word[i] & !(bits::WATER | bits::TYPE)) | FALL_TYPE;
+        }
+    }
+
+    /// The stretches of the pools' edges their water falls over ([`Brink`]): the land's own edges
+    /// (cell sides and the cut across a cell) that lie level with a pool (or end on land up to
+    /// [`BRINK_RISE`] over it), as far along as the pool lies against them ([`Self::pool_at`]),
+    /// where the triangle on their other side drops more than [`BRINK_DROP`] and steeper than
+    /// [`TILT_FALLS`]; joined end to end into lines, with the edge stepping down between two
+    /// shelves' pools, and kept where the land under some piece is painted water. A smaller one
+    /// close under a bigger one's edge and facing another way yields to it ([`BRINK_YIELDS`]).
+    fn find_brinks(&mut self) {
+        struct Piece {
+            ends: [(usize, usize); 2],
+            line: [Vec2; 2],
+            whole: [bool; 2],
+            dir: Vec2,
+            level: [f32; 2],
+            drop: f32,
+            painted: bool,
+            look: usize,
+        }
+        let (w, h) = (self.side.0, self.side.1);
+        #[allow(clippy::cast_precision_loss)]
+        let place = |v: (usize, usize)| self.origin + Vec2::new(v.0 as f32, v.1 as f32) * CELL_SIZE;
+        let mut pieces: Vec<Piece> = Vec::new();
+        // The edges between two shelves' pools, stepping down from one to the next.
+        let mut ramps: Vec<Piece> = Vec::new();
+        for y in 0..h.saturating_sub(1) {
+            for x in 0..w.saturating_sub(1) {
+                let c = [(x, y), (x + 1, y), (x, y + 1), (x + 1, y + 1)];
+                let triangles = if self.word[y * w + x] & bits::SW_TO_NE != 0 {
+                    [[0, 1, 3], [0, 3, 2]]
+                } else {
+                    [[0, 1, 2], [3, 2, 1]]
+                };
+                for t in triangles {
+                    for k in 0..3 {
+                        let (p, q, r) = (c[t[k]], c[t[(k + 1) % 3]], c[t[(k + 2) % 3]]);
+                        let i = |v: (usize, usize)| v.1 * w + v.0;
+                        let Some(pool) = [p, q].into_iter().find(|&v| self.is_water(i(v))) else {
+                            continue;
+                        };
+                        let level = self.height[i(pool)];
+                        let (hp, hq, hr) =
+                            (self.height[i(p)], self.height[i(q)], self.height[i(r)]);
+                        let run = place(p).distance(place(q));
+                        let painted =
+                            self.is_fall(i(r)) || self.is_water(i(r)) || self.inside[i(r)] > 0.0;
+                        if self.is_water(i(p))
+                            && self.is_water(i(q))
+                            && (hp - hq).abs() > TILT_FALLS * run
+                            && hp.min(hq) - hr > BRINK_DROP
+                        {
+                            let across = (place(q) - place(p)).perp().normalize_or_zero();
+                            let dir = if across.dot(place(r) - place(p)) < 0.0 {
+                                -across
+                            } else {
+                                across
+                            };
+                            if hp.min(hq) - hr > TILT_FALLS * dir.dot(place(r) - place(p)) {
+                                let (a, b) = if (place(q) - place(p)).perp().dot(dir) < 0.0 {
+                                    (p, q)
+                                } else {
+                                    (q, p)
+                                };
+                                ramps.push(Piece {
+                                    ends: [a, b],
+                                    line: [place(a), place(b)],
+                                    whole: [true, true],
+                                    dir,
+                                    level: [self.height[i(a)], self.height[i(b)]],
+                                    drop: hp.max(hq) - hr,
+                                    painted,
+                                    look: ((self.word[i(pool)] >> bits::LOOK_SHIFT) & 0xF) as usize,
+                                });
+                            }
+                            continue;
+                        }
+                        let fits = |v: (usize, usize)| {
+                            let over = self.height[i(v)] - level;
+                            over >= -1.0
+                                && over <= if self.is_water(i(v)) { 1.0 } else { BRINK_RISE }
+                        };
+                        if !fits(p) || !fits(q) || level - self.height[i(r)] <= BRINK_DROP {
+                            continue;
+                        }
+                        let across = (place(q) - place(p)).perp().normalize_or_zero();
+                        let dir = if across.dot(place(r) - place(p)) < 0.0 {
+                            -across
+                        } else {
+                            across
+                        };
+                        // A gentler face its water runs down as water.
+                        if level - self.height[i(r)] <= TILT_FALLS * dir.dot(place(r) - place(p)) {
+                            continue;
+                        }
+                        // The drop on the right of the way along it.
+                        let (a, b) = if (place(q) - place(p)).perp().dot(dir) < 0.0 {
+                            (p, q)
+                        } else {
+                            (q, p)
+                        };
+                        #[allow(clippy::cast_precision_loss)]
+                        let at = |k: usize| {
+                            place(a) + (place(b) - place(a)) * (k as f32 / BRINK_STEPS as f32)
+                        };
+                        // Looked for just inside the edge's ends, clear of the cells beside it.
+                        let held = |k: usize| {
+                            let inward = (place(b) - place(a)).normalize_or_zero()
+                                * if k == 0 {
+                                    0.05
+                                } else if k == BRINK_STEPS {
+                                    -0.05
+                                } else {
+                                    0.0
+                                };
+                            self.pool_at(at(k) + inward - dir * BRINK_IN).is_some()
+                        };
+                        let Some(first) = (0..=BRINK_STEPS).find(|&k| held(k)) else {
+                            continue;
+                        };
+                        let last = (0..=BRINK_STEPS).rev().find(|&k| held(k)).unwrap_or(first);
+                        if last == first {
+                            continue;
+                        }
+                        pieces.push(Piece {
+                            ends: [a, b],
+                            line: [at(first), at(last)],
+                            whole: [first == 0, last == BRINK_STEPS],
+                            dir,
+                            level: [level; 2],
+                            drop: level - self.height[i(r)],
+                            painted,
+                            look: ((self.word[i(pool)] >> bits::LOOK_SHIFT) & 0xF) as usize,
+                        });
+                    }
+                }
+            }
+        }
+        // A ramp is a fall's where the edges of the shelves at both its ends are.
+        for r in ramps {
+            let joins = |end: usize| {
+                pieces.iter().any(|o| {
+                    o.whole[1 - end]
+                        && o.ends[1 - end] == r.ends[end]
+                        && (o.level[1 - end] - r.level[end]).abs() <= 1.0
+                        && o.dir.dot(r.dir) >= 0.95
+                })
+            };
+            if joins(0) && joins(1) {
+                pieces.push(r);
+            }
+        }
+        let next = |k: usize| {
+            let a = &pieces[k];
+            (0..pieces.len())
+                .filter(|&j| {
+                    let b = &pieces[j];
+                    j != k
+                        && a.whole[1]
+                        && b.whole[0]
+                        && a.ends[1] == b.ends[0]
+                        && (a.level[1] - b.level[0]).abs() <= 1.0
+                        && a.dir.dot(b.dir) >= BRINK_JOINS
+                })
+                .max_by(|&i, &j| {
+                    a.dir
+                        .dot(pieces[i].dir)
+                        .total_cmp(&a.dir.dot(pieces[j].dir))
+                })
+        };
+        let after: Vec<Option<usize>> = (0..pieces.len()).map(next).collect();
+        let mut led = vec![false; pieces.len()];
+        for n in after.iter().flatten() {
+            led[*n] = true;
+        }
+        let mut brinks = Vec::new();
+        let mut taken = vec![false; pieces.len()];
+        for start in (0..pieces.len())
+            .filter(|&k| !led[k])
+            .chain(0..pieces.len())
+        {
+            if taken[start] {
+                continue;
+            }
+            let mut chain = Vec::new();
+            let mut k = Some(start);
+            while let Some(i) = k.filter(|&i| !taken[i]) {
+                taken[i] = true;
+                chain.push(i);
+                k = after[i];
+            }
+            if !chain.iter().any(|&i| pieces[i].painted) {
+                continue;
+            }
+            let mut line = vec![pieces[chain[0]].line[0]];
+            line.extend(chain.iter().map(|&i| pieces[i].line[1]));
+            let mut levels = vec![pieces[chain[0]].level[0]];
+            levels.extend(chain.iter().map(|&i| pieces[i].level[1]));
+            brinks.push(Brink {
+                line,
+                dirs: chain.iter().map(|&i| pieces[i].dir).collect(),
+                level: levels.iter().copied().fold(f32::MIN, f32::max),
+                levels,
+                drop: chain.iter().map(|&i| pieces[i].drop).fold(0.0, f32::max),
+                look: pieces[chain[0]].look,
+            });
+        }
+        // A smaller fall close under a bigger one's edge and facing another way is part of it.
+        let size = |b: &Brink| b.length() * b.drop;
+        let way = |b: &Brink| {
+            b.dirs
+                .iter()
+                .fold(Vec2::ZERO, |s, d| s + *d)
+                .normalize_or_zero()
+        };
+        let yields: Vec<bool> = brinks
+            .iter()
+            .map(|b| {
+                let mid = b.along(b.length() * 0.5).0;
+                brinks.iter().any(|o| {
+                    size(o) > size(b)
+                        && o.distance(mid) <= BRINK_YIELDS
+                        && way(o).dot(way(b)) < BRINK_JOINS
+                })
+            })
+            .collect();
+        // A shelf's own edge under a higher fall's cascade is that fall's: its water runs on
+        // over the shelf and down ([`crate::falls::SHELF_REACH`]).
+        let under: Vec<bool> = brinks
+            .iter()
+            .map(|b| {
+                let mid = b.along(b.length() * 0.5).0;
+                brinks.iter().any(|o| {
+                    o.level - b.level > BRINK_DROP && {
+                        let near = o
+                            .line
+                            .windows(2)
+                            .map(|l| {
+                                let along = l[1] - l[0];
+                                let t = ((mid - l[0]).dot(along)
+                                    / along.length_squared().max(1e-6))
+                                .clamp(0.0, 1.0);
+                                l[0] + along * t
+                            })
+                            .min_by(|a, c| a.distance(mid).total_cmp(&c.distance(mid)))
+                            .unwrap_or(o.line[0]);
+                        near.distance(mid) <= crate::falls::SHELF_REACH
+                            && (mid - near).dot(way(o)) > 0.0
+                    }
+                })
+            })
+            .collect();
+        let yields: Vec<bool> = yields.iter().zip(&under).map(|(a, b)| *a || *b).collect();
+        let mut keep = yields.iter().map(|y| !y);
+        brinks.retain(|_| keep.next().unwrap_or(true));
+        self.brinks = brinks;
+    }
+
+    /// A pool lying level beside a fall's foot reaches [`FOOT_REACH`] past it to meet the face,
+    /// rather than stopping halfway with a shore between; so does the ground level with the foot
+    /// or the pool beside it along the cliff's base, under the pool above: where its water lands.
+    fn reach_feet(&mut self) {
+        let (w, h) = (self.side.0, self.side.1);
+        let around = |x: usize, y: usize| {
+            (y.saturating_sub(1)..=(y + 1).min(h - 1)).flat_map(move |b| {
+                (x.saturating_sub(1)..=(x + 1).min(w - 1)).map(move |a| b * w + a)
+            })
+        };
+        let mut feet = vec![false; w * h];
+        for y in 0..h {
+            for x in 0..w {
+                let i = y * w + x;
+                feet[i] = self.is_fall(i)
+                    && around(x, y).any(|j| {
+                        self.is_water(j) && (self.height[j] - self.height[i]).abs() <= FOOT_LEVEL
+                    });
+            }
+        }
+        for y in 0..h {
+            for x in 0..w {
+                let i = y * w + x;
+                let base = !feet[i]
+                    && !self.is_water(i)
+                    && [(1, 0), (-1, 0), (0, 1), (0, -1)].iter().any(|&(dx, dy)| {
+                        let (Some(a), Some(b)) =
+                            (x.checked_add_signed(dx), y.checked_add_signed(dy))
+                        else {
+                            return false;
+                        };
+                        a < w
+                            && b < h
+                            && (feet[b * w + a] || self.is_water(b * w + a))
+                            && (self.height[b * w + a] - self.height[i]).abs() <= FOOT_LEVEL
+                    })
+                    && around(x, y)
+                        .any(|j| self.is_water(j) && self.height[j] > self.height[i] + FOOT_LEVEL);
+                if feet[i] || base {
+                    self.inside[i] = self.inside[i].max(FOOT_REACH);
+                    self.feet[i] = true;
+                }
+            }
+        }
     }
 
     /// Each vertex beside the other kind: how steeply the bank rises across the water's edge
-    /// there, the most up a metre across to a neighbour of the other kind (a cliff's, not a
-    /// beach's; a water vertex's drop at a brink counts as a rise), kept in the word.
+    /// there, kept in the word: for a land vertex the most up a metre across to the water beside
+    /// it (a cliff's, not a beach's), for a water vertex the least to the land beside it, so a
+    /// pool with level ground on one side reaches out over it. A drop beside the water raises
+    /// none: no pool is drawn over one ([`Self::no_pool`]).
     fn find_banks(&mut self) {
         let (w, h) = (self.side.0, self.side.1);
         let mut out = self.word.clone();
@@ -394,7 +948,7 @@ impl LandField {
             for x in 0..w {
                 let i = y * w + x;
                 let water = self.is_water(i);
-                let mut rise = 0.0f32;
+                let mut rise = if water { f32::MAX } else { 0.0f32 };
                 for dy in -1isize..=1 {
                     for dx in -1isize..=1 {
                         let (Some(nx), Some(ny)) =
@@ -412,14 +966,16 @@ impl LandField {
                         let (land, wet) = if water { (j, i) } else { (i, j) };
                         #[allow(clippy::cast_precision_loss)]
                         let across = ((dx * dx + dy * dy) as f32).sqrt() * CELL_SIZE;
-                        let mut up = self.height[land] - self.height[wet];
-                        // Ground falling away from a water vertex (a fall's brink) holds its edge
-                        // there as a cliff does.
-                        if water && -up > BRINK_DROP {
-                            up = -up;
-                        }
-                        rise = rise.max(up / across);
+                        let up = (self.height[land] - self.height[wet]).max(0.0);
+                        rise = if water {
+                            rise.min(up / across)
+                        } else {
+                            rise.max(up / across)
+                        };
                     }
+                }
+                if rise == f32::MAX {
+                    rise = 0.0;
                 }
                 #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
                 let steps = (((rise.max(0.0) / BANK_MOST).sqrt() * 31.0).round() as u32).min(31);
@@ -690,6 +1246,23 @@ impl LandField {
         let inside = (s(i00) * (1.0 - f.x) + s(i10) * f.x) * (1.0 - f.y)
             + (s(i01) * (1.0 - f.x) + s(i11) * f.x) * f.y;
         Some((level, inside))
+    }
+}
+
+/// How a value laid across a cell's two triangles ([`on_triangles`]) rises at `f`, per cell east
+/// and north.
+#[must_use]
+pub fn triangles_slope(sw_to_ne: bool, [h00, h10, h01, h11]: [f32; 4], f: Vec2) -> Vec2 {
+    if sw_to_ne {
+        if f.x >= f.y {
+            Vec2::new(h10 - h00, h11 - h10)
+        } else {
+            Vec2::new(h11 - h01, h01 - h00)
+        }
+    } else if f.x + f.y <= 1.0 {
+        Vec2::new(h10 - h00, h01 - h00)
+    } else {
+        Vec2::new(h11 - h01, h11 - h10)
     }
 }
 

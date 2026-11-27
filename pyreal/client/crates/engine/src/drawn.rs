@@ -146,6 +146,42 @@ pub fn pins(
     out
 }
 
+/// How far round a waterfall the ground is kept as retail has it, metres, and how far the land
+/// drops between water and water beside it for a fall to lie there.
+const FALL_KEPT: f32 = 40.0;
+const FALL_DROP: f32 = 4.0;
+
+/// The pins that keep the ground of the waterfalls on and about block `block` as retail has it:
+/// a round of [`FALL_KEPT`] about each vertex painted as a fall's face, and about each water
+/// vertex with water or painted water more than [`FALL_DROP`] under or over it beside it.
+#[must_use]
+pub fn fall_pins(src: &Around<'_>, block: (i32, i32)) -> Vec<Pin> {
+    use pyreal_terrain::land::water::FAUX_WATER_RUNNING;
+    let wet = |v: &Vertex| {
+        let t = (v.word >> 2) & 0x1F;
+        drawn::is_water(v.word) || t == FAUX_WATER_RUNNING
+    };
+    let mut out = Vec::new();
+    for gx in block.0 * 8 - 8..=block.0 * 8 + 16 {
+        for gy in block.1 * 8 - 8..=block.1 * 8 + 16 {
+            let Some(v) = src.vertex(gx, gy).filter(wet) else {
+                continue;
+            };
+            let face = (v.word >> 2) & 0x1F == FAUX_WATER_RUNNING;
+            let stepped = [(1, 0), (-1, 0), (0, 1), (0, -1)].iter().any(|&(dx, dy)| {
+                src.vertex(gx + dx, gy + dy)
+                    .filter(wet)
+                    .is_some_and(|n| (n.height - v.height).abs() > FALL_DROP)
+            });
+            if face || stepped {
+                #[allow(clippy::cast_precision_loss)] // vertex counts
+                out.push(Pin::round(gx as f32 * 24.0, gy as f32 * 24.0, FALL_KEPT));
+            }
+        }
+    }
+    out
+}
+
 /// Block `block`'s offset from the records round it, its `pins` and the `knobs`.
 #[must_use]
 pub fn block_field(src: &Around<'_>, block: (i32, i32), pins: &[Pin], knobs: &Knobs) -> BlockField {

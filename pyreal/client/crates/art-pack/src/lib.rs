@@ -776,6 +776,9 @@ pub struct ArtPack {
     pub sways: Vec<pyreal_assets::art_pack::ManifestSway>,
     /// The retail moons it draws again as balls.
     pub moons: Vec<PackMoon>,
+    /// The waterfalls it carries modelled ahead of time: each file's bytes, as the engine reads
+    /// them.
+    pub falls: Vec<Arc<Vec<u8>>>,
     /// The bodies it draws in place of setups' parts, in the manifest's order.
     pub skins: Vec<PackSkin>,
     /// The weenies (class ids) whose objects keep their own parts.
@@ -1687,6 +1690,14 @@ impl ArtPack {
                 Err(e) => problems.push(format!("moon {:#010X}: {e}", entry.object.0)),
             }
         }
+        // The waterfalls modelled ahead of time, as they are.
+        let mut falls = Vec::with_capacity(manifest.falls.len());
+        for entry in &manifest.falls {
+            match reader.file(&entry.file) {
+                Ok(bytes) => falls.push(Arc::new(bytes)),
+                Err(e) => problems.push(format!("fall {}: {e}", entry.file)),
+            }
+        }
         // A packed pack is named by the hash of the folder it was packed from.
         let hash = match (pictures, &reader.hash) {
             (Pictures::Packed(file), _) => file.hash().to_owned(),
@@ -1721,6 +1732,7 @@ impl ArtPack {
             lights: manifest.lights,
             sways: manifest.sways,
             moons,
+            falls,
             skins,
             keep: manifest.keep,
             keep_launchers: manifest.keep_launchers,
@@ -1958,6 +1970,7 @@ impl ArtPack {
             lights,
             sways,
             moons,
+            falls: self.falls.iter().chain(&base.falls).cloned().collect(),
             skins,
             keep,
             keep_launchers: self.keep_launchers || base.keep_launchers,
@@ -3211,6 +3224,7 @@ license = "CC0-1.0"
             lights: Vec::new(),
             sways: Vec::new(),
             moons: Vec::new(),
+            falls: Vec::new(),
             skins: Vec::new(),
             keep: Vec::new(),
             keep_launchers: false,

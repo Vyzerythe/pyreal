@@ -21,6 +21,7 @@ On the right is Pyreal on its Ultra preset, at a fixed exposure chosen for the s
 | The desert outside Yaraq at Morntide, with a Water Golem (`yaraq-creatures`) | [retail](yaraq-creatures-retail.jpg) | [Pyreal](yaraq-creatures-pyreal.jpg) | [both](yaraq-creatures-compare.jpg) |
 | A robed mage's Lightning Bolt flying at a Virindi Inquisitor on the Obsidian Plains (`obsidian-plains-battle`) | [retail](obsidian-plains-battle-retail.jpg) | [Pyreal](obsidian-plains-battle-pyreal.jpg) | [both](obsidian-plains-battle-compare.jpg) |
 | Caulcano's lava at midnight, with fire elementals, a Magma Golem and a volcanic vent (`caulcano-creatures`) | [retail](caulcano-creatures-retail.jpg) | [Pyreal](caulcano-creatures-pyreal.jpg) | [both](caulcano-creatures-compare.jpg) |
+| The falls below Ithaenc Cathedral in the morning, with a rainbow in the spray (`waterfall-rainbow`) | [retail](waterfall-rainbow-retail.jpg) | [Pyreal](waterfall-rainbow-pyreal.jpg) | [both](waterfall-rainbow-compare.jpg) |
 <!-- shots: end -->
 
 ## Drawing the library
