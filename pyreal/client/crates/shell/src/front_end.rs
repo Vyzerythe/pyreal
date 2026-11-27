@@ -222,6 +222,7 @@ impl<H: Host> ClientShell<H> {
         };
         tracing::info!("device input started on the newly opened data files");
         if let Some(ui) = self.horizon.ui.as_mut() {
+            input.set_horizon_layout(ui.ui.options.key_layout.unwrap_or_default());
             input.activate_horizon(true);
             self.horizon.keys.invalidate();
             ui.reread_option_rows(cx);
@@ -243,6 +244,9 @@ impl<H: Host> ClientShell<H> {
     /// The interface's own keys and camera, now that it is up.
     fn enter_horizon(&mut self, cx: &mut Cx<'_, H>) {
         if let Some(input) = self.shared.input.as_mut() {
+            if let Some(ui) = self.horizon.ui.as_ref() {
+                input.set_horizon_layout(ui.ui.options.key_layout.unwrap_or_default());
+            }
             input.activate_horizon(true);
         }
         if let Some(ui) = self.horizon.ui.as_ref() {
@@ -266,6 +270,10 @@ impl<H: Host> ClientShell<H> {
             ui.abuse_response(code);
         }
         if let Some(input) = self.shared.input.as_mut() {
+            // The key layout chosen in Settings, or by a new player's answer.
+            if input.set_horizon_layout(ui.ui.options.key_layout.unwrap_or_default()) {
+                self.horizon.keys.invalidate();
+            }
             // The key bindings page: what it asked last frame, the key it waits for, and the
             // bindings as they are now.
             self.horizon
@@ -397,6 +405,14 @@ impl<H: Host> Shell for ClientShell<H> {
                 }
                 if button == pyreal_input::keys::MouseButton::Right {
                     cx.note_right_release(dragged);
+                }
+                let index = match button {
+                    pyreal_input::keys::MouseButton::Left => Some(0),
+                    pyreal_input::keys::MouseButton::Right => Some(1),
+                    _ => None,
+                };
+                if let (Some(ui), Some(i)) = (self.horizon.ui.as_mut(), index) {
+                    ui.note_release(i, dragged);
                 }
             }
             match gate {
@@ -574,6 +590,7 @@ impl<H: Host> Shell for ClientShell<H> {
         notices: UiNotices,
     ) {
         service_journal(cx);
+        cx.service_kept_appraisals();
         self.bring_up(cx);
         self.reread_files_when_patched(cx);
         self.start_input_on_new_files(cx);
@@ -752,6 +769,14 @@ pub(crate) fn route_host_event<H: Host>(
 ) {
     use pyreal_input::host::HostEvent;
     if let Some(lifecycle) = crate::platform::window::lifecycle(event) {
+        // The modifiers' own copies go with the focus, whatever releases the host sent first.
+        if matches!(event, HostEvent::Focused(false)) {
+            shell.plugins.modifiers = (false, false, false);
+            shell.shared.devices.alt_down = false;
+            if let Some(ui) = shell.horizon.ui.as_mut() {
+                ui.focus_lost();
+            }
+        }
         cx.window_event(shell, &lifecycle, time_ms);
         if let Some(input) = shell.shared.input.as_mut() {
             for m in pyreal_client_runtime::pump::Pump::map_window_event(&lifecycle) {

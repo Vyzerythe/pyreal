@@ -22,12 +22,24 @@ pub struct SessionStart {
     pub plugin_policy: Option<String>,
 }
 
+impl SessionStart {
+    /// The account without the password `account:password` carries when there is none apart.
+    #[must_use]
+    pub fn account_name(&self) -> &str {
+        if self.password.is_empty() {
+            self.account.split(':').next().unwrap_or(&self.account)
+        } else {
+            &self.account
+        }
+    }
+}
+
 impl std::fmt::Debug for SessionStart {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("SessionStart")
             .field("host", &self.host)
             .field("port", &self.port)
-            .field("account", &self.account)
+            .field("account", &self.account_name())
             .field("password", &"***")
             .field("dat_dir", &self.dat_dir)
             .field("classic_dat_dir", &self.classic_dat_dir)

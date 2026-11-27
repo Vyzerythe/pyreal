@@ -678,6 +678,54 @@ fn numbers_fade_with_distance_and_over_a_name_not_shown_are_not_drawn() {
     assert_eq!(alpha(59.9), None, "gone where names are");
 }
 
+#[test]
+fn numbers_over_the_selection_stay_whole_at_any_distance() {
+    // The strongest alpha and the height of the number drawn over a body `distance` metres off.
+    let drawn = |distance: f32, selected: bool| {
+        let mut h = Harness::with_built_in_art();
+        let mut state = fight();
+        state.target = None;
+        state.nameplates = vec![plate(
+            DRUDGE,
+            "Drudge Skulker",
+            (700.0, 420.0),
+            distance,
+            selected,
+        )];
+        state.new_chat = vec![chat(
+            text_type::MAGIC,
+            "You scorch Drudge Skulker for 66 points with Flame Bolt IV.",
+        )];
+        h.frame(&state);
+        state.new_chat.clear();
+        for _ in 0..20 {
+            h.frame(&state);
+        }
+        let a = h.list.anchored.iter().filter(|a| a.id == DRUDGE).nth(1)?;
+        let quads = &h.list.quads[a.quads.clone()];
+        let alpha = quads.iter().map(|q| q.colour >> 24).max()?;
+        let top = quads.iter().map(|q| q.dst.y).fold(f32::MAX, f32::min);
+        let bottom = quads
+            .iter()
+            .map(|q| q.dst.bottom())
+            .fold(f32::MIN, f32::max);
+        Some((alpha, bottom - top))
+    };
+    let near = drawn(5.0, true).expect("drawn near");
+    let far = drawn(59.9, true).expect("the selection's number drawn far off");
+    assert_eq!(far.0, near.0, "the same alpha far off");
+    assert!(
+        (far.1 - near.1).abs() < 0.5,
+        "the same size: {far:?} vs {near:?}"
+    );
+    let faded = drawn(48.0, false).expect("drawn over another body further off");
+    let whole = drawn(5.0, false).expect("drawn over another body near");
+    assert!(
+        faded.0 < whole.0 && faded.1 < whole.1,
+        "{faded:?} fades from {whole:?}"
+    );
+}
+
 /// Not a claim: what the numbers cost a HUD frame in a fight with ten creatures, printed as the
 /// mean microseconds a frame with them off, on in a fight, and on with every creature's stack
 /// full. Run it in release under `cargo xtask lock --quiet --`.

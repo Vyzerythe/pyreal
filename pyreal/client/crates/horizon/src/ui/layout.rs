@@ -443,6 +443,9 @@ pub fn element_title(name: &str) -> String {
         "gil" => "Currency",
         "menu" => "Main Menu",
         "tracker" => crate::ui::panels::tracker::TITLE,
+        "ownbars" => "Player Vitality Bars",
+        "xp-tracker" => crate::ui::panels::xp_tracker::TITLE,
+        "counts" => crate::ui::panels::item_counts::TITLE,
         other => other,
     }
     .to_owned()

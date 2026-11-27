@@ -321,3 +321,31 @@ fn alt_and_enter_switch_full_screen_and_neither_ask_to_log_in_nor_stay_in_a_text
     );
     assert!(front.frame_input.keys.contains(&vk::ENTER));
 }
+
+#[test]
+fn a_focus_loss_leaves_no_modifier_held_in_the_interface() {
+    use pyreal_input::host::HostEvent;
+    use pyreal_input::keys::Key;
+    let mut front = pyreal_horizon::runtime::HorizonFrontEnd::new(
+        std::sync::Arc::new(pyreal_horizon::art::Art::empty()),
+        HorizonOptions::default(),
+        None,
+    );
+    for key in [Key::CONTROL_LEFT, Key::new(0xA0, 0x2A)] {
+        front.host_event(
+            &HostEvent::KeyboardInput {
+                key,
+                pressed: true,
+                text: None,
+            },
+            0,
+        );
+    }
+    front.host_event(&HostEvent::ModifiersChanged { alt: true }, 0);
+    let f = &front.frame_input;
+    assert!(f.ctrl && f.shift && f.alt);
+    // Let go of away from the window, which sends no release.
+    front.focus_lost();
+    let f = &front.frame_input;
+    assert!(!f.ctrl && !f.shift && !f.alt, "nothing held on return");
+}

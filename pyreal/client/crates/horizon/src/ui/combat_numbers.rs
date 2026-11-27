@@ -4,9 +4,9 @@
 //! of the damage the player deals takes its damage type's colour.
 //!
 //! Each number stands on the point over its body that a name stands on, so it follows the body,
-//! fades with distance as names do and is hidden behind the world. Numbers over one body stack
-//! upward, newest lowest, and never overlap. Settings switch them off, or each of outgoing damage,
-//! incoming damage and healing.
+//! fades with distance as names do (the selection's stay whole) and is hidden behind the world.
+//! Numbers over one body stack upward, newest lowest, and never overlap. Settings switch them off,
+//! or each of outgoing damage, incoming damage and healing.
 //!
 //! The game sends no damage line for the blow that kills, only a kill line, so a creature the
 //! player kills shows "Killed" instead. Periodic ticks on one body that come together show as
@@ -42,9 +42,6 @@ const RISE: f32 = 56.0;
 /// How far over the point a name stands on a number starts, in layout units: over the player's
 /// head, over a name, and over the selection's name and marker.
 const CLEARANCE: [f32; 3] = [10.0, 28.0, 62.0];
-
-/// The faintest a number over the selection fades with distance.
-const SELECTION_FADE: f32 = 0.4;
 
 /// Which switch a number answers to.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -142,11 +139,11 @@ pub const ROWS: [(&str, &str); 4] = [
         "Shows damage and healing as numbers that rise over the one who took them.",
     ),
     (
-        "Damage You Deal",
+        "Damage Dealt",
         "Shows the damage you deal over what you hit, and when it evades or resists.",
     ),
     (
-        "Damage You Take",
+        "Damage Received",
         "Shows the damage you take over your character, and when you evade or resist.",
     ),
     (
@@ -892,7 +889,7 @@ impl CombatNumbers {
         ids.sort_unstable();
         ids.dedup();
         for id in ids {
-            // Over the player, or over a body whose name shows, at its fade.
+            // Over the player or the selection, whole, or over a body whose name shows, at its fade.
             let (at, fade, clear) = if Some(id) == player {
                 ((p.screen.0 / 2.0, p.screen.1 * 0.45), 1.0, CLEARANCE[0])
             } else {
@@ -900,8 +897,7 @@ impl CombatNumbers {
                     continue;
                 };
                 if plate.selected {
-                    let fade = plate.nearness.max(SELECTION_FADE);
-                    ((plate.x, plate.y), fade, CLEARANCE[2])
+                    ((plate.x, plate.y), 1.0, CLEARANCE[2])
                 } else {
                     ((plate.x, plate.y), plate.nearness, CLEARANCE[1])
                 }

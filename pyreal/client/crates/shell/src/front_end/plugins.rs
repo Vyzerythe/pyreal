@@ -13,7 +13,7 @@ use crate::platform::host::Host;
 #[derive(Debug, Default)]
 pub(crate) struct PluginSurface {
     /// Which of Ctrl, Shift and Alt are held, for the plugins' hotkeys.
-    modifiers: (bool, bool, bool),
+    pub(super) modifiers: (bool, bool, bool),
     /// The plugin host's windows as the interface keeps them.
     views: ViewCache,
     /// Which of the plugins' world labels the world hides, from the depth at their anchors.
@@ -317,8 +317,11 @@ impl<H: Host> ClientShell<H> {
             let _ = ui.take_plugin_inputs();
             ui.set_plugins(pyreal_horizon::ui::plugins::PluginFrame::default());
             ui.set_retail_ui(&[]);
+            ui.set_world_policy(&pyreal_plugin_api::WorldPolicy::unpublished());
             return;
         };
+        // The world's policy also says which of the client's own features it turns off.
+        ui.set_world_policy(host.policy());
         for input in ui.take_plugin_inputs() {
             deliver(host, input);
         }

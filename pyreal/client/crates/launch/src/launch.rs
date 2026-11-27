@@ -57,6 +57,15 @@ pub struct LaunchPlan {
     pub plugins: Vec<PathBuf>,
     /// The world's status address, where the client finds what the world publishes.
     pub world_status: Option<String>,
+    /// GDLE's form: the password goes inside the account, `account:password`, as auth type 1
+    /// ([`LaunchPlan::login`]).
+    pub password_in_account: bool,
+}
+
+/// Whether `world` takes the password inside the account: a GDLE world, which reads the separate
+/// password past its end, unless it speaks the 1999 wire, whose login has its own form.
+fn password_in_account(world: &World) -> bool {
+    world.emulator == crate::world::Emulator::Gdle && !world.speaks_1999()
 }
 
 /// What the plan is built from.
@@ -199,12 +208,25 @@ pub fn plan(req: &LaunchRequest<'_>) -> Result<LaunchPlan, PlanError> {
             .status_url
             .clone()
             .filter(|u| crate::direct::is_status_url(u)),
+        password_in_account: password_in_account(req.world),
     })
 }
 
 impl LaunchPlan {
+    /// The account and password the client logs in with, given the `password`: on a world that
+    /// takes it inside the account, `account:password` and none apart.
+    #[must_use]
+    pub fn login(&self, password: &str) -> (String, String) {
+        if self.password_in_account {
+            (format!("{}:{password}", self.account), String::new())
+        } else {
+            (self.account.clone(), password.to_owned())
+        }
+    }
+
     /// The plan as the client's command line, the password left out: the form a run by hand
-    /// takes, after `-v <password>`.
+    /// takes, after `-v <password>`, or with `:<password>` after the account on a world that
+    /// takes it there.
     #[must_use]
     pub fn args(&self) -> Vec<String> {
         let mut args = vec![
@@ -240,9 +262,13 @@ impl LaunchPlan {
     #[must_use]
     pub fn redacted(&self) -> String {
         let mut out = format!("{} ({}:{})", self.world_name, self.host, self.port);
-        for a in self.args() {
+        for (i, a) in self.args().into_iter().enumerate() {
             out.push(' ');
-            out.push_str(&quote(&a));
+            if i == 1 && self.password_in_account {
+                out.push_str(&quote(&format!("{a}:***")));
+            } else {
+                out.push_str(&quote(&a));
+            }
         }
         out
     }
@@ -420,6 +446,33 @@ mod tests {
                 "5:0002def7fefff700"
             ]
         );
+    }
+
+    /// A GDLE world takes the password inside the account; every other world, and a GDLE world
+    /// of the 1999 wire, takes it apart. The plan and its logged form never carry it.
+    #[test]
+    fn a_gdle_world_takes_the_password_inside_the_account() {
+        let p = plan(&req(&world(Emulator::Gdle))).unwrap();
+        assert!(p.password_in_account);
+        assert_eq!(p.login("Pw"), ("player:Pw".to_owned(), String::new()));
+        assert_eq!(p.account, "player", "the plan keeps the bare account");
+        assert_eq!(p.args()[..2], ["-a", "player"]);
+        let shown = p.redacted();
+        assert!(shown.contains(" -a player:*** -h "), "{shown}");
+        assert!(!shown.contains("Pw"), "{shown}");
+
+        for emu in [Emulator::Ace, Emulator::Empyrean] {
+            let p = plan(&req(&world(emu))).unwrap();
+            assert!(!p.password_in_account);
+            assert_eq!(p.login("Pw"), ("player".to_owned(), "Pw".to_owned()));
+            assert!(p.redacted().contains(" -a player -h "), "{}", p.redacted());
+        }
+
+        let mut w1999 = world(Emulator::Gdle);
+        w1999.wire = Some(crate::world::WIRE_1999.into());
+        let p = plan(&req(&w1999)).unwrap();
+        assert!(!p.password_in_account, "the 1999 wire has its own login");
+        assert_eq!(p.login("Pw"), ("player".to_owned(), "Pw".to_owned()));
     }
 
     #[test]

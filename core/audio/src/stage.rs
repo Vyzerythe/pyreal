@@ -18,11 +18,14 @@
 //!   with its seam crossfaded and fades with the terrain's share ([`Stage::loop_volume`]).
 //! * **The sliders as they read.** Each category's own volume is applied once, live, to what is
 //!   already playing; the interface sounds follow the interface slider.
+//! * **No pile-up.** The same sound from the same place started within [`COLLAPSE`] of itself is
+//!   heard once, at the louder volume; no sound plays more than [`SAME_KIND`] times at once; and a
+//!   limiter holds the mix under [`LIMIT`], leaving anything below it untouched.
 
 use std::collections::BTreeMap;
 
 use pyreal_primitives::num::math::{cosf, powf, sinf};
-use pyreal_primitives::Vec3;
+use pyreal_primitives::{DataId, Vec3};
 
 use crate::prefs::{Category, Prefs, SoundFeatures};
 use crate::voices::{lowpass_share, Mixer, Source, VoiceId, VoiceSettings};
@@ -54,6 +57,23 @@ const LOOP_FADE: f32 = 1.5;
 const SEAM: f64 = 0.25;
 /// A constant ambient sound loops when its recording is at least this share of its interval.
 pub const LOOP_SHARE: f64 = 0.8;
+/// Seconds within which the same sound from the same place is started only once.
+pub const COLLAPSE: f64 = 0.05;
+/// The most voices one sound plays in at once.
+pub const SAME_KIND: usize = 4;
+/// The mix's ceiling: the limiter brings louder moments down to it.
+pub const LIMIT: f32 = 0.95;
+/// Seconds the limiter takes to let go of most of its hold.
+const LIMIT_RELEASE: f32 = 0.25;
+/// Metres within which two placed sounds with no object are the same place.
+const SAME_PLACE: f32 = 1.0;
+
+/// Which sound a voice plays, for collapsing repeats: a sound table's type, or a wave.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Kind {
+    Type(DataId, u32),
+    Wave(DataId),
+}
 
 /// What made a sound, for the room it is given and whether it may give way.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -154,6 +174,12 @@ pub struct StageStats {
     pub loops: u64,
     /// Sounds too far off or too quiet to be heard, never started.
     pub unheard: u64,
+    /// Sounds heard as one with the same sound started from the same place just before.
+    pub collapsed: u64,
+    /// Sounds not started because [`SAME_KIND`] voices already played them.
+    pub crowded: u64,
+    /// Mixed blocks the limiter brought down.
+    pub limited: u64,
 }
 
 /// What [`Stage::play`] is asked to play.
@@ -169,6 +195,8 @@ pub struct Play {
     pub emitter: Option<u32>,
     /// The constant ambient sound it loops for.
     pub loop_key: Option<usize>,
+    /// Which sound it is; `None` is never collapsed or counted against [`SAME_KIND`].
+    pub kind: Option<Kind>,
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -202,6 +230,7 @@ pub struct Stage {
     scratch: Vec<f32>,
     send: Vec<f32>,
     order: u64,
+    limiter: Limiter,
     pub stats: StageStats,
 }
 
@@ -220,6 +249,7 @@ impl Stage {
             scratch: Vec::new(),
             send: Vec::new(),
             order: 0,
+            limiter: Limiter::new(rate),
             stats: StageStats::default(),
         }
     }
@@ -335,6 +365,23 @@ impl Stage {
         }
         self.forget_ended();
         let looping = play.loop_key.is_some();
+        if !looping {
+            if let Some(kind) = play.kind {
+                if self.collapse(kind, &play) {
+                    self.stats.collapsed += 1;
+                    return true;
+                }
+                let same = self
+                    .meta
+                    .values()
+                    .filter(|m| m.play.kind == Some(kind))
+                    .count();
+                if same >= SAME_KIND {
+                    self.stats.crowded += 1;
+                    return false;
+                }
+            }
+        }
         let fade = if looping { 0.0 } else { 1.0 };
         let mut meta = Meta {
             play,
@@ -394,6 +441,34 @@ impl Stage {
         }
         self.stats.started += 1;
         self.stats.most = self.stats.most.max(self.mixer.active());
+        true
+    }
+
+    /// Whether `play` is heard as one with a voice of the same `kind` from the same place started
+    /// within [`COLLAPSE`]; that voice takes the louder of the two volumes.
+    fn collapse(&mut self, kind: Kind, play: &Play) -> bool {
+        let rate = |id: &VoiceId| self.mixer.source(*id).map_or(1, Source::rate).max(1);
+        let fresh: Vec<VoiceId> = self
+            .meta
+            .iter()
+            .filter(|(id, m)| {
+                m.play.kind == Some(kind)
+                    && m.play.loop_key.is_none()
+                    && m.play.class == play.class
+                    && same_place(&m.play, play)
+                    && self
+                        .mixer
+                        .position(**id)
+                        .is_some_and(|p| p / f64::from(rate(id)) < COLLAPSE)
+            })
+            .map(|(id, _)| *id)
+            .collect();
+        let Some(id) = fresh.first() else {
+            return false;
+        };
+        if let Some(m) = self.meta.get_mut(id) {
+            m.play.volume = m.play.volume.max(play.volume);
+        }
         true
     }
 
@@ -544,6 +619,9 @@ impl Stage {
         self.send.resize(frames * 2, 0.0);
         self.mixer.mix_with_send(&mut self.scratch, &mut self.send);
         self.reverb.process(&self.send, &mut self.scratch);
+        if self.limiter.process(&mut self.scratch) {
+            self.stats.limited += 1;
+        }
         if muted {
             return;
         }
@@ -556,6 +634,67 @@ impl Stage {
                 out[f * channels + 1] += r;
             }
         }
+    }
+}
+
+/// Whether two sounds come from the same place: the same object, or with no object, both from the
+/// listener's centre or within [`SAME_PLACE`] of each other.
+fn same_place(a: &Play, b: &Play) -> bool {
+    if a.emitter != b.emitter {
+        return false;
+    }
+    if a.emitter.is_some() {
+        return true;
+    }
+    match (a.at, b.at) {
+        (None, None) => true,
+        (Some(p), Some(q)) => Vec3::new(p.x - q.x, p.y - q.y, p.z - q.z).magnitude() <= SAME_PLACE,
+        _ => false,
+    }
+}
+
+/// A peak limiter on the mix: it follows the louder side's peak at once and lets go over
+/// [`LIMIT_RELEASE`], and brings the mix down only while that peak is over [`LIMIT`].
+#[derive(Debug)]
+struct Limiter {
+    peak: f32,
+    release: f32,
+}
+
+impl Limiter {
+    fn new(rate: u32) -> Self {
+        #[allow(clippy::cast_precision_loss)] // a sample rate
+        let frames = LIMIT_RELEASE * rate.max(1) as f32;
+        Self {
+            peak: 0.0,
+            release: pyreal_primitives::num::math::expf(-1.0 / frames),
+        }
+    }
+
+    /// Bring the interleaved stereo `mix` under [`LIMIT`]; whether any of it had to be.
+    fn process(&mut self, mix: &mut [f32]) -> bool {
+        let mut held = false;
+        for f in mix.as_chunks_mut::<2>().0 {
+            let p = f[0].abs().max(f[1].abs());
+            self.peak = if p >= self.peak {
+                p
+            } else {
+                p.max(self.peak * self.release)
+            };
+            if !self.peak.is_finite() {
+                self.peak = 0.0;
+                f[0] = 0.0;
+                f[1] = 0.0;
+                continue;
+            }
+            if self.peak > LIMIT {
+                let g = LIMIT / self.peak;
+                f[0] = (f[0] * g).clamp(-LIMIT, LIMIT);
+                f[1] = (f[1] * g).clamp(-LIMIT, LIMIT);
+                held = true;
+            }
+        }
+        held
     }
 }
 
@@ -760,6 +899,7 @@ mod tests {
             class: Class::World,
             emitter: None,
             loop_key: None,
+            kind: None,
         }
     }
 
@@ -1105,6 +1245,185 @@ mod tests {
                 "{name}: {frames} frames, {blocks} blocks, {underruns} underruns ({share:.2}%)"
             );
         }
+    }
+
+    fn kind(n: u32) -> Option<Kind> {
+        Some(Kind::Type(DataId(0x2000_0001), n))
+    }
+
+    fn peak(out: &[f32]) -> f32 {
+        out.iter().fold(0.0f32, |m, v| m.max(v.abs()))
+    }
+
+    /// A hundred of the same sound started at once from the same body are heard as one, and the
+    /// mix stays under the ceiling.
+    #[test]
+    fn a_burst_of_the_same_sound_is_heard_once_and_stays_under_the_ceiling() {
+        let mut s = Stage::new(48_000);
+        let p = Prefs::default();
+        let loud = Source::mono(vec![0.9; 4800].into(), 48_000);
+        let play = Play {
+            emitter: Some(7),
+            kind: kind(84),
+            ..at(1.0, 0.0)
+        };
+        for _ in 0..100 {
+            assert!(s.play(&loud, play, &p));
+        }
+        assert_eq!(s.active(), 1);
+        assert_eq!(s.stats.collapsed, 99);
+        // Five other sounds at once go over full scale together; the limiter holds them.
+        for n in 0..5 {
+            assert!(s.play(
+                &loud,
+                Play {
+                    kind: kind(90 + n),
+                    ..play
+                },
+                &p
+            ));
+        }
+        let mut out = vec![0.0f32; 2 * 4800];
+        s.mix(&mut out, 2, false);
+        assert!(peak(&out) <= LIMIT, "{}", peak(&out));
+        assert!(s.stats.limited > 0);
+    }
+
+    /// A collapsed repeat that is louder raises the one voice to its volume, never above it.
+    #[test]
+    fn a_louder_repeat_takes_the_louder_volume() {
+        let mut s = Stage::new(48_000);
+        let p = Prefs::default();
+        let quiet = Play {
+            volume: 0.25,
+            emitter: Some(7),
+            kind: kind(84),
+            ..at(1.0, 0.0)
+        };
+        assert!(s.play(&tone(), quiet, &p));
+        assert!(s.play(
+            &tone(),
+            Play {
+                volume: 0.5,
+                ..quiet
+            },
+            &p
+        ));
+        assert!(s.play(
+            &tone(),
+            Play {
+                volume: 0.4,
+                ..quiet
+            },
+            &p
+        ));
+        let m = s.meta.values().next().expect("playing");
+        assert_eq!(s.active(), 1);
+        assert_eq!(m.play.volume, 0.5);
+    }
+
+    /// One sound alone comes out as it went in: no collapse and no limiter touches it.
+    #[test]
+    fn one_sound_alone_is_unchanged() {
+        let mut s = Stage::new(48_000);
+        let p = Prefs::default();
+        let play = Play {
+            at: None,
+            kind: kind(84),
+            ..at(0.0, 0.0)
+        };
+        assert!(s.play(&tone(), play, &p));
+        let mut out = vec![0.0f32; 2 * 4800];
+        s.mix(&mut out, 2, false);
+        assert!(out.iter().all(|v| *v == 0.5), "the tone was changed");
+        assert_eq!(s.stats.limited, 0);
+        assert_eq!(s.stats.collapsed, 0);
+    }
+
+    /// The same sound started again after the collapse window plays again, up to its voice
+    /// limit; the next is not started and is counted.
+    #[test]
+    fn the_same_sound_plays_in_at_most_its_voice_limit() {
+        let mut s = Stage::new(48_000);
+        let p = Prefs::default();
+        let long = Source::mono(vec![0.1; 96_000].into(), 48_000);
+        let play = Play {
+            emitter: Some(7),
+            kind: kind(84),
+            ..at(1.0, 0.0)
+        };
+        let mut block = vec![0.0f32; 2 * 4800];
+        for _ in 0..10 {
+            s.play(&long, play, &p);
+            block.fill(0.0);
+            s.mix(&mut block, 2, false);
+        }
+        assert_eq!(s.active(), SAME_KIND);
+        assert_eq!(s.stats.crowded, 10 - SAME_KIND as u64);
+        assert_eq!(s.stats.collapsed, 0);
+        // Another sound still finds room.
+        assert!(s.play(
+            &long,
+            Play {
+                kind: kind(85),
+                ..play
+            },
+            &p
+        ));
+    }
+
+    /// The same sound from two objects at once is two sounds; so is a sound with no kind.
+    #[test]
+    fn the_same_sound_from_two_objects_is_heard_twice() {
+        let mut s = Stage::new(48_000);
+        let p = Prefs::default();
+        let a = Play {
+            emitter: Some(7),
+            kind: kind(84),
+            ..at(1.0, 0.0)
+        };
+        assert!(s.play(&tone(), a, &p));
+        assert!(s.play(
+            &tone(),
+            Play {
+                emitter: Some(8),
+                ..a
+            },
+            &p
+        ));
+        assert!(s.play(&tone(), Play { kind: None, ..a }, &p));
+        assert!(s.play(&tone(), Play { kind: None, ..a }, &p));
+        assert_eq!(s.active(), 4);
+        assert_eq!(s.stats.collapsed, 0);
+    }
+
+    /// A single sound loud enough to clip is brought under the ceiling, and the limiter lets go
+    /// once it has passed.
+    #[test]
+    fn the_limiter_holds_a_clipping_sound_and_lets_go() {
+        let mut s = Stage::new(48_000);
+        let p = Prefs::default();
+        let loud = Play {
+            at: None,
+            volume: 3.0,
+            ..at(0.0, 0.0)
+        };
+        assert!(s.play(&tone(), loud, &p));
+        let mut out = vec![0.0f32; 2 * 4800];
+        s.mix(&mut out, 2, false);
+        assert!((peak(&out) - LIMIT).abs() < 1e-6, "{}", peak(&out));
+        // Long after, a quiet sound passes untouched.
+        let mut quiet = vec![0.0f32; 2 * 48_000];
+        s.mix(&mut quiet, 2, false);
+        let soft = Play {
+            at: None,
+            volume: 0.2,
+            ..at(0.0, 0.0)
+        };
+        assert!(s.play(&tone(), soft, &p));
+        let mut out = vec![0.0f32; 2 * 4800];
+        s.mix(&mut out, 2, false);
+        assert!(out.iter().all(|v| (*v - 0.1).abs() < 1e-7), "{}", out[0]);
     }
 
     /// A sound just above or below the listener is placed by how far off to the side it is, not

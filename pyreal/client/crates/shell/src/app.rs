@@ -415,7 +415,7 @@ impl<H: Host> App<H> {
             .map_err(|e| StartupError::Device {
                 cause: format!("graphics engine: {e}"),
             })?;
-        tracing::info!("graphics engine on {}", r.adapter_name());
+        tracing::info!("graphics engine on {} ({})", r.adapter_name(), r.backend());
         Ok(r)
     }
 
@@ -710,7 +710,9 @@ impl<H: Host> App<H> {
             let (stage, (pool_started, pool_dropped)) = audio.engine_stats();
             tracing::info!(target: "pyreal_client",
                 "sound engine -- {}, {} sound(s) started, {} dropped, {} gave way, {} at most at \
-                 once, {} loop(s), {} out of earshot; the original's pool started {} and dropped {}",
+                 once, {} loop(s), {} out of earshot, {} heard as one with a repeat, {} past one \
+                 sound's voice limit, {} block(s) limited; the original's pool started {} and \
+                 dropped {}",
                 audio.style().word(),
                 stage.started,
                 stage.dropped,
@@ -718,6 +720,9 @@ impl<H: Host> App<H> {
                 stage.most,
                 stage.loops,
                 stage.unheard,
+                stage.collapsed,
+                stage.crowded,
+                stage.limited,
                 pool_started,
                 pool_dropped
             );

@@ -39,6 +39,7 @@ pub mod dispatch;
 pub mod error;
 pub mod fire;
 pub mod gamepad;
+pub mod held;
 pub mod host;
 pub mod keyfile;
 pub mod keymap;

@@ -28,13 +28,20 @@ differ in *how* it is heard.
   - A constant ambient sound whose recording fills at least 80% of its interval loops with a
     crossfaded seam and fades with the terrain's share.
   - Each slider is applied once, live; interface sounds follow the interface slider.
+  - No pile-up. The same sound from the same object (or the same spot) started again within 50 ms
+    joins the voice already playing it, at the louder of the two volumes: a sound table's type
+    counts as one sound whichever row it picked. One sound plays in at most four voices; a fifth
+    is not started. A peak limiter holds the mix at 0.95 of full scale and leaves anything quieter
+    untouched. Wielding an item with 148 spells sends 143 landing sounds in one instant; before
+    this they summed to 33 times full scale.
 
 Waves are decoded once at their own rate (`wave::decode_native`); the original's 11 kHz copy is
 made from that only while Original is chosen (`wave::retail_sample`).
 Decoding happens with the mixer's lock let go, so the device thread never waits on it.
 
 The run report's `sound engine --` line gives the engine, sounds started, dropped, given way, the
-most at once, loops and those out of earshot, and how many the original's pool started and
+most at once, loops, those out of earshot, those heard as one with a repeat, those past one sound's
+voice limit and the blocks the limiter brought down, and how many the original's pool started and
 dropped.
 
 ## What feeds the sound
