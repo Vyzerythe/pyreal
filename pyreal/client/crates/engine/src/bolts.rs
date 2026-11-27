@@ -78,6 +78,8 @@ const SPLITS: u32 = 5;
 const FORK_SPLITS: u32 = 4;
 /// A piece's width marking it as the wide glow's only.
 pub const GLOW_ONLY: f32 = -1.0;
+/// A spell's arc's wide glow, a share of a strike's.
+const ARC_GLOW: f32 = 0.2;
 /// How many pieces a channel's wide glow is drawn along.
 const GLOW_PIECES: usize = 4;
 
@@ -142,6 +144,9 @@ pub struct Strike {
     pub life: f32,
     pub body: usize,
     pub strength: f32,
+    /// A spell's arc ([`crate::spell_lightning::flicker`]): bright through its life, flickering,
+    /// rather than a cloud's strokes.
+    pub crackle: bool,
 }
 
 /// A small generator of its own, so a strike grows the same way from its seed.
@@ -208,9 +213,27 @@ impl Strike {
             },
         )
         .normalize_or(Vec3::NEG_Z);
+        Self::branch(&mut rng, start, dir, len, colour)
+    }
+
+    /// A spell's arc ([`crate::spell_lightning`]) seeded `seed` from `start` (relative to its
+    /// body) along `dir`, `len` metres, forking as a strike does.
+    #[must_use]
+    pub fn arc(seed: u32, start: Vec3, dir: Vec3, len: f32, colour: Vec3) -> Self {
+        let mut rng = Rng(seed.wrapping_mul(0x9E37_79B9) | 1);
+        let mut s = Self::branch(&mut rng, start, dir.normalize_or(Vec3::NEG_Z), len, colour);
+        // In open air, with no cloud to scatter it, its wide glow is a faint haze.
+        for p in s.pieces.iter_mut().filter(|p| p.width == GLOW_ONLY) {
+            p.share *= ARC_GLOW;
+        }
+        s
+    }
+
+    /// The channel from `start` along `dir`, `len` metres, with its forks.
+    fn branch(rng: &mut Rng, start: Vec3, dir: Vec3, len: f32, colour: Vec3) -> Self {
         let end = start + dir * len;
         let mut pieces = Vec::new();
-        let main = channel(&mut rng, start, end, splits(len, SPLITS));
+        let main = channel(rng, start, end, splits(len, SPLITS));
         for w in main.windows(2) {
             pieces.push(Piece {
                 a: w[0],
@@ -240,7 +263,7 @@ impl Strike {
                 let left = 1.0 - k as f32 / n as f32;
                 let flen = len * left * (0.25 + 0.3 * rng.next());
                 let fpath = channel(
-                    &mut rng,
+                    rng,
                     path[k],
                     path[k] + fdir * flen,
                     splits(flen, FORK_SPLITS - depth),
@@ -266,6 +289,7 @@ impl Strike {
             life: STRIKE_LEAST,
             body: 0,
             strength: 1.0,
+            crackle: false,
         }
     }
 }

@@ -647,7 +647,7 @@ impl MotionDriver {
     /// translucency (the physics description's), so a ramp ending at 0 leaves a shadow at its 0.5.
     fn process_fp_hook(&mut self, kind: FpHookKind, v: f32, part: u32) {
         match kind {
-            FpHookKind::Scaling => self.set_scale_internal(v),
+            FpHookKind::Scaling => self.set_scale_static(v),
             // The deferred-script arm -- short, and both of its guards matter:
             //
             // ```text
@@ -707,29 +707,32 @@ impl MotionDriver {
         );
     }
 
-    /// Set both the driver scale and the part-array scale `(s, s, s)`.
-    ///
-    /// Collision spheres and attack geometry use the physics object's scale, while this
-    /// driver and its part array retain the animation-side values. The physics-side scale
-    /// therefore also has to cross the seam as an event. Without it, physics scale would be
-    /// written only from object descriptions, and a `ScaleHook` would change how big an object
-    /// looked without changing its collision size.
+    /// Set the driver scale and the part-array scale `(s, s, s)`: how big the object is drawn.
+    /// Collision keeps the physics object's own scale.
     fn set_scale_internal(&mut self, v: f32) {
         self.scale = v;
         self.part_array
             .set_scale_internal(pyreal_primitives::Vec3::new(v, v, v));
+    }
+
+    /// A scaling ramp's step: the drawn scale and the physics object's, which collision and
+    /// attack geometry read and which therefore crosses the seam as an event.
+    fn set_scale_static(&mut self, v: f32) {
+        self.set_scale_internal(v);
         self.events.push(AnimEvent::SetScale(v));
     }
 
     /// The scale ramp uses the same `0.0002` split as the six visual ramps: a shorter
-    /// duration applies `end` immediately; otherwise it creates a scaling hook.
+    /// duration applies `end` to the part array only, so the object is drawn at the new size
+    /// and collides at its old one; otherwise it creates a scaling hook, whose steps set both.
     ///
     /// The ramp starts at the object's **current** scale, ends at `end`, and carries
     /// `user_data = 0`.
     ///
     /// Measured over the retail dats: **122 shipped `SCALE` hooks,
-    /// all in physics scripts, and every one of them carries `time == 0`** — so the ramp arm is
-    /// written because the instruction is there, not because anything ships that takes it.
+    /// all in physics scripts, and every one of them carries `time == 0`** — so no shipped hook
+    /// changes a collision size. Every ring projectile's default script doubles it this way, and
+    /// the server spaces a ring's pieces around the caster by their sent scale.
     fn set_scale(&mut self, end: f32, time: f32) {
         if time < pyreal_primitives::num::consts::EPSILON {
             self.set_scale_internal(end);
@@ -1457,6 +1460,53 @@ mod tests {
     /// same buffer.
     /// A hook whose time is NaN (bad data) finishes at its end value on its first step rather
     /// than running for ever.
+    /// A scale hook with no duration resizes the drawing and leaves the collision scale alone;
+    /// a ramp's steps carry the scale to physics too.
+    #[test]
+    fn only_a_scaling_ramp_changes_the_collision_scale() {
+        let mut d = driver_with_anim();
+        d.execute_hook(AnimHook::new(
+            0,
+            HookKind::Scale(pyreal_primitives::records::HookScale {
+                end: 2.0,
+                time: 0.0,
+            }),
+        ));
+        assert_eq!(d.scale, 2.0);
+        assert_eq!(d.part_array.scale, Vec3::new(2.0, 2.0, 2.0));
+        assert!(
+            !d.take_events()
+                .iter()
+                .any(|e| matches!(e, AnimEvent::SetScale(_))),
+            "an immediate scale hook reached physics"
+        );
+
+        d.cur_time = ServerTime(0.0);
+        d.execute_hook(AnimHook::new(
+            0,
+            HookKind::Scale(pyreal_primitives::records::HookScale {
+                end: 1.0,
+                time: 1.0,
+            }),
+        ));
+        let mut last = None;
+        for k in 1..=30 {
+            d.cur_time = ServerTime(f64::from(k) / 30.0);
+            d.update_fp_hooks();
+            for e in d.take_events() {
+                if let AnimEvent::SetScale(s) = e {
+                    last = Some(s);
+                }
+            }
+        }
+        assert_eq!(
+            last,
+            Some(1.0),
+            "the ramp ends with the collision scale at its end"
+        );
+        assert_eq!(d.scale, 1.0);
+    }
+
     #[test]
     fn an_fp_hook_with_a_nan_time_finishes() {
         for (start_time, duration) in [(f64::NAN, 1.0), (0.0, f64::NAN)] {

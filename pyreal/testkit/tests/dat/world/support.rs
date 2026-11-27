@@ -527,9 +527,10 @@ pub fn script_tick(
     d.take_events()
 }
 
-/// Play the shipped doubling script and answer the scale it asked for, the way the scene
-/// drains it. The premise -- that it doubles, on the spot -- is asserted here.
-pub fn scale_the_shipped_script_asks_for(store: &Arc<RetailDatStore>) -> f32 {
+/// Play the shipped doubling script the way the scene drains it, and answer the scale it draws
+/// the object at and whether it asked physics for a new collision scale. The premise -- that it
+/// doubles, on the spot -- is asserted here.
+pub fn play_the_shipped_doubling_script(store: &Arc<RetailDatStore>) -> (f32, bool) {
     use pyreal_assets::{Decode, HookData, PhysicsScript};
     use pyreal_dat::DbType;
 
@@ -563,46 +564,15 @@ pub fn scale_the_shipped_script_asks_for(store: &Arc<RetailDatStore>) -> f32 {
         "the shipped script queues"
     );
 
-    let mut out = None;
+    let mut raised = false;
     let mut t = 0.0;
     for _ in 0..30 {
         for e in script_tick(&mut d, t) {
-            if let pyreal_animation::AnimEvent::SetScale(s) = e {
-                assert!(out.is_none(), "the on-the-spot arm raised the event twice");
-                out = Some(s);
-            }
+            raised |= matches!(e, pyreal_animation::AnimEvent::SetScale(_));
         }
         t += 1.0 / 30.0;
     }
-    let s = out.expect("the shipped scale hook raised no event at all");
-    assert!(
-        (d.scale - s).abs() < 1e-6,
-        "the part-array half and the event disagree"
-    );
-    s
-}
-
-/// The ground everything in the scale scenarios stands on.
-pub const GROUND: f32 = 20.0;
-const SCALE_BLOCK: pyreal_primitives::LandblockId = pyreal_primitives::LandblockId(0xA9B4);
-
-pub fn flat_world() -> pyreal_physics::PhysicsWorld {
-    let mut land = pyreal_physics::StaticLandSource::linear();
-    for dx in -1_i32..=1 {
-        for dy in -1_i32..=1 {
-            #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
-            let id = pyreal_primitives::LandblockId::new((0xA9 + dx) as u8, (0xB4 + dy) as u8);
-            land.add_flat_block(id, 10);
-        }
-    }
-    pyreal_physics::PhysicsWorld::new(Arc::new(land))
-}
-
-fn cell_at(p: pyreal_primitives::Vec3) -> pyreal_primitives::CellId {
-    let mut c = SCALE_BLOCK.cell(1);
-    let mut o = p;
-    assert!(pyreal_physics::landdefs::adjust_to_outside(&mut c, &mut o));
-    c
+    (d.scale, raised)
 }
 
 fn walker_geometry() -> Arc<pyreal_physics::SetupGeometry> {
@@ -617,63 +587,6 @@ fn walker_geometry() -> Arc<pyreal_physics::SetupGeometry> {
         height: 1.0,
         ..pyreal_physics::SetupGeometry::default()
     })
-}
-
-/// The obstacle: one sphere sitting on the ground. Its sorting sphere is deliberately
-/// generous and the **same** in both arms -- an object's cell shadows are registered from it
-/// and scaling does not re-register them, so letting it differ would make the differential
-/// about bookkeeping rather than about the collision radius.
-fn obstacle_geometry() -> Arc<pyreal_physics::SetupGeometry> {
-    use pyreal_physics::geom::Sphere;
-    use pyreal_primitives::Vec3;
-    Arc::new(pyreal_physics::SetupGeometry {
-        spheres: vec![Sphere::new(Vec3::new(0.0, 0.0, 0.6), 0.6)],
-        sorting_sphere: Sphere::new(Vec3::new(0.0, 0.0, 0.6), 4.0),
-        radius: 0.6,
-        height: 1.2,
-        ..pyreal_physics::SetupGeometry::default()
-    })
-}
-
-pub fn spawn_walker(
-    w: &mut pyreal_physics::PhysicsWorld,
-    at: pyreal_primitives::Vec3,
-    per_substep: pyreal_primitives::Vec3,
-) -> pyreal_physics::PhysHandle {
-    use pyreal_primitives::{Frame, ObjectId, Position, Quat};
-    let h = w.create(ObjectId(1), walker_geometry(), true);
-    let cell = cell_at(at);
-    w.enter_cell(h, cell);
-    {
-        let o = w.get_mut(h).expect("the walker is live");
-        o.position = Position::new(cell, Frame::new(at, Quat::IDENTITY));
-        o.set_motion(Box::new(pyreal_physics::ScriptedMotion::new(
-            vec![Frame::new(per_substep, Quat::IDENTITY); 400],
-            true,
-        )));
-        o.transient_state.set_active_bit(true);
-        o.calc_acceleration();
-        o.update_time = 0.0;
-    }
-    w.calc_cross_cells(h, false);
-    h
-}
-
-pub fn place_obstacle(
-    w: &mut pyreal_physics::PhysicsWorld,
-    at: pyreal_primitives::Vec3,
-) -> pyreal_physics::PhysHandle {
-    use pyreal_primitives::{Frame, ObjectId, Position, Quat};
-    let h = w.create(ObjectId(9), obstacle_geometry(), false);
-    let cell = cell_at(at);
-    w.enter_cell(h, cell);
-    let frame = Frame::new(at, Quat::IDENTITY);
-    if let Some(o) = w.get_mut(h) {
-        o.set_frame(frame);
-        o.position = Position::new(cell, frame);
-    }
-    w.calc_cross_cells(h, true);
-    h
 }
 
 // ---------------------------------------------------------------------------------------

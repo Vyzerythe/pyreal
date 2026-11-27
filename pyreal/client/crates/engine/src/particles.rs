@@ -59,6 +59,9 @@ pub struct Sprite {
     pub fire: Option<Vec3>,
     /// It pictures light, a ball or a star, which a creature's particle is drawn as ([`Look::Glow`]).
     pub glow: Option<crate::glow::Glow>,
+    /// Its picture's alpha never falls to nought at its edge (a cloud's), so many of it show
+    /// faint squares: the picture loses that floor and its card fades at its rim ([`soft_edge`]).
+    pub soft: bool,
 }
 
 impl Sprite {
@@ -147,6 +150,27 @@ pub enum Look {
         tint: u16,
         mote: bool,
     },
+    /// A spell's flame's heat ([`crate::spell_fire`]): its core or an ember, a ball of light in
+    /// its colour (12 bits) at its strength.
+    Heat {
+        tint: u16,
+        strength: u8,
+    },
+    /// Haze bending what is behind it ([`crate::spell_haze`]): its kind (a ring, a shell, a void
+    /// ball or a void shell). Drawn with the ice; its transform carries its centre, radius and axis.
+    Haze {
+        kind: u8,
+    },
+}
+
+/// A spell's heat in `colour` at `strength` (0 to 1) ([`Look::Heat`]).
+fn heat(colour: Vec3, strength: f32) -> Look {
+    #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)] // 0 to 255
+    let strength = (strength.clamp(0.0, 1.0) * 255.0).round() as u8;
+    Look::Heat {
+        tint: crate::sparks::pack(colour),
+        strength,
+    }
 }
 
 /// Whether a look is laid over what is behind it whatever its picture: mist and dust.
@@ -161,8 +185,21 @@ pub const BLOB_RUN: usize = 255;
 /// A steam ball's reach over its scale (`puffs.wgsl`'s `PUFF_SIZE`).
 const PUFF_REACH: f32 = 0.85;
 
-/// A blood ball's radius a unit of its particle's scale, as `blobs.wgsl`'s `BLOOD_SIZE`.
+/// A blood ball's radius a unit of its particle's scale, as `blobs.wgsl`'s `BLOOD_SIZE`; any
+/// other liquid's, as its `BLOB_SIZE`.
 const BLOOD_SIZE: f32 = 0.28;
+const BLOB_SIZE: f32 = 0.42;
+/// An acid spell's, as `blobs.wgsl`'s `ACID_SIZE`.
+const ACID_SIZE: f32 = 0.1;
+
+/// A liquid ball's radius a unit of its particle's scale, by its kind.
+fn ball_size(kind: u8) -> f32 {
+    match kind {
+        1 => BLOOD_SIZE,
+        crate::spell_acid::KIND => ACID_SIZE,
+        _ => BLOB_SIZE,
+    }
+}
 /// Blood drips: each ball may start one a beat (seconds), one beat in `DRIP_ODDS`; a drop swells
 /// under its ball for `DRIP_HANG` s, then falls; its radius, metres; at most this many at once.
 const DRIP_BEAT: f64 = 0.8;
@@ -187,6 +224,9 @@ struct Drip {
     born: f64,
     floor: f32,
     hung: bool,
+    /// Its liquid's kind and the picture its ball drew.
+    kind: u8,
+    sprite: u32,
 }
 
 /// A number from 0 to 1 dealt by `h`.
@@ -276,6 +316,9 @@ pub struct Particles {
     /// Whether portals are drawn as a vortex with dust drawn into them ([`crate::gates`]); off,
     /// as retail draws their swirl. And the air the dust is in.
     pub portals: bool,
+    /// How the object being gathered comes into view or goes ([`crate::appear`]): its particles'
+    /// and lamps' share, and a portal's width.
+    pub show: crate::appear::Show,
     /// Whether the lighthouses' beacons are drawn as a magical white light ([`crate::beacons`]);
     /// off, as retail's added pictures.
     pub beacons: bool,
@@ -301,6 +344,9 @@ pub struct Particles {
     pub gathered: u32,
     /// The liquid balls in the instance list: the first and how many ([`Look::Blob`]).
     pub blobs: (u32, u32),
+    /// The heat hazes in the instance list, after the vapour: the first and how many
+    /// ([`Look::Haze`]).
+    pub hazes: (u32, u32),
     /// The vapour balls, after the liquid ([`Look::Puff`]).
     pub puffs: (u32, u32),
     /// Each run of vapour balls in `puffs` (first, how many) and how far its balls are on the
@@ -324,6 +370,13 @@ pub struct Particles {
     /// ([`crate::body_fire`]).
     pub fire_bodies: bool,
     pub fires: Vec<crate::body_fire::BodyFire>,
+    /// Spells' embers ([`crate::spell_fire::Ember`]), each with the picture whose card it is drawn
+    /// on; the puffs that shed one (by seed) and when; and when they were last stepped.
+    pub embers: Vec<crate::spell_fire::Ember>,
+    pub shed: HashMap<u32, f64>,
+    pub embers_at: f64,
+    /// Each bolt's core as last gathered (by body) and when, which gives its speed.
+    pub heads: HashMap<u32, (Vec3, f64)>,
     /// The lamps the creatures gathered since the last frame carry, each where its light is
     /// ([`crate::glow`]); lit and emptied by the frame.
     pub glow_lamps: Vec<crate::lamps::Lamp>,
@@ -378,6 +431,7 @@ impl Default for Particles {
             smoke: true,
             wind: Vec3::ZERO,
             portals: true,
+            show: crate::appear::Show::Whole,
             beacons: true,
             falls: true,
             fountains: false,
@@ -388,6 +442,7 @@ impl Default for Particles {
             body_jets: Vec::new(),
             gathered: 0,
             blobs: (0, 0),
+            hazes: (0, 0),
             puffs: (0, 0),
             puff_runs: Vec::new(),
             strikes: HashMap::new(),
@@ -398,6 +453,10 @@ impl Default for Particles {
             run_words: HashMap::new(),
             fire_bodies: true,
             fires: Vec::new(),
+            embers: Vec::new(),
+            shed: HashMap::new(),
+            embers_at: 0.0,
+            heads: HashMap::new(),
             glow_lamps: Vec::new(),
             tints: HashMap::new(),
             roles: crate::roles::Roles::new(),
@@ -428,9 +487,20 @@ pub fn script_sprites(assets: &dyn AnimAssets, id: DataId) -> Vec<DataId> {
             }
         }
     }
+    out.extend(ring_pictures(out.clone()));
     out.sort_by_key(|d| d.0);
     out.dedup();
     out
+}
+
+/// The pictures a ring spell's waves among `pictures` draw besides their bands
+/// ([`crate::spell_ring::pictures`]).
+fn ring_pictures(pictures: impl IntoIterator<Item = DataId>) -> Vec<DataId> {
+    let ids: Vec<u32> = pictures.into_iter().map(|d| d.0).collect();
+    crate::spell_ring::pictures(&ids)
+        .into_iter()
+        .map(DataId)
+        .collect()
 }
 
 /// Whether an emitter shows one additive sprite standing for something's light: at most two
@@ -548,9 +618,13 @@ fn shape(
     let t = (p.lifetime / p.lifespan.max(1e-3)).clamp(0.0, 1.0) as f32;
     match look {
         Look::Picture => (affine(&p.frame, p.scale), 0.0, Vec3::ZERO),
-        Look::Glow(_) | Look::Flake(_) | Look::Fire | Look::Beacon(_) | Look::Spark { .. } => {
-            (affine(&p.frame, p.scale), t, Vec3::ZERO)
-        }
+        Look::Glow(_)
+        | Look::Flake(_)
+        | Look::Fire
+        | Look::Beacon(_)
+        | Look::Spark { .. }
+        | Look::Heat { .. }
+        | Look::Haze { .. } => (affine(&p.frame, p.scale), t, Vec3::ZERO),
         Look::Smoke => {
             let (drift, scale, age) = smoke_of(p, wind);
             let mut a = affine(&p.frame, scale);
@@ -887,6 +961,9 @@ impl Particles {
             .iter()
             .map(|e| sprite_of(&e.info))
             .chain(crate::gates::pictures(driver))
+            .chain(ring_pictures(
+                driver.particles.iter().map(|e| sprite_of(&e.info)),
+            ))
             .filter(|g| !self.sprites.contains_key(&g.0))
             .collect();
         out.sort_by_key(|g| g.0);
@@ -921,8 +998,35 @@ impl Particles {
     /// with the body's fire, its lightning as strikes in the body's volume. A `held` thing's light
     /// carries a held thing's lamp ([`crate::glow::HELD_INTENSITY`]). A fountain's jets (its setup's
     /// basin water, `pools`) are drawn as water, as a placed fountain's are.
+    /// What it adds shows as much as [`Self::show`] says.
     #[allow(clippy::too_many_arguments)]
     pub fn gather(
+        &mut self,
+        driver: &MotionDriver,
+        cell: u32,
+        offset: Vec3,
+        eye: Vec3,
+        shadow: bool,
+        held: bool,
+        pools: &crate::fountains::Pools,
+    ) {
+        let (drawn, lamps) = (self.external.len(), self.glow_lamps.len());
+        self.gather_whole(driver, cell, offset, eye, shadow, held, pools);
+        let (shown, light) = (self.show.shown(), self.show.light());
+        if shown < 1.0 {
+            for d in &mut self.external[drawn..] {
+                d.alpha *= shown;
+            }
+        }
+        if light < 1.0 {
+            for l in &mut self.glow_lamps[lamps..] {
+                crate::appear::dim(l, light);
+            }
+        }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn gather_whole(
         &mut self,
         driver: &MotionDriver,
         cell: u32,
@@ -938,8 +1042,9 @@ impl Particles {
         let gate = portal
             .then(|| crate::gates::gate_of(driver, &self.sprites, offset))
             .flatten();
-        if let Some(g) = gate {
+        if let Some(mut g) = gate {
             self.note_portal(driver, &g);
+            g.radius *= self.show.width();
             if self.portals {
                 let shown = crate::gates::shown(g.centre.distance(eye), self.reach(driver));
                 let (clock, air, group) = (self.clock, self.air, self.gathered);
@@ -958,6 +1063,9 @@ impl Particles {
             .flatten();
         let jetted = jets.is_some();
         self.body_jets.extend(jets);
+        // A ring spell's wave keeps retail's bubbles where its bolt's launch plays on it
+        // ([`crate::spell_ring::keeps_bubbles`]).
+        let ring = crate::spell_ring::on_ring(driver.particles.iter().map(|e| &*e.info));
         // A fountain's jets drawn as water have no other role: no cards, no fire, no lamp.
         let roles: Vec<Option<Role>> = driver
             .particles
@@ -967,6 +1075,7 @@ impl Particles {
                     None
                 } else {
                     self.role(e)
+                        .map(|r| crate::spell_ring::keeps_bubbles(r, ring))
                 }
             })
             .collect();
@@ -984,8 +1093,18 @@ impl Particles {
                 self.fires.push(f);
             }
         }
+        if self.smoke {
+            self.spell_fire(driver, cell, offset, eye);
+        }
         let a = driver.particle_parent_frame().origin;
         let stands = Vec3::new(a.x, a.y, a.z) + offset;
+        if self.smoke {
+            self.spell_lightning(driver, cell, offset, eye, stands);
+            self.spell_haze(driver, cell, offset, eye);
+            self.spell_frost(driver, cell, offset, eye);
+            self.spell_force(driver, cell, offset, eye, stands);
+            self.spell_ring(driver, cell, eye, stands);
+        }
         // A body with a volume has lightning in it ([`crate::bolts`]).
         let clouded = self.smoke && roles.iter().any(|r| matches!(r, Some(Role::Volume(_))));
         // A frost elemental's sparkles are glints in its snow: they light nothing round it.
@@ -996,8 +1115,8 @@ impl Particles {
         let body = std::ptr::from_ref(driver) as usize;
         // A crystal shard's sparkles are light in its own colour.
         let tint = self.crystal_tint(driver).map(crate::sparks::pack);
-        // The creature's lamps, its light's and its acid's: where each is, weighed by how much
-        // shows, and its colour.
+        // The creature's lamps, its light's and its acid's: where each is, weighed by its
+        // emitters, and its colour.
         let mut lamps = [(Vec3::ZERO, Vec3::ZERO, 0.0f32); 2];
         for (e, role) in driver.particles.iter().zip(&roles) {
             let id = sprite_of(&e.info).0;
@@ -1073,10 +1192,15 @@ impl Particles {
                 _ => None,
             };
             if let Some((k, colour)) = carried {
-                let shows: f32 = e
-                    .live()
-                    .map(|p| (1.0 - p.translucency).clamp(0.0, 1.0) * p.scale)
-                    .sum();
+                // An emitter still emitting holds its lamp steady between particles (a Virindi's
+                // twinkles); a stopped one's lasts while its particles show.
+                let shows: f32 = if e.stopped || e.degraded_out {
+                    e.live()
+                        .map(|p| (1.0 - p.translucency).clamp(0.0, 1.0) * p.scale)
+                        .sum()
+                } else {
+                    1.0
+                };
                 let o = e.object_origin;
                 let l = &mut lamps[k];
                 l.0 += Vec3::new(o.x, o.y, o.z) * shows;
@@ -1106,8 +1230,9 @@ impl Particles {
                     transform.matrix3.y_axis.z = e.info.start_scale.max(e.info.final_scale) * grown;
                     alpha *= crate::puffs::smoke_swell(age);
                 }
-                // A scaled body's liquid grows with it, so its balls still meet.
-                if let Look::Blob(_) = look {
+                // A scaled body's liquid grows with it, so its balls still meet; a spell's acid keeps
+                // its bubbles' size whatever its glob is grown to, as retail's bubbles do.
+                if matches!(look, Look::Blob(b) if b != crate::spell_acid::KIND) {
                     transform.matrix3 *= driver.scale;
                 }
                 // A crystal's mote is a small point of light, twinkling.
@@ -1174,20 +1299,24 @@ impl Particles {
             }
         }
         // Its strikes, each on its own clock, lasting after the particle that started it.
-        let mut mine: Vec<(u32, f32, f32)> = self
+        let mut mine: Vec<(u32, f32, f32, bool)> = self
             .strikes
             .iter()
             .filter(|(_, s)| s.body == body)
             .map(|(&seed, s)| {
                 #[allow(clippy::cast_possible_truncation)] // a share of a strike's life
                 let age = ((self.clock - s.born) / f64::from(s.life)) as f32;
-                (seed, age, s.strength)
+                (seed, age, s.strength, s.crackle)
             })
-            .filter(|&(_, age, _)| (0.0..1.0).contains(&age))
+            .filter(|&(_, age, _, _)| (0.0..1.0).contains(&age))
             .collect();
         mine.sort_by_key(|m| m.0);
-        for (seed, age, strength) in mine {
-            let flash = crate::bolts::flash(age, seed) * strength;
+        for (seed, age, strength, crackle) in mine {
+            let flash = if crackle {
+                crate::spell_lightning::flicker(age, seed)
+            } else {
+                crate::bolts::flash(age, seed)
+            } * strength;
             let glow = crate::bolts::glow(age) * strength;
             self.struck
                 .push((self.gathered, stands, seed, flash, cell, glow));
@@ -1463,6 +1592,7 @@ impl Particles {
             }
         }
         self.drip(eye);
+        self.embers(eye);
         for d in std::mem::take(&mut self.external) {
             self.live += 1;
             let at = Vec3::from(d.transform.translation);
@@ -1486,6 +1616,9 @@ impl Particles {
             .drawn
             .drain(..)
             .partition(|d| matches!(d.look, Look::Blob(_) | Look::Puff(_)));
+        let (hazes, rest): (Vec<Drawn>, Vec<Drawn>) = rest
+            .into_iter()
+            .partition(|d| matches!(d.look, Look::Haze { .. }));
         self.drawn = rest;
         let (mut puffs, mut blobs): (Vec<Drawn>, Vec<Drawn>) = balls
             .into_iter()
@@ -1545,8 +1678,10 @@ impl Particles {
         }
         let liquid = self.drawn.len();
         let vapour = liquid + blobs.len();
+        let haze = vapour + puffs.len();
         self.drawn.extend(blobs);
         self.drawn.extend(puffs);
+        self.drawn.extend(hazes);
         // Runs of one picture, a batch per draw of it, each with its own copy of the run's
         // particles (most pictures are one quad of one surface). Mist is laid over, never added.
         self.batches.clear();
@@ -1555,12 +1690,15 @@ impl Particles {
         while k < liquid {
             let id = self.drawn[k].sprite;
             let mist = laid(self.drawn[k].look);
+            // A spell's heat is light, added whatever its card's picture draws as.
+            let heat = matches!(self.drawn[k].look, Look::Heat { .. });
             // Dust draws no picture: a run of motes is one draw, whatever their pictures.
             let dust = self.drawn[k].look == Look::Mote;
             let mut end = k + 1;
             while end < liquid
                 && (self.drawn[end].sprite == id || dust && self.drawn[end].look == Look::Mote)
                 && laid(self.drawn[end].look) == mist
+                && matches!(self.drawn[end].look, Look::Heat { .. }) == heat
             {
                 end += 1;
             }
@@ -1569,10 +1707,16 @@ impl Particles {
                     if self.instances.len() + (end - k) > MAX_PARTICLES {
                         break;
                     }
-                    let word = (d.material & 0xFF_FFFF) | (s.mode << crate::scene::BILLBOARD_SHIFT);
+                    // Bit 31: its card fades out toward its edge ([`Sprite::soft`]).
+                    let word = (d.material & 0xFF_FFFF)
+                        | (s.mode << crate::scene::BILLBOARD_SHIFT)
+                        | (u32::from(s.soft) << 31);
                     let mut draw = *d;
                     if mist {
                         draw.pipeline = PipelineKind::Translucent;
+                    }
+                    if heat {
+                        draw.pipeline = PipelineKind::Additive;
                     }
                     self.batches.push(Batch {
                         draw,
@@ -1588,10 +1732,19 @@ impl Particles {
         self.blobs = self.runs(liquid, vapour).0;
         self.records.clear();
         self.run_words.clear();
-        let (puffs, mut runs) = self.runs(vapour, self.drawn.len());
+        let (puffs, mut runs) = self.runs(vapour, haze);
         runs.sort_by(|a, b| b.2.total_cmp(&a.2));
         self.puffs = puffs;
         self.puff_runs = runs;
+        // The hazes, one instance each.
+        let first = u32::try_from(self.instances.len()).unwrap_or(0);
+        let room = MAX_PARTICLES.saturating_sub(self.instances.len());
+        self.instances
+            .extend((haze..self.drawn.len()).take(room).map(|i| (i, 0)));
+        self.hazes = (
+            first,
+            u32::try_from(self.instances.len()).unwrap_or(0) - first,
+        );
         self.strike_segments();
         self.cpu_ms += started.elapsed().as_secs_f64() * 1e3;
     }
@@ -1740,6 +1893,862 @@ impl Particles {
         self.strikes.retain(|_, s| now - s.born < f64::from(s.life));
     }
 
+    /// A spell's flame on `driver` burning hotter round its puffs ([`crate::spell_fire`]): its
+    /// stream's core at its head, the embers its puffs shed, and its burst's flash.
+    fn spell_fire(&mut self, driver: &MotionDriver, cell: u32, offset: Vec3, eye: Vec3) {
+        use crate::spell_fire as sf;
+        #[allow(clippy::cast_possible_truncation)] // a body's seed
+        let body = std::ptr::from_ref(driver) as usize as u32;
+        for e in driver.particles.iter() {
+            let id = sprite_of(&e.info).0;
+            let Some(Some(sprite)) = self.sprites.get(&id) else {
+                continue;
+            };
+            let (Some(fire), stream, burst) =
+                (sprite.fire, sf::stream(&e.info), sf::burst(&e.info))
+            else {
+                continue;
+            };
+            // A ring's wave is dressed along its front ([`Self::spell_ring`]).
+            if (!stream && !burst) || crate::spell_ring::wave(id, &e.info).is_some() {
+                continue;
+            }
+            let fire = fire / fire.max_element().max(1e-6);
+            let scale = e.info.start_scale.max(e.info.final_scale);
+            let half = sprite.half.max(1e-3);
+            let place = |p: &pyreal_animation::particles::Particle| {
+                let o = p.frame.origin;
+                Vec3::new(o.x, o.y, o.z) + offset
+            };
+            let oldest = e.live().max_by(|a, b| a.lifetime.total_cmp(&b.lifetime));
+            // The core where the puffs burn brightest: their places weighed by how much shows.
+            let (sum, weight) = e.live().fold((Vec3::ZERO, 0.0f32), |(s, w), p| {
+                let k = (1.0 - p.translucency).clamp(0.0, 1.0).powi(2) * p.scale;
+                (s + place(p) * k, w + k)
+            });
+            let mut speed = Vec3::ZERO;
+            if let (true, true) = (stream, weight > 1e-4) {
+                let at = sum / weight;
+                if let Some(&(was, then)) = self.heads.get(&body) {
+                    #[allow(clippy::cast_possible_truncation)] // a frame's seconds
+                    let dt = (self.clock - then) as f32;
+                    if dt > 1e-4 && dt < 0.25 {
+                        speed = (at - was) / dt;
+                    }
+                }
+                self.heads.insert(body, (at, self.clock));
+                let (r, colour, strength) = sf::core(scale, fire, body, self.clock);
+                // The faint heat round it, then the core.
+                for (r, strength) in [
+                    (sf::HALO_SIZE * scale, sf::HALO_STRENGTH * strength),
+                    (r, strength),
+                ] {
+                    self.external.push(Drawn {
+                        sprite: id,
+                        transform: Affine3A::from_scale_rotation_translation(
+                            Vec3::splat(r / half),
+                            glam::Quat::IDENTITY,
+                            at,
+                        ),
+                        alpha: 1.0,
+                        cell,
+                        distance: at.distance(eye),
+                        light: false,
+                        look: heat(colour, strength),
+                        age: 0.0,
+                        seed: body,
+                        group: self.gathered,
+                    });
+                }
+            }
+            let centre = burst.then(|| {
+                let o = e.object_origin;
+                Vec3::new(o.x, o.y, o.z) + offset
+            });
+            let every = if stream {
+                sf::SHED_EVERY
+            } else {
+                sf::BURST_EVERY
+            };
+            for p in e.live() {
+                let seed = seed_of(p);
+                // A stream's puff sheds once it shows.
+                if !seed.is_multiple_of(every)
+                    || (1.0 - p.translucency) < 0.25
+                    || self.shed.contains_key(&seed)
+                    || self.embers.len() >= sf::MOST
+                {
+                    continue;
+                }
+                self.shed.insert(seed, self.clock);
+                let mut ember =
+                    sf::shed(seed, place(p), scale, fire, self.clock, cell, centre, speed);
+                ember.sprite = id;
+                self.embers.push(ember);
+            }
+            if let (Some(c), Some(first)) = (centre, oldest) {
+                #[allow(clippy::cast_possible_truncation)] // seconds of a burst
+                let k = sf::flash(first.lifetime as f32);
+                if k > 0.0 {
+                    let source = crate::lamps::LampSource {
+                        client_offset: None,
+                        kind: crate::lamps::LampKind::Flame,
+                        offset: Vec3::ZERO,
+                        colour: sf::light(fire),
+                        intensity: sf::FLASH_INTENSITY * k,
+                        falloff: sf::FLASH_FALLOFF,
+                        flicker: crate::lamps::Flicker::Steady,
+                        shadows: false,
+                    };
+                    let at = Affine3A::from_translation(c);
+                    self.glow_lamps
+                        .push(crate::lamps::place(&source, &at, cell, u32::MAX));
+                }
+            }
+        }
+    }
+
+    /// A bolt of lightning on `driver` crackling ([`crate::spell_lightning`]): its core, the arcs
+    /// it throws back as it flies, and those its impact throws out, held to it at `stands`.
+    fn spell_lightning(
+        &mut self,
+        driver: &MotionDriver,
+        cell: u32,
+        offset: Vec3,
+        eye: Vec3,
+        stands: Vec3,
+    ) {
+        use crate::spell_lightning as sl;
+        let body = std::ptr::from_ref(driver) as usize;
+        #[allow(clippy::cast_possible_truncation)] // a body's seed
+        let seed = body as u32;
+        let room = |strikes: &HashMap<u32, crate::bolts::Strike>| {
+            strikes.len() < crate::bolts::MOST
+                && strikes.values().filter(|s| s.body == body).count() < sl::BODY_MOST
+        };
+        let mut colour = None;
+        for e in driver.particles.iter() {
+            let id = sprite_of(&e.info).0;
+            let Some(Some(sprite)) = self.sprites.get(&id) else {
+                continue;
+            };
+            if !sl::streak(id, &e.info) {
+                continue;
+            }
+            let c = sl::arc_colour(sprite.colour);
+            colour = Some(c);
+            let scale = e.info.start_scale.max(e.info.final_scale);
+            let o = e.object_origin;
+            let origin = Vec3::new(o.x, o.y, o.z) + offset;
+            // Its speed, from where its emitter was last frame.
+            let mut speed = Vec3::ZERO;
+            if let Some(&(was, then)) = self.heads.get(&seed) {
+                #[allow(clippy::cast_possible_truncation)] // a frame's seconds
+                let dt = (self.clock - then) as f32;
+                if dt > 1e-4 && dt < 0.25 {
+                    speed = (origin - was) / dt;
+                }
+            }
+            self.heads.insert(seed, (origin, self.clock));
+            // Its head where the streak leads: most of its puffs behind it along the flight.
+            let ahead = speed.normalize_or(Vec3::ZERO);
+            let mut along: Vec<f32> = e
+                .live()
+                .map(|p| {
+                    let q = p.frame.origin;
+                    (Vec3::new(q.x, q.y, q.z) + offset - origin).dot(ahead)
+                })
+                .collect();
+            along.sort_by(f32::total_cmp);
+            let lead = along.get(along.len() * 85 / 100).copied().unwrap_or(0.0);
+            let head = origin + ahead * lead.max(0.0);
+            let half = sprite.half.max(1e-3);
+            for (r, strength) in [
+                (sl::HALO_SIZE * scale, sl::HALO_STRENGTH),
+                (sl::CORE_SIZE * scale, sl::CORE_STRENGTH),
+            ] {
+                self.external.push(Drawn {
+                    sprite: id,
+                    transform: Affine3A::from_scale_rotation_translation(
+                        Vec3::splat(r / half),
+                        glam::Quat::IDENTITY,
+                        head,
+                    ),
+                    alpha: 1.0,
+                    cell,
+                    distance: head.distance(eye),
+                    light: false,
+                    look: heat(sl::core_colour(c), strength),
+                    age: 0.0,
+                    seed,
+                    group: self.gathered,
+                });
+            }
+            #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)] // slots of time
+            let slot = (self.clock / sl::ARC_EVERY).max(0.0) as u64;
+            let s = sl::arc_seed(seed, slot);
+            if speed.length() > 0.5 && !self.strikes.contains_key(&s) && room(&self.strikes) {
+                let mut arc = sl::arc(s, head - stands, speed, scale, c);
+                #[allow(clippy::cast_precision_loss)] // slots of time
+                let born = slot as f64 * sl::ARC_EVERY;
+                (arc.born, arc.life, arc.body, arc.strength, arc.crackle) =
+                    (born, sl::ARC_LIFE, body, sl::STRENGTH, true);
+                self.strikes.insert(s, arc);
+            }
+        }
+        for e in driver.particles.iter() {
+            let id = sprite_of(&e.info).0;
+            if !(crate::spell_fire::burst(&e.info) && sl::IMPACT_STARS.contains(&id)) {
+                continue;
+            }
+            let Some(first) = e.live().max_by(|a, b| a.lifetime.total_cmp(&b.lifetime)) else {
+                continue;
+            };
+            if first.lifetime > 0.1 {
+                continue;
+            }
+            // Once a burst: its arcs are seeded by its body and its first particle.
+            let burst = seed ^ seed_of(first);
+            let scale = e.info.start_scale.max(e.info.final_scale);
+            let o = e.object_origin;
+            let centre = Vec3::new(o.x, o.y, o.z) + offset - stands;
+            let c = colour.unwrap_or(sl::VIOLET);
+            for (s, mut arc) in sl::burst_arcs(burst, centre, scale, c) {
+                if self.strikes.contains_key(&s) || !room(&self.strikes) {
+                    continue;
+                }
+                (arc.born, arc.life, arc.body, arc.strength, arc.crackle) =
+                    (self.clock, sl::BURST_LIFE, body, sl::STRENGTH, true);
+                self.strikes.insert(s, arc);
+            }
+        }
+    }
+
+    /// A spell on `driver` bending what is behind it ([`crate::spell_haze`]): a Shock Wave's heat
+    /// round its ring and from its impact, a Nether Bolt's void round its core and into its impact.
+    fn spell_haze(&mut self, driver: &MotionDriver, cell: u32, offset: Vec3, eye: Vec3) {
+        use crate::spell_haze as sh;
+        #[allow(clippy::cast_possible_truncation)] // a body's seed
+        let seed = std::ptr::from_ref(driver) as usize as u32;
+        // A Force Bolt shares Shock Wave's scripts but has a look of its own.
+        let force = crate::spell_force::is_force(driver);
+        for e in driver.particles.iter() {
+            let id = sprite_of(&e.info).0;
+            let Some(Some(sprite)) = self.sprites.get(&id) else {
+                continue;
+            };
+            let o = e.object_origin;
+            let at = Vec3::new(o.x, o.y, o.z) + offset;
+            let scale = e.info.start_scale.max(e.info.final_scale);
+            let haze = if sh::ring_stream(id, &e.info) && !force {
+                let mut speed = Vec3::ZERO;
+                if let Some(&(was, then)) = self.heads.get(&seed) {
+                    #[allow(clippy::cast_possible_truncation)] // a frame's seconds
+                    let dt = (self.clock - then) as f32;
+                    if dt > 1e-4 && dt < 0.25 {
+                        speed = (at - was) / dt;
+                    }
+                }
+                self.heads.insert(seed, (at, self.clock));
+                #[allow(clippy::cast_possible_truncation)] // seconds of a particle's life
+                let life = e.info.lifespan as f32;
+                (speed.length() > 0.5)
+                    // The ring's mesh is one size at every level: the haze rides it there.
+                    .then(|| (sh::ring(at, speed, sprite.half, 1.0, life), sh::RING))
+            } else if sh::burst(id, &e.info) {
+                // A Force Bolt's punch throws a shell of pressed air too ([`Self::spell_force`]).
+                let first = e.live().map(|p| p.lifetime).fold(0.0f64, f64::max);
+                #[allow(clippy::cast_possible_truncation)] // seconds of a burst
+                let shell = sh::shell(at, scale, first as f32);
+                shell.map(|s| (s, sh::SHELL))
+            } else if sh::nether_stream(id, &e.info) {
+                // Where its puffs show most, as a flame's core sits.
+                let (sum, weight) = e.live().fold((Vec3::ZERO, 0.0f32), |(s, w), p| {
+                    let k = (1.0 - p.translucency).clamp(0.0, 1.0).powi(2) * p.scale;
+                    let q = p.frame.origin;
+                    (s + (Vec3::new(q.x, q.y, q.z) + offset) * k, w + k)
+                });
+                (weight > 1e-4).then(|| (sh::void(sum / weight, scale), sh::VOID))
+            } else if sh::nether_burst(id, &e.info) {
+                let first = e.live().map(|p| p.lifetime).fold(0.0f64, f64::max);
+                #[allow(clippy::cast_possible_truncation)] // seconds of a burst
+                let shell = sh::implosion(at, scale, first as f32);
+                shell.map(|s| (s, sh::VOID_SHELL))
+            } else {
+                None
+            };
+            let Some(((transform, strength), kind)) = haze else {
+                continue;
+            };
+            self.external.push(Drawn {
+                sprite: id,
+                transform,
+                alpha: strength,
+                cell,
+                distance: at.distance(eye),
+                light: false,
+                look: Look::Haze { kind },
+                age: 0.0,
+                seed,
+                group: self.gathered,
+            });
+        }
+    }
+
+    /// A Frost Bolt on `driver` glowing white ([`crate::spell_frost`]): the light inside its star,
+    /// the glints round it, the motes of frost it sheds, and its impact's flash and spray.
+    fn spell_frost(&mut self, driver: &MotionDriver, cell: u32, offset: Vec3, eye: Vec3) {
+        use crate::spell_frost as sf;
+        #[allow(clippy::cast_possible_truncation)] // a body's seed
+        let seed = std::ptr::from_ref(driver) as usize as u32;
+        let mut lit = false;
+        for e in driver.particles.iter() {
+            let id = sprite_of(&e.info).0;
+            let Some(Some(sprite)) = self.sprites.get(&id) else {
+                continue;
+            };
+            let (stream, burst) = (sf::stream(id, &e.info), sf::burst(id, &e.info));
+            if !stream && !burst {
+                continue;
+            }
+            let o = e.object_origin;
+            let at = Vec3::new(o.x, o.y, o.z) + offset;
+            let scale = e.info.start_scale.max(e.info.final_scale);
+            let half = sprite.half.max(1e-3);
+            let glow = |look: Look, r: f32, alpha: f32, at: Vec3, out: &mut Vec<Drawn>, group| {
+                out.push(Drawn {
+                    sprite: id,
+                    transform: Affine3A::from_scale_rotation_translation(
+                        Vec3::splat(r / half),
+                        glam::Quat::IDENTITY,
+                        at,
+                    ),
+                    alpha,
+                    cell,
+                    distance: at.distance(eye),
+                    light: false,
+                    look,
+                    age: 0.0,
+                    seed,
+                    group,
+                });
+            };
+            let mut speed = Vec3::ZERO;
+            // One star a body: its first stream lights it.
+            if stream && !lit {
+                lit = true;
+                if let Some(&(was, then)) = self.heads.get(&seed) {
+                    #[allow(clippy::cast_possible_truncation)] // a frame's seconds
+                    let dt = (self.clock - then) as f32;
+                    if dt > 1e-4 && dt < 0.25 {
+                        speed = (at - was) / dt;
+                    }
+                }
+                self.heads.insert(seed, (at, self.clock));
+                let (r, strength) = sf::core(scale, seed, self.clock);
+                let group = self.gathered;
+                // Its light shines out through the ice: drawn at the star's face toward the eye.
+                let face = at + (eye - at).normalize_or(Vec3::Z) * sf::FACE * scale;
+                glow(
+                    heat(sf::WHITE, sf::HALO_STRENGTH * strength),
+                    sf::HALO_SIZE * scale,
+                    1.0,
+                    face,
+                    &mut self.external,
+                    group,
+                );
+                glow(
+                    heat(sf::WHITE, strength),
+                    r,
+                    1.0,
+                    face,
+                    &mut self.external,
+                    group,
+                );
+                for (g, shows) in sf::glints(scale, seed, self.clock) {
+                    if shows > 0.02 {
+                        let p =
+                            at + g + (eye - at - g).normalize_or(Vec3::Z) * sf::FACE * scale * 0.5;
+                        glow(
+                            heat(Vec3::ONE, 1.0),
+                            sf::GLINT_SIZE * scale,
+                            shows,
+                            p,
+                            &mut self.external,
+                            group,
+                        );
+                    }
+                }
+            } else if stream {
+                continue;
+            }
+            // Motes of frost: from every other flake of its first stream, and every flake of a burst.
+            let centre = burst.then_some(at);
+            for p in e.live() {
+                let s = seed_of(p);
+                if (stream && !s.is_multiple_of(2))
+                    || self.shed.contains_key(&s)
+                    || self.embers.len() >= crate::spell_fire::MOST
+                {
+                    continue;
+                }
+                self.shed.insert(s, self.clock);
+                let q = p.frame.origin;
+                let mut mote = crate::spell_fire::shed(
+                    s,
+                    Vec3::new(q.x, q.y, q.z) + offset,
+                    scale,
+                    sf::WHITE,
+                    self.clock,
+                    cell,
+                    centre,
+                    speed,
+                );
+                (mote.sprite, mote.cold) = (id, true);
+                self.embers.push(mote);
+            }
+            if burst {
+                let first = e.live().map(|p| p.lifetime).fold(0.0f64, f64::max);
+                #[allow(clippy::cast_possible_truncation)] // seconds of a burst
+                let k = crate::spell_fire::flash(first as f32);
+                if k > 0.0 {
+                    let source = crate::lamps::LampSource {
+                        client_offset: None,
+                        kind: crate::lamps::LampKind::Flame,
+                        offset: Vec3::ZERO,
+                        colour: sf::WHITE,
+                        intensity: crate::spell_fire::FLASH_INTENSITY * k,
+                        falloff: crate::spell_fire::FLASH_FALLOFF,
+                        flicker: crate::lamps::Flicker::Steady,
+                        shadows: false,
+                    };
+                    let place = Affine3A::from_translation(at);
+                    self.glow_lamps
+                        .push(crate::lamps::place(&source, &place, cell, u32::MAX));
+                }
+            }
+        }
+    }
+
+    /// A Force Bolt on `driver` pushing the air ([`crate::spell_force`]): the light round its dart,
+    /// its streaks of speed and the ring of pressed air at its nose as it flies, held to it at
+    /// `stands`; and its impact's flash and rays.
+    fn spell_force(
+        &mut self,
+        driver: &MotionDriver,
+        cell: u32,
+        offset: Vec3,
+        eye: Vec3,
+        stands: Vec3,
+    ) {
+        use crate::spell_force as sf;
+        use crate::spell_haze as sh;
+        if !sf::is_force(driver) {
+            return;
+        }
+        let body = std::ptr::from_ref(driver) as usize;
+        #[allow(clippy::cast_possible_truncation)] // a body's seed
+        let seed = body as u32;
+        for e in driver.particles.iter() {
+            let id = sprite_of(&e.info).0;
+            let Some(Some(sprite)) = self.sprites.get(&id) else {
+                continue;
+            };
+            let o = e.object_origin;
+            let at = Vec3::new(o.x, o.y, o.z) + offset;
+            let scale = e.info.start_scale.max(e.info.final_scale);
+            let half = sprite.half.max(1e-3);
+            if sh::ring_stream(id, &e.info) {
+                let mut speed = Vec3::ZERO;
+                if let Some(&(was, then)) = self.heads.get(&seed) {
+                    #[allow(clippy::cast_possible_truncation)] // a frame's seconds
+                    let dt = (self.clock - then) as f32;
+                    if dt > 1e-4 && dt < 0.25 {
+                        speed = (at - was) / dt;
+                    }
+                }
+                self.heads.insert(seed, (at, self.clock));
+                for (r, strength) in [
+                    (sf::HALO_SIZE * scale, sf::HALO_STRENGTH),
+                    (sf::CORE_SIZE * scale, sf::CORE_STRENGTH),
+                ] {
+                    self.external.push(Drawn {
+                        sprite: id,
+                        transform: Affine3A::from_scale_rotation_translation(
+                            Vec3::splat(r / half),
+                            glam::Quat::IDENTITY,
+                            at,
+                        ),
+                        alpha: 1.0,
+                        cell,
+                        distance: at.distance(eye),
+                        light: false,
+                        look: heat(sf::GOLD, strength),
+                        age: 0.0,
+                        seed,
+                        group: self.gathered,
+                    });
+                }
+                if speed.length() < 0.5 {
+                    continue;
+                }
+                // The ring of pressed air at its nose.
+                #[allow(clippy::cast_possible_truncation)] // seconds of a particle's life
+                let life = e.info.lifespan as f32;
+                let ahead = speed.normalize_or(Vec3::Y);
+                let nose = at + ahead * sf::NOSE_AHEAD * scale;
+                let (transform, strength) =
+                    sh::ring(nose, speed, half * sf::NOSE_REACH, scale, life);
+                self.external.push(Drawn {
+                    sprite: id,
+                    transform,
+                    alpha: strength,
+                    cell,
+                    distance: nose.distance(eye),
+                    light: false,
+                    look: Look::Haze { kind: sh::RING },
+                    age: 0.0,
+                    seed,
+                    group: self.gathered,
+                });
+                // Its streaks of speed, in fine dashes fading back.
+                for (p, shows) in sf::streaks(seed, speed, self.clock) {
+                    if shows < 0.02 {
+                        continue;
+                    }
+                    let q = at + p;
+                    self.external.push(Drawn {
+                        sprite: id,
+                        transform: Affine3A::from_scale_rotation_translation(
+                            Vec3::splat(sf::DASH_SIZE * scale / half),
+                            glam::Quat::IDENTITY,
+                            q,
+                        ),
+                        alpha: shows,
+                        cell,
+                        distance: q.distance(eye),
+                        light: false,
+                        look: heat(sf::GOLD, sf::DASH_STRENGTH),
+                        age: 0.0,
+                        seed,
+                        group: self.gathered,
+                    });
+                }
+            } else if sh::burst(id, &e.info) {
+                let first = e.live().map(|p| p.lifetime).fold(0.0f64, f64::max);
+                #[allow(clippy::cast_possible_truncation)] // seconds of a burst
+                let seconds = first as f32;
+                if seconds < 0.1 {
+                    let s = crate::spell_lightning::arc_seed(seed ^ 0x0BA5_7000, 1);
+                    if !self.strikes.contains_key(&s) && self.strikes.len() < crate::bolts::MOST {
+                        let mut rays = sf::rays(s, at - stands, scale, sf::GOLD);
+                        (rays.born, rays.life, rays.body) = (self.clock, sf::RAY_LIFE, body);
+                        self.strikes.insert(s, rays);
+                    }
+                }
+                let k = crate::spell_fire::flash(seconds);
+                if k > 0.0 {
+                    let source = crate::lamps::LampSource {
+                        client_offset: None,
+                        kind: crate::lamps::LampKind::Flame,
+                        offset: Vec3::ZERO,
+                        colour: sf::GOLD,
+                        intensity: crate::spell_fire::FLASH_INTENSITY * k,
+                        falloff: crate::spell_fire::FLASH_FALLOFF,
+                        flicker: crate::lamps::Flicker::Steady,
+                        shadows: false,
+                    };
+                    let place = Affine3A::from_translation(at);
+                    self.glow_lamps
+                        .push(crate::lamps::place(&source, &place, cell, u32::MAX));
+                    // The punch's own light, a moment.
+                    self.external.push(Drawn {
+                        sprite: id,
+                        transform: Affine3A::from_scale_rotation_translation(
+                            Vec3::splat(sf::HALO_SIZE * scale * 1.5 / half),
+                            glam::Quat::IDENTITY,
+                            at,
+                        ),
+                        alpha: k,
+                        cell,
+                        distance: at.distance(eye),
+                        light: false,
+                        look: heat(sf::GOLD, sf::CORE_STRENGTH),
+                        age: 0.0,
+                        seed,
+                        group: self.gathered,
+                    });
+                }
+            }
+        }
+    }
+
+    /// A ring spell's wave on `driver` dressed as its bolt along its front ([`crate::spell_ring`]),
+    /// its arcs held to it at `stands`.
+    #[allow(clippy::too_many_lines)]
+    fn spell_ring(&mut self, driver: &MotionDriver, cell: u32, eye: Vec3, stands: Vec3) {
+        use crate::spell_ring as sr;
+        use crate::spell_ring::Ring;
+        let body = std::ptr::from_ref(driver) as usize;
+        #[allow(clippy::cast_possible_truncation)] // a body's seed
+        let seed = body as u32;
+        for e in driver.particles.iter() {
+            let id = sprite_of(&e.info).0;
+            let Some(ring) = sr::wave(id, &e.info) else {
+                continue;
+            };
+            let (Some(Some(sprite)), Some(Some(card))) =
+                (self.sprites.get(&id), self.sprites.get(&sr::CARD))
+            else {
+                continue;
+            };
+            // Its band rides the wave's body; its emitter's origin trails behind it.
+            let head = stands;
+            let mut speed = Vec3::ZERO;
+            if let Some(&(was, then)) = self.heads.get(&seed) {
+                #[allow(clippy::cast_possible_truncation)] // a frame's seconds
+                let dt = (self.clock - then) as f32;
+                if dt > 1e-4 && dt < 0.25 {
+                    speed = (head - was) / dt;
+                }
+            }
+            self.heads.insert(seed, (head, self.clock));
+            if speed.length() < 0.5 {
+                continue;
+            }
+            // Its glows, embers and motes are drawn on a card: its band is a curved mesh.
+            let half = card.half.max(1e-3);
+            let colour = sr::light(ring, sprite.fire.unwrap_or(sprite.colour));
+            let group = self.gathered;
+            let glow = |at: Vec3, r: f32, look: Look, alpha: f32| Drawn {
+                sprite: sr::CARD,
+                transform: Affine3A::from_scale_rotation_translation(
+                    Vec3::splat(r / half),
+                    glam::Quat::IDENTITY,
+                    at,
+                ),
+                alpha: alpha * sr::near_fade(at.distance(eye)),
+                cell,
+                distance: at.distance(eye),
+                light: false,
+                look,
+                age: 0.0,
+                seed,
+                group,
+            };
+            // Its light on the ground, and the glow along its front.
+            if let Some(c) = colour {
+                let source = crate::lamps::LampSource {
+                    client_offset: None,
+                    kind: crate::lamps::LampKind::Flame,
+                    offset: Vec3::ZERO,
+                    colour: c,
+                    intensity: sr::LIGHT_INTENSITY,
+                    falloff: sr::LIGHT_FALLOFF,
+                    flicker: crate::lamps::Flicker::Steady,
+                    shadows: false,
+                };
+                let place = Affine3A::from_translation(head);
+                self.glow_lamps
+                    .push(crate::lamps::place(&source, &place, cell, u32::MAX));
+                for k in 0..sr::GLOWS {
+                    let at = sr::front(head, speed, sr::spaced(k, sr::GLOWS));
+                    self.external
+                        .push(glow(at, sr::GLOW_SIZE, heat(c, sr::GLOW_STRENGTH), 1.0));
+                }
+            }
+            #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)] // slots of time
+            let slot = (self.clock / sr::EVERY).max(0.0) as u64;
+            let s = sr::slot_seed(seed, slot);
+            let fresh = !self.shed.contains_key(&s);
+            let at = sr::front(head, speed, sr::along(s));
+            match ring {
+                Ring::Flame | Ring::Frost
+                    if fresh && self.embers.len() < crate::spell_fire::MOST =>
+                {
+                    self.shed.insert(s, self.clock);
+                    let cold = ring == Ring::Frost;
+                    let c = colour.unwrap_or(Vec3::ONE);
+                    let size = if cold {
+                        sr::MOTE_SCALE
+                    } else {
+                        sr::EMBER_SCALE
+                    };
+                    let mut ember =
+                        crate::spell_fire::shed(s, at, size, c, self.clock, cell, None, speed);
+                    (ember.sprite, ember.cold) = (sr::CARD, cold);
+                    self.embers.push(ember);
+                }
+                Ring::Acid
+                    if fresh
+                        && slot.is_multiple_of(sr::DROP_ODDS)
+                        && self.blood.drips.len() < DRIP_MOST =>
+                {
+                    self.shed.insert(s, self.clock);
+                    self.blood.drips.push(Drip {
+                        ball: s,
+                        under: [0.0; 2],
+                        group,
+                        cell,
+                        at,
+                        fall: 0.0,
+                        radius: DRIP_RADIUS[0] + (DRIP_RADIUS[1] - DRIP_RADIUS[0]) * unit(s ^ 0x3D),
+                        born: self.clock,
+                        floor: at.z - 3.0,
+                        hung: false,
+                        kind: crate::spell_acid::KIND,
+                        sprite: crate::spell_acid::ACID[0],
+                    });
+                }
+                Ring::Lightning
+                    if fresh
+                        && self.strikes.len() < crate::bolts::MOST
+                        && self.strikes.values().filter(|a| a.body == body).count()
+                            < sr::ARC_MOST =>
+                {
+                    self.shed.insert(s, self.clock);
+                    let c = crate::spell_lightning::arc_colour(sprite.colour);
+                    let mut arc = sr::arc(s, at - stands, speed, c);
+                    #[allow(clippy::cast_precision_loss)] // slots of time
+                    let born = slot as f64 * sr::EVERY;
+                    (arc.born, arc.life, arc.body, arc.strength, arc.crackle) = (
+                        born,
+                        crate::spell_lightning::ARC_LIFE,
+                        body,
+                        crate::spell_lightning::STRENGTH,
+                        true,
+                    );
+                    self.strikes.insert(s, arc);
+                }
+                Ring::Shock => {
+                    let ring = crate::spell_haze::RINGS[0];
+                    let ring_half = match self.sprites.get(&ring) {
+                        Some(Some(r)) => Some(r.half.max(1e-3)),
+                        _ => None,
+                    };
+                    let flat = Vec3::new(speed.x, speed.y, 0.0).normalize_or(Vec3::Y);
+                    for k in 0..sr::SHOCK_HOOPS {
+                        let at = sr::front(head, speed, sr::spaced(k, sr::SHOCK_HOOPS));
+                        // Shock Wave's ring across it, facing its flight.
+                        if let Some(rh) = ring_half {
+                            self.external.push(Drawn {
+                                sprite: ring,
+                                transform: Affine3A::from_scale_rotation_translation(
+                                    Vec3::splat(sr::SHOCK_REACH / rh),
+                                    glam::Quat::from_rotation_arc(Vec3::Y, flat),
+                                    at,
+                                ),
+                                alpha: sr::SHOCK_RING_SHOWS * sr::near_fade(at.distance(eye)),
+                                cell,
+                                distance: at.distance(eye),
+                                light: false,
+                                look: Look::Picture,
+                                age: 0.0,
+                                seed,
+                                group,
+                            });
+                        }
+                        let (transform, strength) = crate::spell_haze::ring(
+                            at,
+                            speed,
+                            sr::SHOCK_REACH,
+                            1.0,
+                            sr::SHOCK_LIFE,
+                        );
+                        self.external.push(Drawn {
+                            sprite: id,
+                            transform,
+                            alpha: strength,
+                            cell,
+                            distance: at.distance(eye),
+                            light: false,
+                            look: Look::Haze {
+                                kind: crate::spell_haze::RING,
+                            },
+                            age: 0.0,
+                            seed,
+                            group,
+                        });
+                    }
+                }
+                Ring::Force => {
+                    let rush = speed * sr::STREAK_RUSH;
+                    for k in 0..sr::STREAK_POINTS {
+                        let from = sr::edge(head, speed, sr::spaced(k, sr::STREAK_POINTS));
+                        for (p, shows) in crate::spell_force::streaks(seed ^ k, rush, self.clock) {
+                            if shows < 0.02 {
+                                continue;
+                            }
+                            self.external.push(glow(
+                                from + p,
+                                sr::DASH_SIZE,
+                                heat(sr::DASH, 1.0),
+                                shows,
+                            ));
+                        }
+                    }
+                }
+                _ => {}
+            }
+            // Glints twinkling along a Blade Ring's front and a Frost Ring's.
+            let glint = match ring {
+                Ring::Blade => Some((sr::BLADE_GLINT, sr::BLADE_GLINT_SIZE)),
+                Ring::Frost => Some((crate::spell_frost::WHITE, sr::GLINT_SIZE)),
+                _ => None,
+            };
+            if let Some((c, r)) = glint {
+                for (u, shows) in sr::glints(seed, self.clock) {
+                    if shows > 0.02 {
+                        let at = sr::edge(head, speed, u);
+                        self.external.push(glow(at, r, heat(c, 1.0), shows));
+                    }
+                }
+            }
+        }
+    }
+
+    /// Steps the spells' embers to this frame and draws them ([`crate::spell_fire::Ember`]).
+    fn embers(&mut self, eye: Vec3) {
+        let now = self.clock;
+        #[allow(clippy::cast_possible_truncation)] // a frame's seconds
+        let dt = (now - self.embers_at).clamp(0.0, 0.1) as f32;
+        self.embers_at = now;
+        self.shed
+            .retain(|_, t| now - *t < crate::spell_fire::REMEMBERED);
+        self.heads.retain(|_, (_, t)| now - *t < 1.0);
+        self.embers.retain_mut(|e| {
+            e.step(dt);
+            e.age(now) < 1.0
+        });
+        for e in &self.embers {
+            let Some(Some(sprite)) = self.sprites.get(&e.sprite) else {
+                continue;
+            };
+            let (colour, shows) = e.glow(e.age(now));
+            // One drifting past the eye would fill the screen.
+            let shows = shows * crate::spell_ring::near_fade(e.at.distance(eye));
+            if shows <= 0.01 {
+                continue;
+            }
+            self.external.push(Drawn {
+                sprite: e.sprite,
+                transform: Affine3A::from_scale_rotation_translation(
+                    Vec3::splat(e.radius / sprite.half.max(1e-3)),
+                    glam::Quat::IDENTITY,
+                    e.at,
+                ),
+                alpha: shows,
+                cell: e.cell,
+                distance: e.at.distance(eye),
+                light: false,
+                look: heat(colour, crate::spell_fire::EMBER_STRENGTH),
+                age: 0.0,
+                seed: e.seed,
+                group: 0x4000_0000,
+            });
+        }
+    }
+
     /// Steps the blood dripping from the gathered blood balls and adds the drops to them: each
     /// ball now and then swells a drop under it, which lets go and falls to its body's feet.
     fn drip(&mut self, eye: Vec3) {
@@ -1747,24 +2756,30 @@ impl Particles {
         self.blood.dripped = now;
         #[allow(clippy::cast_possible_truncation)] // a frame's seconds
         let dt = (now - last).clamp(0.0, 0.1) as f32;
-        let balls: Vec<(u32, Vec3, f32, u32, u32)> = self
+        // Blood drips, and acid.
+        let balls: Vec<(u32, Vec3, f32, u32, u32, u8, u32)> = self
             .external
             .iter()
-            .filter(|d| d.look == Look::Blob(1))
-            .map(|d| {
-                let r = d.transform.matrix3.x_axis.length() * BLOOD_SIZE * d.alpha.sqrt();
+            .filter_map(|d| match d.look {
+                Look::Blob(k) if k == 1 || k == crate::spell_acid::KIND => Some((d, k)),
+                _ => None,
+            })
+            .map(|(d, k)| {
+                let r = d.transform.matrix3.x_axis.length() * ball_size(k) * d.alpha.sqrt();
                 (
                     d.seed,
                     Vec3::from(d.transform.translation),
                     r,
                     d.group,
                     d.cell,
+                    k,
+                    d.sprite,
                 )
             })
             .collect();
         let floors = std::mem::take(&mut self.blood.floors);
         if last > 0.0 && now > last {
-            for &(seed, at, _, group, cell) in &balls {
+            for &(seed, at, _, group, cell, kind, sprite) in &balls {
                 let phase = f64::from(unit(seed)) * DRIP_BEAT;
                 #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)] // beats
                 let (k0, k1) = (
@@ -1792,6 +2807,8 @@ impl Particles {
                     born: now,
                     floor,
                     hung: true,
+                    kind,
+                    sprite,
                 });
             }
         }
@@ -1802,7 +2819,7 @@ impl Particles {
             let mut r = d.radius;
             if d.hung {
                 match balls.iter().find(|b| b.0 == d.ball) {
-                    Some(&(_, at, br, group, cell)) if age < DRIP_HANG => {
+                    Some(&(_, at, br, group, cell, _, _)) if age < DRIP_HANG => {
                         let t = age / DRIP_HANG;
                         let grow = t * t * (3.0 - 2.0 * t);
                         r *= grow.max(0.05);
@@ -1827,9 +2844,9 @@ impl Particles {
                 return false;
             }
             out.push(Drawn {
-                sprite: BLOB_SPRITES[1].0,
+                sprite: d.sprite,
                 transform: Affine3A::from_scale_rotation_translation(
-                    Vec3::splat(r / BLOOD_SIZE),
+                    Vec3::splat(r / ball_size(d.kind)),
                     glam::Quat::IDENTITY,
                     d.at,
                 ),
@@ -1837,7 +2854,7 @@ impl Particles {
                 cell: d.cell,
                 distance: d.at.distance(eye),
                 light: false,
-                look: Look::Blob(1),
+                look: Look::Blob(d.kind),
                 age: 0.0,
                 seed: d.ball,
                 group: d.group,
@@ -1895,9 +2912,13 @@ impl Particles {
                 | (seed & 0x1_FFFF) << 13
                 | match p.look {
                     Look::Glow(kind) | Look::Flake(kind) => 1 << 30 | u32::from(kind) << 31,
-                    Look::Spark { .. } => 1 << 30,
+                    Look::Spark { .. } | Look::Heat { .. } => 1 << 30,
                     _ => 0,
                 };
+            // A haze's kind.
+            if let Look::Haze { kind } = p.look {
+                flags = u32::from(kind);
+            }
             // A beacon's part rides in its seed's low two bits, under bit 31 alone.
             if let Look::Beacon(part) = p.look {
                 flags = 1 << 31 | age << 2 | ((p.seed << 2 | u32::from(part)) & 0x1_FFFF) << 13;
@@ -1923,6 +2944,13 @@ impl Particles {
                     let own = s.and_then(|s| s.as_ref()).and_then(|s| s.glow);
                     crate::sparks::light(tint, mote, own).word(p.alpha)
                 }
+                (Look::Heat { tint, strength }, _) => crate::glow::Glow {
+                    kind: crate::glow::GlowKind::Ball,
+                    colour: crate::sparks::unpack(tint),
+                    strength: f32::from(strength) / 255.0,
+                    spread: crate::spell_fire::SPREAD,
+                }
+                .word(p.alpha),
                 (Look::Flake(0), _) => crate::rime::FLAKE_LIGHT.word(p.alpha),
                 (Look::Flake(_), _) => crate::rime::GLINT_LIGHT.word(p.alpha),
                 (Look::Fire, Some(Some(s))) => fire_word(s.fire.unwrap_or(Vec3::ONE)),
@@ -1987,10 +3015,50 @@ pub fn prepare_sprite(
             half: crate::puffs::picture_half(store, gfx),
             fire: crate::body_fire::fire_picture(store, gfx),
             glow: crate::glow::glow_of(store, gfx),
+            soft: soft_edge(store, gfx),
         })
     });
     engine.particles.sprites.insert(gfx.0, sprite);
 }
+
+/// Whether picture `gfx` shows a faint square at its card's edge: a blended picture whose alpha
+/// stays over nought all round its border (at least [`EDGE_FLOOR`] at its faintest, under
+/// [`EDGE_MOST`] on the whole) while its heart is solid ([`Sprite::soft`]).
+#[must_use]
+pub fn soft_edge(store: &RetailDatStore, gfx: DataId) -> bool {
+    use pyreal_assets::{GfxObj, Surface};
+    use pyreal_dat::DbType;
+    let Some(g) = crate::lamps::decode::<GfxObj>(store, DbType::GfxObj, gfx) else {
+        return false;
+    };
+    let source = crate::asset::texture::TextureSource::new(store);
+    g.surfaces.iter().any(|s| {
+        let Some(texture) = crate::lamps::decode::<Surface>(store, DbType::Surface, *s)
+            .and_then(|s| s.orig_texture_id)
+        else {
+            return false;
+        };
+        let Ok((w, h, px)) = source.bgra_in(texture, None) else {
+            return false;
+        };
+        let (w, h) = (w as usize, h as usize);
+        let alpha = |x: usize, y: usize| px.get((y * w + x) * 4 + 3).copied().unwrap_or(0);
+        let border: Vec<u8> = (0..w)
+            .flat_map(|x| [alpha(x, 0), alpha(x, h.saturating_sub(1))])
+            .chain((0..h).flat_map(|y| [alpha(0, y), alpha(w.saturating_sub(1), y)]))
+            .collect();
+        let faintest = border.iter().copied().min().unwrap_or(0);
+        #[allow(clippy::cast_precision_loss)] // a picture's border
+        let mean = border.iter().map(|&a| f32::from(a)).sum::<f32>() / border.len().max(1) as f32;
+        let solid = (0..h).any(|y| (0..w).any(|x| alpha(x, y) >= 200));
+        w > 2 && h > 2 && faintest >= EDGE_FLOOR && mean < EDGE_MOST && solid
+    })
+}
+
+/// A border's faintest alpha that still shows as a square when many cards lie over one another,
+/// and the most on the whole a soft-edged picture's border has (a cloud's, mostly clear).
+const EDGE_FLOOR: u8 = 8;
+const EDGE_MOST: f32 = 48.0;
 
 /// The widest reach of `driver`'s emitters, at least [`DRAW_DISTANCE`]: each its picture's reach
 /// at its particles' largest scale, so an emitter keeps on while any particle of it is drawn, and

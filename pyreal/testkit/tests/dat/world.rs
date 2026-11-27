@@ -52,8 +52,7 @@ pyreal_testkit::scenarios! {
     scenario_a_delayed_script_call_plays_after_its_delay => a_delayed_script_call_plays_after_its_delay ["world.physics-script.a-delayed-call-plays-the-script-it-names-after-the-delay-it-rolled"],
     scenario_an_object_that_leaves_before_the_delay_plays_nothing => an_object_that_leaves_before_the_delay_plays_nothing ["world.physics-script.an-object-that-leaves-its-room-before-the-delay-is-up-plays-nothing"],
     scenario_a_script_call_with_no_delay_plays_on_the_spot => a_script_call_with_no_delay_plays_on_the_spot ["world.physics-script.a-call-with-no-delay-still-plays-on-the-spot"],
-    scenario_a_scale_hook_moves_the_collision_radius => a_scale_hook_moves_the_collision_radius ["world.physics-script.a-scale-hook-moves-the-objects-own-collision-radius"],
-    scenario_a_body_walking_at_a_scaled_object_stops_further_away => a_body_walking_at_a_scaled_object_stops_further_away ["world.physics-script.a-body-walking-at-a-scaled-object-stops-at-the-scaled-distance"],
+    scenario_a_scale_hook_resizes_the_drawing_and_not_the_collision_body => a_scale_hook_resizes_the_drawing_and_not_the_collision_body ["world.physics-script.a-scale-hook-with-no-duration-resizes-the-drawing-and-not-the-collision-body"],
     scenario_the_camera_against_a_wall_settles_the_same_at_any_tick_rate => the_camera_against_a_wall_settles_the_same_at_any_tick_rate ["camera.wall.settles-in-the-same-place-however-often-the-client-ticks"],
     scenario_a_key_release_stops_the_body_after_the_shard_has_taken_control => a_key_release_stops_the_body_after_the_shard_has_taken_control ["movement.server-control.a-key-release-stops-the-body-after-the-shard-has-taken-control"],
     scenario_a_turn_release_stops_the_turn_the_same_way => a_turn_release_stops_the_turn_the_same_way ["movement.server-control.a-turn-release-stops-the-turn-the-same-way"],
@@ -187,8 +186,8 @@ use reports::{
 
 mod scripts;
 use scripts::{
-    a_body_walking_at_a_scaled_object_stops_further_away,
-    a_delayed_script_call_plays_after_its_delay, a_scale_hook_moves_the_collision_radius,
+    a_delayed_script_call_plays_after_its_delay,
+    a_scale_hook_resizes_the_drawing_and_not_the_collision_body,
     a_script_call_with_no_delay_plays_on_the_spot,
     an_object_that_leaves_before_the_delay_plays_nothing,
 };

@@ -7,6 +7,9 @@
 //! summoning's), and one whose picture is not ready yet is asked again until it is. Fire
 //! ([`crate::body_fire`]), the volumes ([`crate::puffs`]), lightning ([`crate::bolts`]), liquid
 //! and light ([`crate::glow`]) all read it, and so do a body's lamps ([`Particles::setup_lamps`]).
+//! A spell's flame is never fire, nor a bolt's stream of smoke a volume: they stay retail's puffs
+//! ([`spell_flame`], [`crate::spell_fire`]); a Whirling Blade's sparkles stay retail's glints
+//! ([`crate::spell_blade::sparkle`]).
 
 use std::sync::Arc;
 
@@ -42,17 +45,33 @@ pub enum Role {
 pub fn role_of(id: u32, sprite: &Sprite, e: &ParticleEmitterInfo) -> Role {
     if let Some(b) = blob_of(id) {
         Role::Blob(b)
+    } else if crate::spell_acid::liquid(id, e) {
+        Role::Blob(crate::spell_acid::KIND)
     } else if let Some(k) =
         crate::puffs::smoke_of(sprite, e).or_else(|| crate::puffs::kind_of(sprite, e))
     {
-        Role::Volume(k)
+        // A bolt's stream of smoke stays retail's puffs, tapering behind it.
+        if crate::spell_fire::stream(e) {
+            Role::Picture
+        } else {
+            Role::Volume(k)
+        }
     } else if crate::bolts::is_bolt(sprite, e) {
         Role::Bolt
+    } else if (sprite.fire.is_some() && spell_flame(e)) || crate::spell_blade::sparkle(id, e) {
+        Role::Picture
     } else if let Some(c) = sprite.fire {
         Role::Fire(c)
     } else {
         lone(sprite, e)
     }
+}
+
+/// Whether `e` is a spell's flame (a bolt's stream or its burst, [`crate::spell_fire`]), drawn as
+/// retail's puffs rather than as a body of fire.
+#[must_use]
+pub fn spell_flame(e: &ParticleEmitterInfo) -> bool {
+    crate::spell_fire::stream(e) || crate::spell_fire::burst(e)
 }
 
 /// The role of an emitter that is no volume, fire or lightning: light, a lamp's sprite or a picture.
@@ -146,6 +165,52 @@ impl Particles {
         if snowy {
             lamps.clear();
         }
+        // A bolt of flame lights in its flame's colour, flickering ([`crate::spell_fire::light`]).
+        if let Some(fire) = self.smoke.then(|| self.stream_fire(driver)).flatten() {
+            for l in &mut lamps {
+                l.colour = crate::spell_fire::light(fire);
+                l.flicker = crate::lamps::Flicker::Lively;
+            }
+        }
+        // A Force Bolt lights in its white gold ([`crate::spell_force`]).
+        let force_bolt = self.smoke
+            && crate::spell_force::is_force(driver)
+            && driver
+                .particles
+                .iter()
+                .any(|e| crate::spell_haze::ring_stream(sprite_of(&e.info).0, &e.info));
+        if force_bolt {
+            for l in &mut lamps {
+                l.colour = crate::spell_force::GOLD;
+            }
+        }
+        // A bolt of lightning lights in its colour, flickering ([`crate::spell_lightning`]).
+        if let Some(c) = self.smoke.then(|| self.stream_lightning(driver)).flatten() {
+            for l in &mut lamps {
+                l.colour = crate::spell_lightning::light(c);
+                l.flicker = crate::lamps::Flicker::Lively;
+            }
+        }
         lamps
+    }
+
+    /// The colour of `driver`'s bolt of lightning's streak ([`crate::spell_lightning`]), if it
+    /// has one.
+    #[must_use]
+    pub fn stream_lightning(&self, driver: &MotionDriver) -> Option<Vec3> {
+        driver.particles.iter().find_map(|e| {
+            let id = sprite_of(&e.info).0;
+            let s = self.sprites.get(&id)?.as_ref()?;
+            crate::spell_lightning::streak(id, &e.info).then_some(s.colour)
+        })
+    }
+
+    /// The flame colour of `driver`'s bolt stream ([`crate::spell_fire::stream`]), if it has one.
+    #[must_use]
+    pub fn stream_fire(&self, driver: &MotionDriver) -> Option<Vec3> {
+        driver.particles.iter().find_map(|e| {
+            let fire = self.sprites.get(&sprite_of(&e.info).0)?.as_ref()?.fire?;
+            crate::spell_fire::stream(&e.info).then_some(fire)
+        })
     }
 }

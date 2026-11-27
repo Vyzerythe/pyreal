@@ -45,8 +45,11 @@
 //! | [`overlay`] | a client's interface drawn as textured triangles into the UI's picture |
 //! | [`portal`] | portal space: the tunnel flown through, drawn and shown on a thread of its own |
 //! | [`preview`] | small scenes of pool meshes with their own camera and light, for the UI |
+//! | [`above`] | the world from straight above with nothing that moves, for the radar |
 
+pub mod above;
 pub mod air;
+pub mod appear;
 pub mod asset;
 pub mod atmosphere;
 pub mod beacons;
@@ -101,6 +104,14 @@ pub mod skin;
 pub mod sky;
 pub mod snow;
 pub mod sparks;
+pub mod spell_acid;
+pub mod spell_blade;
+pub mod spell_fire;
+pub mod spell_force;
+pub mod spell_frost;
+pub mod spell_haze;
+pub mod spell_lightning;
+pub mod spell_ring;
 pub mod stream;
 pub mod temporal;
 pub mod terrain;
@@ -167,6 +178,12 @@ pub struct Engine {
     pub flames: flames::Flames,
     /// The waterfalls' paths down, walked once ([`falls::Paths`]).
     fall_paths: falls::Paths,
+    /// The falls modelled ahead of time (the art pack's), drawn where the land is theirs.
+    pub fall_models: Vec<falls::FallModel>,
+    /// The world from straight above, for the radar ([`above`]), once asked for.
+    above: Option<above::Above>,
+    /// Counts the land fields put on the GPU, so the radar's renderer takes each new one.
+    pub land_serial: u64,
 }
 
 impl Engine {
@@ -201,6 +218,9 @@ impl Engine {
             particles: particles::Particles::default(),
             flames: flames::Flames::default(),
             fall_paths: falls::Paths::default(),
+            fall_models: Vec::new(),
+            above: None,
+            land_serial: 0,
         })
     }
 
@@ -263,6 +283,9 @@ impl Engine {
         for b in self.bodies.iter_mut().chain(&mut self.umbrae) {
             *b += delta;
         }
+        for e in &mut self.particles.embers {
+            e.at += delta;
+        }
         self.renderer.trails.translate(delta);
         for c in &mut self.clearings {
             *c += delta.truncate().extend(0.0);
@@ -279,6 +302,7 @@ impl Engine {
                 *c += delta.truncate().extend(0.0).extend(0.0);
             }
             self.renderer.set_land(&self.gpu, l);
+            self.land_serial += 1;
         }
         self.renderer.temporal.reset();
         self.renderer.probe_frames = 0;
@@ -550,14 +574,31 @@ impl Engine {
             self.particles.batches.clear();
             self.particles.external.clear();
             self.particles.blobs = (0, 0);
+            self.particles.hazes = (0, 0);
             self.particles.puffs = (0, 0);
         }
-        // The waterfalls, down to the land or the water under them.
+        // The waterfalls, down to the land or the pool under them.
         let ground = |p: glam::Vec2| {
             let l = self.land.as_ref()?;
             let h = l.height_at(p)?;
-            Some((h, l.water_at(p).filter(|w| w.1 > 0.5).map(|w| w.0)))
+            Some((h, l.pool_at(p)))
         };
+        let painted = |p: glam::Vec2| {
+            self.land
+                .as_ref()
+                .is_some_and(|l| l.fall_ground_at(p) || l.water_at(p).is_some_and(|w| w.1 > 0.5))
+        };
+        let placed: Vec<crate::falls::Placed<'_>> = self.land.as_ref().map_or_else(Vec::new, |l| {
+            #[allow(clippy::cast_precision_loss)] // vertex counts
+            let offset = l.origin - glam::Vec2::new(l.first.0 as f32, l.first.1 as f32) * 24.0;
+            self.fall_models
+                .iter()
+                .filter(|m| m.fits(l))
+                .map(|model| crate::falls::Placed { model, offset })
+                .collect()
+        });
+        // Room for every piece of every loaded model at once, and the land's own falls.
+        let fall_room = crate::falls::fall_room(&self.fall_models);
         let frame_falls = if self.particles.on {
             crate::falls::frame_falls(
                 &mut self.fall_paths,
@@ -566,6 +607,9 @@ impl Engine {
                 &camera.frustum(aspect),
                 seen,
                 &ground,
+                &painted,
+                self.land.as_ref().map_or(&[][..], |l| &l.brinks),
+                &placed,
                 crate::falls::bow_of(light, {
                     let w = &self.renderer.weather;
                     if w.on {
@@ -574,6 +618,7 @@ impl Engine {
                         0.0
                     }
                 }),
+                fall_room,
             )
         } else {
             crate::falls::Framed::default()
@@ -650,6 +695,7 @@ impl Engine {
                 flames: &frame_flames,
                 falls: &frame_falls.bytes,
                 fall_distances: &frame_falls.distances,
+                fall_room,
                 jets: &frame_jets,
                 bodies: &self.bodies,
                 body_water: &body_water,

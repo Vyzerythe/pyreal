@@ -122,9 +122,8 @@ pub struct EtherealStats {
     /// where every omega hook took.
     pub omega_hooks_no_body: u64,
     /// The scale hook's object-scale half runs once per
-    /// [`pyreal_animation::AnimEvent::SetScale`], which the driver raises once for an immediate
-    /// `SetScale` and once per step for a ramp. 122 shipped `SCALE` hooks,
-    /// all of them in physics scripts and all of them immediate.
+    /// [`pyreal_animation::AnimEvent::SetScale`], which the driver raises once per step of a
+    /// ramp. The 122 shipped `SCALE` hooks are all immediate and raise none.
     pub scale_hooks: u64,
     /// Of those, the ones whose object had no physics body, so the collision half was lost
     /// while the part array still shrank. The third state again.
@@ -443,14 +442,10 @@ fn execute_anim_hooks<S: HookObject, K: HookSounds>(
                 attack.objects_hit +=
                     pyreal_physics::step::report_attacks(&c.world, h, body, &hits, &mut attacks);
             }
-            // The scale hook carries `(end, time)`, and its immediate arm is two
-            // stores: the interpolated scale target, which [`pyreal_animation`] already handled,
-            // and `scale`. That second store is this
-            // arm. It is not cosmetic: `transition`, `check_collision` and `SetPosition`
-            // each pass `scale` to collision as the scale its spheres are swept at, and
-            // `attack` sizes its cone with it. Without it a script that doubles a creature
-            // leaves its collision sphere the old size, and a script that halves one leaves
-            // the player unable to walk where the thing visibly is not.
+            // A scaling ramp's step stores `scale`, which `transition`, `check_collision` and
+            // `SetPosition` sweep the spheres at and `attack` sizes its cone with. A scale hook
+            // with no duration only resizes the drawing and raises nothing: a ring projectile's
+            // default script doubles it, and a doubled piece would sit in its caster.
             pyreal_animation::AnimEvent::SetScale(s) => {
                 ethereal.scale_hooks += 1;
                 if let Some(o) = h.and_then(|h| c.world.get_mut(h)) {
@@ -476,3 +471,7 @@ fn execute_anim_hooks<S: HookObject, K: HookSounds>(
     }
     attacks
 }
+
+#[cfg(test)]
+#[path = "anim_hooks_tests.rs"]
+mod tests;

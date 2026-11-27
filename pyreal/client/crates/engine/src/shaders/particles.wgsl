@@ -153,12 +153,14 @@ const MOTE_FLARE: f32 = 2.5;
 const MOTE_SCATTER: f32 = 0.4;
 const MOTE_FORWARD: f32 = 0.6;
 const MOTE_PIXELS: f32 = 2.5;
+// Where a soft-edged picture's card begins to fade out at its rim, from its middle to its edge.
+const PICTURE_EDGE: f32 = 0.85;
 const MOTE_STRENGTH: f32 = 1.5;
 
 @vertex
 fn vs_particle(v: VsIn, @builtin(instance_index) i: u32) -> PartOut {
     let p = particles[i];
-    let m = billboard(array<vec4<f32>, 3>(p.m0, p.m1, p.m2), p.material >> 24u);
+    let m = billboard(array<vec4<f32>, 3>(p.m0, p.m1, p.m2), (p.material >> 24u) & 0x7Fu);
     var world = xform(m[0], m[1], m[2], v.position);
     let center = vec3<f32>(p.m0.w, p.m1.w, p.m2.w);
     let mote = (p.flags & MOTE) == MOTE;
@@ -181,7 +183,8 @@ fn vs_particle(v: VsIn, @builtin(instance_index) i: u32) -> PartOut {
     out.clip = frame.view_proj * vec4<f32>(world, 1.0);
     out.world = world;
     out.uv = v.uv;
-    out.material = p.material & 0xFFFFFFu;
+    // Its material, and bit 31: its card fades out toward its edge (`particles::Sprite::soft`).
+    out.material = p.material & 0x80FFFFFFu;
     out.alpha = p.alpha;
     out.glow = vec4<f32>(0.0);
     if (mote) {
@@ -429,7 +432,7 @@ fn mist_seen(in: PartOut) -> Seen {
     let stir = smoke_fbm(mid * 0.22 + vec3<f32>(frame.wind.xy * t * -0.04, t * 0.03));
     let tau = max(f1 - f0, 0.0) * MIST_DENSITY * in.alpha * mix(0.3, 1.5, stir);
     // Its picture's colour, whole, tints it.
-    let m = materials[in.material];
+    let m = materials[in.material & 0xFFFFFFu];
     var tint = m.base_color.rgb;
     if ((m.flags & M_HAS_BASE) != 0u) {
         tint *= textureSampleLevel(textures[m.tex_base], samp_repeat, vec2<f32>(0.5), 16.0).rgb;
@@ -454,7 +457,7 @@ fn glow_seen(in: PartOut, soft: f32) -> Seen {
     if (r2 >= 1.0) {
         discard;
     }
-    let m = materials[in.material];
+    let m = materials[in.material & 0xFFFFFFu];
     let tint = in.glow.rgb;
     let strength = floor(in.glow.a) / 254.0;
     let spread = fract(in.glow.a);
@@ -490,7 +493,7 @@ fn particle_seen(in: PartOut) -> Seen {
         return mist_seen(in);
     }
     let smoke = (in.flags & 2u) != 0u;
-    let m = materials[in.material];
+    let m = materials[in.material & 0xFFFFFFu];
     var c = m.base_color;
     if ((m.flags & M_HAS_BASE) != 0u) {
         c *= textureSampleGrad(textures[m.tex_base], samp_repeat, in.uv, dpdx(in.uv), dpdy(in.uv));
@@ -528,6 +531,14 @@ fn particle_seen(in: PartOut) -> Seen {
         return glow_seen(in, soft);
     }
     a *= soft;
+    // A picture whose alpha never reaches nought at its edge loses its floor (its corner's) and
+    // fades out at its rim, so its square does not show where many lie over one another.
+    if ((in.material >> 31u) != 0u && (m.flags & M_HAS_BASE) != 0u) {
+        let floor_a = textureSampleLevel(textures[m.tex_base], samp_repeat, vec2<f32>(0.0), 0.0).a * m.base_color.a;
+        let q = abs(in.uv * 2.0 - 1.0);
+        a *= max(c.a - floor_a, 0.0) / max(c.a * (1.0 - floor_a), 1e-4);
+        a *= 1.0 - smoothstep(PICTURE_EDGE, 1.0, max(q.x, q.y));
+    }
     let dir = normalize(in.world - frame.camera.xyz);
     let indoor = in.cell != 0u;
     var out: Seen;

@@ -233,100 +233,17 @@ pub fn a_script_call_with_no_delay_plays_on_the_spot() {
 // world.physics-script.* (the scale hook)
 // -------------------------------------------------------------------------------------------
 
-/// A shipped hook that makes an object bigger makes its collision body bigger with it.
-pub fn a_scale_hook_moves_the_collision_radius() {
-    use pyreal_primitives::Vec3;
-
+/// A shipped hook that makes an object bigger draws it bigger and leaves its collision body
+/// the size the server sent: every shipped scale hook has no duration, and retail applies such
+/// a hook to the part array alone. A ring projectile's default script doubles it this way.
+pub fn a_scale_hook_resizes_the_drawing_and_not_the_collision_body() {
     let store = support::store();
-    let scale = world_support::scale_the_shipped_script_asks_for(&store);
-    let doubles = (scale - 2.0).abs() < 1e-6;
-
-    let mut w = world_support::flat_world();
-    let h = world_support::place_obstacle(&mut w, Vec3::new(30.0, 30.0, world_support::GROUND));
-    let starts_at_one = {
-        let o = w.get(h).expect("the obstacle is live");
-        (o.scale - 1.0).abs() < 1e-6
-            && (o.radius() - 0.6).abs() < 1e-6
-            && (o.height() - 1.2).abs() < 1e-6
-    };
-
-    // What the scene does with the hook the script raised.
-    w.get_mut(h).expect("the obstacle is live").scale = scale;
-
-    let o = w.get(h).expect("the obstacle is live");
-    let followed = (o.radius() - 1.2).abs() < 1e-6 && (o.height() - 2.4).abs() < 1e-6;
+    let (drawn, raised) = world_support::play_the_shipped_doubling_script(&store);
+    let doubled = (drawn - 2.0).abs() < 1e-6;
 
     let mut client = HeadlessClient::model();
     client.assert_behaviour(
-        "world.physics-script.a-scale-hook-moves-the-objects-own-collision-radius",
-        move |_| doubles && starts_at_one && followed,
-    );
-}
-
-/// A body walking at an object a shipped hook has made bigger stops at the bigger distance.
-///
-/// A differential: the same world, the same walk and the same object in both arms, and the only
-/// variable is whether the hook reached the object. The approach comes in off the normal,
-/// because a head-on walk can creep through a surface and would make this a measurement of that
-/// instead.
-pub fn a_body_walking_at_a_scaled_object_stops_further_away() {
-    use pyreal_primitives::{LocalTime, Vec3};
-
-    let store = support::store();
-    let scale = world_support::scale_the_shipped_script_asks_for(&store);
-
-    let obstacle = Vec3::new(40.0, 40.0, world_support::GROUND);
-    // Six metres out, aimed a metre to one side of the centre so the walk grazes rather than
-    // wedges.
-    let start = Vec3::new(40.0 - 6.0, 40.0 - 1.0, world_support::GROUND);
-    let step = Vec3::new(0.05, 0.0, 0.0);
-
-    let closest = |apply: bool| -> f32 {
-        let mut w = world_support::flat_world();
-        let obj = world_support::place_obstacle(&mut w, obstacle);
-        if apply {
-            w.get_mut(obj).expect("the obstacle is live").scale = scale;
-        }
-        let body = world_support::spawn_walker(&mut w, start, step);
-        let mut t = 0.0;
-        let mut best = f32::MAX;
-        for _ in 0..300 {
-            t += 1.0 / 30.0;
-            w.use_time(LocalTime(t), false);
-            let p = w
-                .get(body)
-                .expect("the walker is live")
-                .position
-                .frame
-                .origin;
-            best = best.min(pyreal_primitives::num::math::hypotf(
-                p.x - obstacle.x,
-                p.y - obstacle.y,
-            ));
-        }
-        best
-    };
-
-    let plain = closest(false);
-    let scaled = closest(true);
-    println!("scale hook: closest approach {plain:.4} m plain, {scaled:.4} m scaled ({scale})");
-
-    // Scaling an object scales its sphere's centre as well as its radius, so the distance two
-    // spheres touch at, projected into the ground plane, is what the walk should rest at. It is
-    // written out rather than fitted to the run, because "stops at the scaled radius" is a
-    // number and not a direction.
-    let contact = |s: f32| -> f32 {
-        let dz = 0.6 * s - 0.5;
-        let d = 0.6 * s + 0.5;
-        (d * d - dz * dz).sqrt()
-    };
-    let unscaled_is_right = (plain - contact(1.0)).abs() < 0.03;
-    let further = scaled > plain + 0.3;
-    let scaled_is_right = (scaled - contact(scale)).abs() < 0.03;
-
-    let mut client = HeadlessClient::model();
-    client.assert_behaviour(
-        "world.physics-script.a-body-walking-at-a-scaled-object-stops-at-the-scaled-distance",
-        move |_| unscaled_is_right && further && scaled_is_right,
+        "world.physics-script.a-scale-hook-with-no-duration-resizes-the-drawing-and-not-the-collision-body",
+        move |_| doubled && !raised,
     );
 }

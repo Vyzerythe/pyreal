@@ -332,8 +332,8 @@ fn coloured_torches_burn_as_flames_of_their_colour() {
 
 /// A torch whose flame retail grows larger than its usual torch flame burns taller: the Training
 /// Academy's blue pole torch 0x020009A3 (to 5.4 of the usual 3) and the tall torch 0x02000AA0 (to
-/// 7.5), less than in proportion since retail's puffs fade as they grow. Other torches, candles
-/// and beds of fire stand as they did.
+/// 7.5), less than in proportion since retail's puffs fade as they grow. Other torches and beds
+/// of fire stand as they did.
 #[test]
 fn a_torch_burns_as_tall_as_retail_grows_its_flame() {
     use pyreal_engine::flames;
@@ -348,7 +348,6 @@ fn a_torch_burns_as_tall_as_retail_grows_its_flame() {
     for id in [
         0x0200_11F8,
         0x0200_05C0,
-        0x0200_05D8,
         0x0200_026E,
         0x0200_0DB6,
         0x0200_0B8D,
@@ -789,5 +788,123 @@ fn redspires_fire_whirls_round_its_spire_as_a_wreath() {
                 "{other:#X}: {flames:?}"
             );
         }
+    }
+}
+
+/// Frost Bolt's mist, whose picture's alpha never falls under a tenth at its edge, is soft-edged;
+/// a snowflake and a lightning streak are not, and of other emitters' pictures only its kin are.
+#[test]
+fn frost_mist_and_its_kin_are_soft_edged() {
+    use pyreal_animation::data::AnimAssets;
+    let store = Arc::new(pyreal_dat::testing::open_store_or_fail());
+    let assets = DatAnimAssets::new(Arc::clone(&store));
+    assert!(pyreal_engine::particles::soft_edge(
+        &store,
+        DataId(0x0100_0FC3)
+    ));
+    for hard in [0x0100_112F, 0x0100_1732] {
+        assert!(
+            !pyreal_engine::particles::soft_edge(&store, DataId(hard)),
+            "{hard:#X}"
+        );
+    }
+    let mut pictures: Vec<u32> = store
+        .ids_of(DbType::ParticleEmitter)
+        .into_iter()
+        .filter_map(|id| assets.emitter_info(id))
+        .flat_map(|e| [e.gfxobj_id.0, e.hw_gfxobj_id.0])
+        .filter(|&g| g != 0)
+        .collect();
+    pictures.sort_unstable();
+    pictures.dedup();
+    let soft: Vec<String> = pictures
+        .iter()
+        .filter(|&&g| pyreal_engine::particles::soft_edge(&store, DataId(g)))
+        .map(|g| format!("{g:#X}"))
+        .collect();
+    eprintln!("{} of {} soft: {soft:?}", soft.len(), pictures.len());
+    assert!(soft.len() * 5 < pictures.len(), "{soft:?}");
+}
+
+/// Each ring spell's wave is told by its band and draws its dressing on the card, which its
+/// script's pictures bring with it; an Acid Ring's brings its drops' picture too.
+#[test]
+fn every_ring_spells_wave_is_told_and_brings_its_card() {
+    use pyreal_animation::data::AnimAssets;
+    use pyreal_engine::spell_ring::{wave, Ring, CARD};
+    let store = Arc::new(pyreal_dat::testing::open_store_or_fail());
+    let assets = DatAnimAssets::new(Arc::clone(&store));
+    let rings = [
+        (0x0200_0881, Ring::Flame),
+        (0x0200_0882, Ring::Acid),
+        (0x0200_0883, Ring::Frost),
+        (0x0200_0884, Ring::Lightning),
+        (0x0200_0885, Ring::Shock),
+        (0x0200_0886, Ring::Blade),
+        (0x0200_0887, Ring::Force),
+    ];
+    for (setup, ring) in rings {
+        let script = assets
+            .setup(DataId(setup))
+            .and_then(|s| s.default_script)
+            .expect("a ring's default script");
+        let s = assets.script(script).expect("its script");
+        let told: Vec<Ring> = s
+            .steps
+            .iter()
+            .filter_map(|step| match &step.hook.kind {
+                pyreal_animation::hooks::HookKind::CreateParticle(c) => {
+                    assets.emitter_info(c.emitter_info_id)
+                }
+                _ => None,
+            })
+            .filter_map(|e| wave(pyreal_engine::particles::sprite_of(&e).0, &e))
+            .collect();
+        assert_eq!(told, vec![ring], "{setup:#X}");
+        let pictures = script_sprites(&assets, script);
+        assert!(pictures.contains(&DataId(CARD)), "{setup:#X}: {pictures:?}");
+        assert_eq!(
+            pictures.contains(&DataId(pyreal_engine::spell_acid::ACID[0])),
+            ring == Ring::Acid,
+            "{setup:#X}"
+        );
+    }
+}
+
+/// A candle stand (0x020005D8, 0x020005D9, 0x020016B3) burns one candle's flame as tall as a
+/// torch's, in every era, where it burned a torch's three tongues; the chandelier's candles and a
+/// wall torch burn as they did.
+#[test]
+fn a_candle_stand_burns_one_flame() {
+    use pyreal_engine::flames::{examine, FlameKind};
+    for store in [
+        pyreal_dat::testing::open_store_or_fail(),
+        pyreal_dat::testing::open_classic_store_or_fail(),
+        pyreal_dat::testing::open_launch_store_or_fail(),
+    ] {
+        for id in [0x0200_05D8, 0x0200_05D9, 0x0200_16B3] {
+            let f = examine(&store, DataId(id));
+            if f.is_empty() && id == 0x0200_16B3 {
+                continue;
+            }
+            assert!(
+                f.len() == 1 && f[0].kind == FlameKind::Candle,
+                "{id:#X}: {f:?}"
+            );
+            assert!((f[0].grow - 0.32 / 0.09).abs() < 1e-3, "{id:#X}: {f:?}");
+        }
+        let ring = examine(&store, DataId(0x0200_0081));
+        assert!(
+            ring.len() == 6
+                && ring
+                    .iter()
+                    .all(|f| f.kind == FlameKind::Candle && (f.grow - 1.0).abs() < 1e-6),
+            "{ring:?}"
+        );
+        let torch = examine(&store, DataId(0x0200_01E5));
+        assert!(
+            torch.len() == 1 && torch[0].kind == FlameKind::Torch,
+            "{torch:?}"
+        );
     }
 }

@@ -51,9 +51,8 @@ pub enum AnimEvent {
     /// For physics. A *set*, not an add; the last hook wins.
     SetOmega(Vec3),
     /// For physics: the value stored as the object's scale, which is the one collision reads.
-    /// The variant carries the scale in force, not the hook's raw `{ end, time }`: the driver runs
-    /// the ramp itself, as retail does, and raises this once per step with the scale that is now in
-    /// force — so the receiver is a plain assignment and never has to know about `time`.
+    /// Only a scaling ramp raises it, once per step with the scale now in force; a hook with no
+    /// duration changes the drawn size alone, as retail's does.
     SetScale(f32),
     /// Create a particle emitter, blocking or not.
     CreateParticleEmitter {

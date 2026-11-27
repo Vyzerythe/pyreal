@@ -1,4 +1,4 @@
-// Liquid: a water golem's (or a blood golem's) particles drawn as balls of liquid in place of
+// Liquid: a water golem's (or a blood golem's, or an acid spell's) particles drawn as balls of liquid in place of
 // sprites, each merged smoothly with the balls of its own body near it, drawn with the ice over a
 // copy of the frame behind them. A ball's card covers it; the merged surface is marched along the
 // view inside the ball's reach and drawn by the ball nearest it, which writes its depth. The
@@ -9,7 +9,17 @@
 const BLOB_SIZE: f32 = 0.42;
 // A blood ball's, smaller: blood hangs in drops (as particles.rs's `BLOOD_SIZE`).
 const BLOOD_SIZE: f32 = 0.28;
+// An acid spell's, smaller still: its bubble fills less of its picture (as particles.rs's
+// `ACID_SIZE`).
+const ACID_SIZE: f32 = 0.1;
 const BLOB_MERGE: f32 = 0.12;
+// An acid spell's globules barely run together: its stream's balls stand close.
+const ACID_MERGE: f32 = 0.025;
+
+// How far apart a kind's balls still merge.
+fn blob_merge(kind: u32) -> f32 {
+    return select(BLOB_MERGE, ACID_MERGE, kind == 2u);
+}
 // The most neighbours a ball's surface is merged from, and the march's steps.
 const BLOB_NEAR: u32 = 24u;
 const BLOB_STEPS: i32 = 32;
@@ -19,6 +29,9 @@ const BLOB_ROUGH: f32 = 0.05;
 // The colour and strength of a water golem's glow from within.
 const BLOB_WATER_GLOW: vec3<f32> = vec3<f32>(0.02, 0.12, 1.0);
 const BLOB_WATER_LUMINOSITY: f32 = 0.1;
+// An acid spell's acid: its glow from within, and how strong.
+const BLOB_ACID_GLOW: vec3<f32> = vec3<f32>(0.15, 1.0, 0.03);
+const BLOB_ACID_LUMINOSITY: f32 = 0.16;
 // Its ripples: how many to a metre, how fast they run, and how much they bend its face.
 const BLOB_RIPPLE_SCALE: f32 = 7.0;
 const BLOB_RIPPLE_SPEED: f32 = 1.6;
@@ -38,7 +51,8 @@ struct BlobLit {
 // Particle `i` as a ball: centre and radius.
 fn blob_ball(i: u32) -> vec4<f32> {
     let p = particles[i];
-    let size = select(BLOB_SIZE, BLOOD_SIZE, ((p.material >> 23u) & 3u) == 1u);
+    let kind = (p.material >> 23u) & 3u;
+    let size = select(select(BLOB_SIZE, BLOOD_SIZE, kind == 1u), ACID_SIZE, kind == 2u);
     let r = length(p.m0.xyz) * size * sqrt(clamp(p.alpha, 0.0, 1.0));
     return vec4<f32>(p.m0.w, p.m1.w, p.m2.w, r);
 }
@@ -48,12 +62,18 @@ fn blob_extinction(kind: u32) -> vec3<f32> {
     if (kind == 1u) {
         return vec3<f32>(13.0, 90.0, 90.0);
     }
+    if (kind == 2u) {
+        return vec3<f32>(9.0, 1.2, 12.0);
+    }
     return vec3<f32>(10.0, 3.4, 0.5);
 }
 
 fn blob_scatter(kind: u32) -> vec3<f32> {
     if (kind == 1u) {
         return vec3<f32>(0.2, 0.004, 0.004);
+    }
+    if (kind == 2u) {
+        return vec3<f32>(0.02, 0.22, 0.006);
     }
     return vec3<f32>(0.008, 0.06, 0.26);
 }
@@ -67,7 +87,7 @@ fn blob_smin(a: f32, b: f32, k: f32) -> f32 {
 @vertex
 fn vs_blob(@builtin(vertex_index) vi: u32, @builtin(instance_index) i: u32) -> BlobOut {
     let b = blob_ball(i);
-    let reach = b.w + BLOB_MERGE;
+    let reach = b.w + blob_merge((particles[i].material >> 23u) & 3u);
     let to = b.xyz - frame.camera.xyz;
     let d = max(length(to), 1e-3);
     let fwd = to / d;
@@ -97,7 +117,8 @@ fn fs_blob(in: BlobOut) -> BlobLit {
     let count = (p.material >> 15u) & 0xFFu;
     let kind = (p.material >> 23u) & 3u;
     let own = blob_ball(in.index);
-    let reach = own.w + BLOB_MERGE;
+    let merge = blob_merge(kind);
+    let reach = own.w + merge;
     let eye = frame.camera.xyz;
     let dir = normalize(in.world - eye);
     // Where the view crosses the ball's reach.
@@ -118,7 +139,7 @@ fn fs_blob(in: BlobOut) -> BlobLit {
     for (var k = 0u; k < count && n_near < BLOB_NEAR; k++) {
         let j = first + k;
         let b = blob_ball(j);
-        let rj = b.w + BLOB_MERGE;
+        let rj = b.w + merge;
         let tc = dot(b.xyz - eye, dir);
         if (b.w > 0.0 && distance(b.xyz, eye + dir * tc) < rj && tc > t_in - rj && tc < t_out + rj) {
             near[n_near] = b;
@@ -134,7 +155,7 @@ fn fs_blob(in: BlobOut) -> BlobLit {
         x = eye + dir * t;
         var f = 1e6;
         for (var k = 0u; k < n_near; k++) {
-            f = blob_smin(f, distance(x, near[k].xyz) - near[k].w, BLOB_MERGE);
+            f = blob_smin(f, distance(x, near[k].xyz) - near[k].w, merge);
         }
         if (f < 0.002) {
             hit = true;
@@ -170,7 +191,7 @@ fn fs_blob(in: BlobOut) -> BlobLit {
         let y = x + taps[a] * e;
         var f = 1e6;
         for (var k = 0u; k < n_near; k++) {
-            f = blob_smin(f, distance(y, near[k].xyz) - near[k].w, BLOB_MERGE);
+            f = blob_smin(f, distance(y, near[k].xyz) - near[k].w, merge);
         }
         g += taps[a] * f;
     }
@@ -233,6 +254,10 @@ fn fs_blob(in: BlobOut) -> BlobLit {
     // A water golem's water glows a little from within, as its sprites did.
     if (kind == 0u) {
         body += glow_of(BLOB_WATER_GLOW, BLOB_WATER_LUMINOSITY) * (1.0 - exp(-3.0 * thick)) * pre;
+    }
+    // An acid spell's acid glows green from within, as its pictures did (`spell_acid.rs`).
+    if (kind == 2u) {
+        body += glow_of(BLOB_ACID_GLOW, BLOB_ACID_LUMINOSITY) * (1.0 - exp(-3.0 * thick)) * pre;
     }
 
     // The sky it mirrors, and the sun's glint.
