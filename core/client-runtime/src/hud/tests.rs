@@ -694,6 +694,30 @@ fn where_an_item_can_be_worn_reaches_the_interface_live_and_in_a_snapshot() {
 }
 
 #[test]
+fn what_a_missile_weapon_shoots_reaches_the_interface_live_and_in_a_snapshot() {
+    use pyreal_client_contract::snapshot::GameSnapshot;
+    use pyreal_client_model::{Weenie, World};
+    let (bow, axe) = (ObjectId(7), ObjectId(8));
+    let mut world = World::new();
+    let mut w = Weenie::new(bow);
+    // A bow shoots arrows; a throwing axe is its own ammunition and has no ammo type.
+    w.pwd.ammo_type = Some(1);
+    world.tables.weenies.insert(bow, w);
+    world.tables.weenies.insert(axe, Weenie::new(axe));
+    world.selected = Some(bow);
+    let hud = Hud::new();
+    let view = HudView {
+        hud: &hud,
+        world: &world,
+    };
+    assert_eq!(view.ammo_type(bow), 1);
+    assert_eq!(view.ammo_type(axe), 0);
+    assert_eq!(view.ammo_type(ObjectId(99)), 0, "nor what is unknown");
+    let captured = GameSnapshot::from_view(&view);
+    assert_eq!(captured.ammo_type(bow), 1);
+}
+
+#[test]
 fn an_appraised_attuned_item_reads_as_attuned_live_and_in_a_snapshot() {
     use pyreal_client_contract::snapshot::GameSnapshot;
     use pyreal_client_model::{Weenie, World};
@@ -1619,4 +1643,57 @@ fn sell_safety_counts_plain_attuned_one_tinker_and_critical_strike() {
     assert!(s.attuned && s.tinkered && s.imbued && s.inscribed && s.unsellable);
     let s = view.sell_safety(flagged);
     assert!(!s.appraised && s.retained && s.rare && s.worn);
+}
+
+#[test]
+fn a_scroll_s_appraisal_says_whether_the_player_knows_its_spell() {
+    use pyreal_client_model::{Qualities, Weenie, World};
+    use pyreal_protocol::types::appraisal::AppraisalProfile;
+    use pyreal_rules::weenie::item_type;
+    const SPELL: u16 = 1183;
+    let (player, scroll, book) = (ObjectId(1), ObjectId(7), ObjectId(8));
+    let mut world = World::new();
+    world.player = Some(player);
+    let mut me = Weenie::new(player);
+    me.qualities = Some(Qualities::new());
+    world.tables.weenies.insert(player, me);
+    let mut s = Weenie::new(scroll);
+    s.pwd.obj_type = item_type::WRITABLE;
+    s.pwd.spell_id = Some(SPELL);
+    world.tables.weenies.insert(scroll, s);
+    let mut b = Weenie::new(book);
+    b.pwd.obj_type = item_type::WRITABLE;
+    world.tables.weenies.insert(book, b);
+    world.appraisal.set(scroll, AppraisalProfile::default());
+    world.appraisal.set(book, AppraisalProfile::default());
+    let mut hud = Hud::new();
+    let known = |hud: &Hud, world: &World, id| {
+        HudView { hud, world }
+            .appraisal(id)
+            .expect("assessed")
+            .spell_known
+    };
+    assert_eq!(
+        known(&hud, &world, scroll),
+        None,
+        "before the spellbook comes"
+    );
+    hud.player_desc_received = true;
+    assert_eq!(known(&hud, &world, scroll), Some(false), "an empty book");
+    world
+        .player_qualities_mut()
+        .expect("the player")
+        .spell_book
+        .get_or_insert_with(Default::default)
+        .insert(u32::from(SPELL), Default::default());
+    assert_eq!(known(&hud, &world, scroll), Some(true), "once learned");
+    assert_eq!(known(&hud, &world, book), None, "a book has no spell");
+    // A scroll whose description names no spell falls back to the appraisal's one spell.
+    world.weenie_mut(scroll).expect("the scroll").pwd.spell_id = None;
+    let profile = AppraisalProfile {
+        spell_book: Some(vec![u32::from(SPELL)]),
+        ..AppraisalProfile::default()
+    };
+    world.appraisal.set(scroll, profile);
+    assert_eq!(known(&hud, &world, scroll), Some(true));
 }

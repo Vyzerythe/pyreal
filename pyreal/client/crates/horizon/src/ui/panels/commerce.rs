@@ -350,7 +350,21 @@ impl Windows {
             {
                 self.hover_item(ctx, look, true);
             }
-            // A right-click examines the row's item, as it does an item in a pack.
+            // Alt-click puts the row's item on the chat line in place of choosing it.
+            let (clicked, doubled) = match clicked.or(doubled) {
+                Some(i) if ctx.input.alt && ctx.input.pad.mode.is_none() => {
+                    let look = state.looks.iter().find(|l| l.id == rows[i].item).cloned();
+                    let item = look.unwrap_or_else(|| Item {
+                        id: rows[i].item,
+                        name: stock[i].name.clone(),
+                        ..Item::default()
+                    });
+                    self.paste_item(ctx, state, &item, out);
+                    (None, None)
+                }
+                _ => (clicked, doubled),
+            };
+            // A right-click examines the row's item.
             if let Some(i) = examined {
                 out.requests.push(UiRequest::Select(rows[i].item));
                 out.requests.push(UiRequest::Examine(rows[i].item));
@@ -443,6 +457,20 @@ impl Windows {
             }
             // The basket.
             p.text(&dim, right.x, right.y - 20.0 * k, "Shopping list");
+            if shop.sells_scrolls {
+                let add = Rect::new(
+                    right.right() - 140.0 * k,
+                    right.y - 24.0 * k,
+                    140.0 * k,
+                    22.0 * k,
+                );
+                if kit::button(p, ctx, add, ADD_NEW_SPELLS, true) {
+                    out.requests.extend(add_new_spells(shop));
+                }
+                if ctx.input.hover(&add) {
+                    self.tip = Some((ADD_NEW_SPELLS.into(), vec![ADD_NEW_SPELLS_TIP.into()]));
+                }
+            }
             let basket: Vec<Row> = shop.buy_list.iter().map(shop_row).collect();
             let pressed = list(
                 p,
@@ -733,6 +761,36 @@ impl Windows {
 }
 
 /// What `count` of stock row `r` is called: "50 Arrows".
+/// The button that puts the vendor's new spells on the shopping list.
+pub const ADD_NEW_SPELLS: &str = "Add New Spells";
+const ADD_NEW_SPELLS_TIP: &str = "Puts every scroll here with a spell you can learn now and do \
+     not know yet on your shopping list. Schools you have not trained, levels your skill is too \
+     low for and spells you carry a scroll of are left off.";
+
+/// What Add New Spells asks for: each new scroll on the shopping list, and a line saying how
+/// many, or that there are none.
+#[must_use]
+pub fn add_new_spells(shop: &pyreal_client_contract::view::ShopView) -> Vec<UiRequest> {
+    let n = shop.new_spells.len();
+    let text = match n {
+        0 => "There are no new spells here that you can learn.".to_owned(),
+        1 => "Added 1 scroll to your shopping list.".to_owned(),
+        n => format!("Added {n} scrolls to your shopping list."),
+    };
+    shop.new_spells
+        .iter()
+        .map(|item| UiRequest::VendorAddToBuyList {
+            item: *item,
+            split: 1,
+        })
+        .chain(std::iter::once(UiRequest::DisplayChatText {
+            feedback: pyreal_client_contract::feedback::Feedback::LOCAL,
+            channel: pyreal_client_model::chat::text_type::DEFAULT,
+            text,
+        }))
+        .collect()
+}
+
 fn row_name(r: &ShopRow, count: u32) -> String {
     let plural = Some(r.plural_name.as_str()).filter(|p| !p.is_empty());
     retail::item_name_line(&r.name, plural, count)

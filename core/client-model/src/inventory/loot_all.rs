@@ -3,9 +3,14 @@
 //! Each move waits for the inventory lock to clear, which is the server's answer to the one
 //! before. A refused item is skipped. A full pack or an overloaded player stops the run with a
 //! chat line, and so does the container closing.
+//!
+//! An item the character can take only once is left behind with a line saying why: one past its
+//! `Unique` carry limit (known from an assessment), or one the server refused for that limit or
+//! for its quest. Such a refusal is remembered for the container, so a second run does not try it.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
+use pyreal_client_contract::view::CountBy;
 use pyreal_primitives::{ObjectId, ServerTime};
 
 use super::requests::FEEDBACK_CHANNEL;
@@ -17,6 +22,16 @@ use crate::{Notice, NoticeSink, RequestSink};
 const ENCUMBRANCE_VAL: u32 = 5;
 /// Int property 230, `AugmentationIncreasedCarryingCapacity`.
 const AUG_CARRYING_CAPACITY: u32 = 230;
+/// Int property 279, `Unique`: how many of the item's class one character may carry. Assessed only.
+const UNIQUE: u32 = 279;
+/// `WeenieError::TooManyUniqueItems`, Empyrean's refusal of a unique item.
+const TOO_MANY_UNIQUE: u32 = 0x0584;
+/// `WeenieError::YouHaveSolvedThisQuestTooRecently`.
+const QUEST_TOO_RECENT: u32 = 0x043E;
+/// `WeenieError::YouHaveSolvedThisQuestTooManyTimes`.
+const QUEST_TOO_MANY: u32 = 0x043F;
+/// `WeenieError::ItemRequiresQuestToBePickedUp`.
+const QUEST_REQUIRED: u32 = 0x0445;
 
 /// A Loot All run over one ground container.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -24,8 +39,42 @@ pub struct LootAll {
     pub container: ObjectId,
     /// The item whose move the server has not answered yet, and its stack size when sent.
     pub waiting_on: Option<(ObjectId, Option<u16>)>,
+    /// The reason the server gave while the move was out: an attempt-failed reason, or a
+    /// once-only weenie error.
+    pub refusal: Option<u32>,
     /// Items the player was refused, left where they are.
     pub skipped: BTreeSet<ObjectId>,
+    /// Items left behind because the character can take them only once.
+    pub left: BTreeSet<ObjectId>,
+}
+
+/// Why Loot All left an item the character can't take.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LeftBehind {
+    /// The character already carries as many of its class as one may.
+    CarryLimit(u32),
+    /// Its quest was finished too recently.
+    QuestTooRecent,
+    /// Its quest can't be done again.
+    QuestDone,
+    /// It needs a quest the character hasn't finished.
+    QuestNeeded,
+}
+
+/// Once-only items Loot All has left behind this session.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct LootMemory {
+    /// By the container they were left in.
+    by_container: BTreeMap<ObjectId, BTreeMap<ObjectId, LeftBehind>>,
+    /// Item classes whose quest can't be done again.
+    done_classes: BTreeSet<u32>,
+}
+
+impl LootMemory {
+    /// Drop what was left in `container`, once it is gone.
+    pub fn forget_container(&mut self, container: ObjectId) {
+        self.by_container.remove(&container);
+    }
 }
 
 /// Why a run ended.
@@ -60,6 +109,22 @@ impl World {
         self.loot_all.is_some()
     }
 
+    /// Note a refusal while a Loot All move is out: `attempt` for the attempt-failed reason, else
+    /// a weenie error, of which only the once-only ones are kept.
+    pub fn note_loot_refusal(&mut self, reason: u32, attempt: bool) {
+        let Some(run) = self.loot_all.as_mut().filter(|r| r.waiting_on.is_some()) else {
+            return;
+        };
+        let once_only = matches!(
+            reason,
+            TOO_MANY_UNIQUE | QUEST_TOO_RECENT | QUEST_TOO_MANY | QUEST_REQUIRED
+        );
+        // A weenie error sent before the attempt-failed is the more telling of the two.
+        if once_only || (attempt && run.refusal.is_none_or(|r| r == 0)) {
+            run.refusal = Some(reason);
+        }
+    }
+
     /// One frame of the run: note the answer to the last move, then send the next one.
     pub fn loot_all_step(
         &mut self,
@@ -79,19 +144,33 @@ impl World {
             // A stack that shrank was merged in part, and the rest is tried again.
             let refused = self.loot_items(container).contains(&item)
                 && self.weenie(item).map(|w| w.pwd.stack_size) == Some(stack);
+            let why = refused
+                .then(|| self.once_only_refusal(item, run.refusal))
+                .flatten();
             let run = self.loot_all.as_mut()?;
             run.waiting_on = None;
-            if refused {
-                run.skipped.insert(item);
+            run.refusal = None;
+            match why {
+                Some(why) => self.leave_behind(out, container, item, why),
+                None if refused => {
+                    run.skipped.insert(item);
+                }
+                None => {}
             }
         }
-        let skipped = &self.loot_all.as_ref()?.skipped;
-        let Some(item) = self
-            .loot_items(container)
-            .into_iter()
-            .find(|i| !skipped.contains(i))
-        else {
-            return Some(self.end_loot_all(out, LootAllEnd::Done));
+        let item = loop {
+            let run = self.loot_all.as_ref()?;
+            let Some(item) = self
+                .loot_items(container)
+                .into_iter()
+                .find(|i| !run.skipped.contains(i) && !run.left.contains(i))
+            else {
+                return Some(self.end_loot_all(out, LootAllEnd::Done));
+            };
+            match self.cannot_take(container, item) {
+                Some(why) => self.leave_behind(out, container, item, why),
+                None => break item,
+            }
         };
         if self.loot_would_overload(item) {
             return Some(self.end_loot_all(out, LootAllEnd::Overloaded));
@@ -123,6 +202,123 @@ impl World {
         self.inventory(container)
             .map(|inv| inv.items.iter().chain(&inv.containers).copied().collect())
             .unwrap_or_default()
+    }
+
+    /// Why the character can't take `item` from `container`, as far as the client knows before
+    /// asking.
+    fn cannot_take(&self, container: ObjectId, item: ObjectId) -> Option<LeftBehind> {
+        let w = self.weenie(item)?;
+        let class = w.pwd.wcid;
+        let carried = self.carried_of_class(class);
+        let remembered = self
+            .loot_memory
+            .by_container
+            .get(&container)
+            .and_then(|m| m.get(&item).copied());
+        match remembered {
+            // A carry limit lasts while the character still has one.
+            Some(LeftBehind::CarryLimit(_)) if carried == 0 => {}
+            Some(why) => return Some(why),
+            None => {}
+        }
+        if class != 0 && self.loot_memory.done_classes.contains(&class) {
+            return Some(LeftBehind::QuestDone);
+        }
+        let limit = self.unique_limit(item)?;
+        let taking = u32::from(w.pwd.stack_size.unwrap_or(1)).max(1);
+        (carried.saturating_add(taking) > limit).then_some(LeftBehind::CarryLimit(limit))
+    }
+
+    /// Whether a refusal of `item` was for a once-only reason.
+    fn once_only_refusal(&self, item: ObjectId, reason: Option<u32>) -> Option<LeftBehind> {
+        let limit = || self.unique_limit(item).unwrap_or(1);
+        match reason {
+            Some(TOO_MANY_UNIQUE) => Some(LeftBehind::CarryLimit(limit())),
+            Some(QUEST_TOO_RECENT) => Some(LeftBehind::QuestTooRecent),
+            Some(QUEST_TOO_MANY) => Some(LeftBehind::QuestDone),
+            Some(QUEST_REQUIRED) => Some(LeftBehind::QuestNeeded),
+            // ACE refuses a unique item with no reason and a chat line.
+            Some(0) => {
+                let class = self.weenie(item)?.pwd.wcid;
+                (self.unique_limit(item).is_some() || self.carried_of_class(class) > 0)
+                    .then(|| LeftBehind::CarryLimit(limit()))
+            }
+            _ => None,
+        }
+    }
+
+    /// How many of `class` the player carries, packed or worn.
+    fn carried_of_class(&self, class: u32) -> u32 {
+        if class == 0 {
+            return 0;
+        }
+        self.carried_count(&CountBy::Class(class))
+    }
+
+    /// The `Unique` limit of `item`'s class, from an assessment of it or of a carried one.
+    fn unique_limit(&self, item: ObjectId) -> Option<u32> {
+        let assessed = |id: ObjectId| {
+            self.appraisal
+                .get(id)
+                .and_then(|p| crate::appraisal_model::inq::int(p, UNIQUE))
+                .and_then(|n| u32::try_from(n).ok())
+                .filter(|n| *n > 0)
+        };
+        if let Some(n) = assessed(item) {
+            return Some(n);
+        }
+        let class = self.weenie(item)?.pwd.wcid;
+        let player = self.player?;
+        if class == 0 {
+            return None;
+        }
+        self.carried_items(player)
+            .filter(|id| self.weenie(*id).is_some_and(|w| w.pwd.wcid == class))
+            .find_map(assessed)
+    }
+
+    /// Leave `item` in `container` for good this run, and say why.
+    fn leave_behind(
+        &mut self,
+        out: &mut dyn NoticeSink,
+        container: ObjectId,
+        item: ObjectId,
+        why: LeftBehind,
+    ) {
+        let (name, class) = self
+            .weenie(item)
+            .map(|w| (w.pwd.name.clone(), w.pwd.wcid))
+            .unwrap_or_default();
+        if let Some(run) = self.loot_all.as_mut() {
+            run.left.insert(item);
+        }
+        self.loot_memory
+            .by_container
+            .entry(container)
+            .or_default()
+            .insert(item, why);
+        if why == LeftBehind::QuestDone && class != 0 {
+            self.loot_memory.done_classes.insert(class);
+        }
+        let name = if name.is_empty() {
+            "item".to_owned()
+        } else {
+            name
+        };
+        let because = match why {
+            LeftBehind::CarryLimit(1) => "you can carry only one".to_owned(),
+            LeftBehind::CarryLimit(n) => format!("you can carry only {n}"),
+            LeftBehind::QuestTooRecent => "you finished its quest too recently".to_owned(),
+            LeftBehind::QuestDone => {
+                "you have finished its quest as many times as you can".to_owned()
+            }
+            LeftBehind::QuestNeeded => "it needs a quest you have not finished".to_owned(),
+        };
+        out.emit(Notice::DisplayString {
+            channel: FEEDBACK_CHANNEL,
+            text: format!("Left the {name} behind because {because}."),
+            feedback: pyreal_client_contract::feedback::Feedback::LOCAL,
+        });
     }
 
     /// Whether taking `item` puts the player past three times their capacity, the most a server takes.
@@ -367,6 +563,191 @@ mod tests {
         );
         assert_eq!(sent_items(&req), [ObjectId(60)]);
         assert!(!w.loot_all_running());
+    }
+
+    const KEY_CLASS: u32 = 500;
+
+    /// Name `item` the Quest Key, of the key's class.
+    fn quest_key(w: &mut World, item: ObjectId) {
+        let pwd = &mut w.weenie_mut(item).unwrap().pwd;
+        pwd.name = "Quest Key".into();
+        pwd.wcid = KEY_CLASS;
+    }
+
+    /// The player carries `item`, a Quest Key, in the main pack.
+    fn carry_key(w: &mut World, item: ObjectId) {
+        let mut wn = crate::weenie::Weenie::new(item);
+        wn.valid = true;
+        wn.pwd.container_id = Some(PLAYER);
+        w.tables.weenies.insert(item, wn);
+        quest_key(w, item);
+        let contents = [ContentProfile {
+            iid: item,
+            container_properties: 0,
+        }];
+        w.view_object_contents(PLAYER, &contents, &mut RecordingSink::default());
+    }
+
+    /// An assessment of `item` that says one character may carry `limit` of it.
+    fn assessed_unique(w: &mut World, item: ObjectId, limit: i32) {
+        let tables = pyreal_protocol::types::PropertyTables {
+            ints: Some(pyreal_protocol::archive::PackedHash {
+                table_size: 16,
+                entries: vec![(UNIQUE, limit)],
+            }),
+            ..Default::default()
+        };
+        let profile = pyreal_protocol::types::AppraisalProfile {
+            tables,
+            ..Default::default()
+        };
+        w.appraisal.set(item, profile);
+    }
+
+    #[test]
+    fn loot_all_leaves_out_a_unique_item_the_player_already_carries() {
+        let mut w = corpse_with(&[60, 61], 102);
+        quest_key(&mut w, ObjectId(60));
+        carry_key(&mut w, ObjectId(70));
+        // The carried key was assessed; the corpse's copy was not.
+        assessed_unique(&mut w, ObjectId(70), 1);
+        let (mut req, mut out) = (RecordingRequests::default(), RecordingSink::default());
+        w.start_loot_all(CORPSE);
+        w.loot_all_step(&mut req, &mut out, NOW);
+        assert_eq!(sent_items(&req), [ObjectId(61)]);
+        taken(&mut w, ObjectId(61));
+        assert_eq!(
+            w.loot_all_step(&mut req, &mut out, NOW),
+            Some(LootAllEnd::Done)
+        );
+        assert_eq!(sent_items(&req), [ObjectId(61)]);
+        assert_eq!(
+            lines(&out),
+            ["Left the Quest Key behind because you can carry only one."]
+        );
+    }
+
+    #[test]
+    fn loot_all_takes_a_normal_item_of_a_class_the_player_carries() {
+        let mut w = corpse_with(&[60], 102);
+        quest_key(&mut w, ObjectId(60));
+        carry_key(&mut w, ObjectId(70));
+        let (mut req, mut out) = (RecordingRequests::default(), RecordingSink::default());
+        w.start_loot_all(CORPSE);
+        w.loot_all_step(&mut req, &mut out, NOW);
+        assert_eq!(sent_items(&req), [ObjectId(60)]);
+        taken(&mut w, ObjectId(60));
+        assert_eq!(
+            w.loot_all_step(&mut req, &mut out, NOW),
+            Some(LootAllEnd::Done)
+        );
+        assert!(lines(&out).is_empty(), "{:?}", lines(&out));
+    }
+
+    #[test]
+    fn loot_all_skips_a_once_only_refusal_carries_on_and_never_tries_it_again() {
+        let mut w = corpse_with(&[60, 61], 102);
+        quest_key(&mut w, ObjectId(60));
+        carry_key(&mut w, ObjectId(70));
+        let (mut req, mut out) = (RecordingRequests::default(), RecordingSink::default());
+        w.start_loot_all(CORPSE);
+        w.loot_all_step(&mut req, &mut out, NOW);
+        assert_eq!(sent_items(&req), [ObjectId(60)]);
+        // Empyrean: the unique error, then the attempt-failed with no reason.
+        w.note_loot_refusal(TOO_MANY_UNIQUE, false);
+        w.note_loot_refusal(0, true);
+        w.request_lock.clear();
+        w.loot_all_step(&mut req, &mut out, NOW);
+        assert_eq!(sent_items(&req), [ObjectId(60), ObjectId(61)]);
+        taken(&mut w, ObjectId(61));
+        assert_eq!(
+            w.loot_all_step(&mut req, &mut out, NOW),
+            Some(LootAllEnd::Done)
+        );
+        let left = "Left the Quest Key behind because you can carry only one.";
+        assert_eq!(lines(&out), [left]);
+        // A second run over the same corpse leaves it without asking.
+        let mut out = RecordingSink::default();
+        w.start_loot_all(CORPSE);
+        assert_eq!(
+            w.loot_all_step(&mut req, &mut out, NOW),
+            Some(LootAllEnd::Done)
+        );
+        assert_eq!(sent_items(&req).len(), 2);
+        assert_eq!(lines(&out), [left]);
+    }
+
+    #[test]
+    fn loot_all_reads_aces_silent_unique_refusal_and_remembers_a_finished_quest() {
+        let mut w = corpse_with(&[60, 61], 102);
+        quest_key(&mut w, ObjectId(60));
+        carry_key(&mut w, ObjectId(70));
+        let (mut req, mut out) = (RecordingRequests::default(), RecordingSink::default());
+        w.start_loot_all(CORPSE);
+        w.loot_all_step(&mut req, &mut out, NOW);
+        // ACE: the attempt-failed alone, with no reason, for a class the player carries.
+        w.note_loot_refusal(0, true);
+        w.request_lock.clear();
+        w.loot_all_step(&mut req, &mut out, NOW);
+        assert_eq!(
+            lines(&out),
+            ["Left the Quest Key behind because you can carry only one."]
+        );
+        // A quest the player can't do again leaves its item on every later corpse.
+        quest_key(&mut w, ObjectId(61));
+        w.weenie_mut(ObjectId(61)).unwrap().pwd.name = "Quest Gem".into();
+        w.weenie_mut(ObjectId(61)).unwrap().pwd.wcid = 501;
+        w.note_loot_refusal(QUEST_TOO_MANY, false);
+        w.request_lock.clear();
+        assert_eq!(
+            w.loot_all_step(&mut req, &mut out, NOW),
+            Some(LootAllEnd::Done)
+        );
+        assert_eq!(
+            lines(&out).last().map(String::as_str),
+            Some("Left the Quest Gem behind because you have finished its quest as many times as you can.")
+        );
+        assert!(w.loot_memory.done_classes.contains(&501));
+    }
+
+    #[test]
+    fn loot_all_still_stops_at_a_full_pack_after_leaving_a_unique_item() {
+        let mut w = corpse_with(&[60, 61], 0);
+        quest_key(&mut w, ObjectId(60));
+        assessed_unique(&mut w, ObjectId(60), 1);
+        carry_key(&mut w, ObjectId(70));
+        let (mut req, mut out) = (RecordingRequests::default(), RecordingSink::default());
+        w.start_loot_all(CORPSE);
+        assert_eq!(
+            w.loot_all_step(&mut req, &mut out, NOW),
+            Some(LootAllEnd::PackFull)
+        );
+        assert!(sent_items(&req).is_empty());
+        let lines = lines(&out);
+        assert_eq!(
+            lines.first().map(String::as_str),
+            Some("Left the Quest Key behind because you can carry only one.")
+        );
+        assert_eq!(
+            lines.last().map(String::as_str),
+            Some("Loot All stopped because your pack is full.")
+        );
+    }
+
+    #[test]
+    fn loot_all_counts_other_refusals_as_before() {
+        let mut w = corpse_with(&[60, 61], 102);
+        let (mut req, mut out) = (RecordingRequests::default(), RecordingSink::default());
+        w.start_loot_all(CORPSE);
+        w.loot_all_step(&mut req, &mut out, NOW);
+        // A refusal with another reason (ActionCancelled) is only skipped.
+        w.note_loot_refusal(0x0036, true);
+        w.request_lock.clear();
+        w.loot_all_step(&mut req, &mut out, NOW);
+        taken(&mut w, ObjectId(61));
+        w.loot_all_step(&mut req, &mut out, NOW);
+        assert_eq!(lines(&out), ["Loot All left 1 item behind."]);
+        assert!(w.loot_memory.by_container.is_empty());
     }
 
     #[test]

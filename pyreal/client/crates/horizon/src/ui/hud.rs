@@ -22,12 +22,14 @@ use crate::ui::paint::{Align, Painter, TextStyle};
 use crate::ui::panels::{WindowId, Windows};
 use crate::ui::Outcome;
 
+pub mod ammo;
 mod corpse;
 pub mod cross;
 pub mod effects_ending;
-mod glyphs;
+pub(crate) mod glyphs;
 mod lamps;
 pub mod pad;
+pub mod sense_marks;
 pub mod spell_slots;
 
 /// The chat type of the game's own feedback to the player: refusals and warnings.
@@ -121,11 +123,45 @@ const NOTICE_SECONDS: f64 = 4.0;
 /// What an effect with no end shows for its time left: the infinity sign.
 pub const LASTING: &str = "\u{221E}";
 
+/// The button under Clear Waypoint that walks the character to the waypoint.
+pub const WALK_TO_WAYPOINT: &str = "Walk to Waypoint";
+
+/// The tint over a spell whose components the player lacks: dark, leaning a little red.
+pub const LACKING_TINT: u32 = 0xFF78_3C3C;
+/// The tint over a spell whose target is out of its range: its own colours at a fifth opacity.
+pub const OUT_OF_RANGE_TINT: u32 = 0x33FF_FFFF;
+/// The colour of a spell tooltip's line naming the component the player lacks: red.
+pub const LACKING_TEXT: u32 = 0xFFFF_5A4A;
+/// The colour of a spell tooltip's line saying its target is out of range: yellow.
+pub const OUT_OF_RANGE_TEXT: u32 = 0xFFFF_E060;
+
+/// The tint a spell bar slot draws its spell in for why it cannot be cast.
+#[must_use]
+pub fn unready_tint(why: &pyreal_client_contract::spellbook::SpellUnready) -> u32 {
+    use pyreal_client_contract::spellbook::SpellUnready;
+    match why {
+        SpellUnready::MissingComponent(_) => LACKING_TINT,
+        SpellUnready::OutOfRange => OUT_OF_RANGE_TINT,
+    }
+}
+
+/// The colour a spell's tooltip says why it cannot be cast in.
+#[must_use]
+pub fn unready_text(why: &pyreal_client_contract::spellbook::SpellUnready) -> u32 {
+    use pyreal_client_contract::spellbook::SpellUnready;
+    match why {
+        SpellUnready::MissingComponent(_) => LACKING_TEXT,
+        SpellUnready::OutOfRange => OUT_OF_RANGE_TEXT,
+    }
+}
+
 /// A pending tooltip, drawn last.
 #[derive(Debug, Clone)]
 struct Tip {
     title: String,
     lines: Vec<String>,
+    /// Line `i`'s own colour, where it has one.
+    colours: Vec<u32>,
 }
 
 /// The HUD's state across frames.
@@ -133,6 +169,8 @@ struct Tip {
 pub struct Hud {
     /// The log window.
     pub log: crate::ui::chat::ChatLog,
+    /// The commands asked quietly for the windows, whose answers stay out of the log.
+    pub quiet: crate::ui::quiet::QuietAsks,
     /// The damage and healing numbers over bodies in the world.
     pub combat_numbers: crate::ui::combat_numbers::CombatNumbers,
     /// The main menu entry whose sub-menu is open.
@@ -201,8 +239,32 @@ pub struct Hud {
     pub corpse_stone: Option<Rect>,
     /// The minimap turns with the character; otherwise it stands north up.
     pub minimap_rotates: bool,
+    /// Spell bar slots stay lit whatever keeps their spells from being cast.
+    pub keep_spells_lit: bool,
+    /// The ammunition slot shows over the stance button in the missile stance.
+    pub combat_ammo: bool,
+    /// The radar's rings, markers and land, as the player chose them.
+    pub awareness: crate::ui::awareness::Settings,
+    /// The land drawn under the radar.
+    ground: crate::ui::awareness::Ground,
+    /// The world from above the radar asks the presentation for this frame, and the ask it
+    /// keeps while that still serves.
+    pub above_ask: Option<pyreal_client_contract::overlay::AboveAsk>,
+    above_last: Option<pyreal_client_contract::overlay::AboveAsk>,
+    /// Walk to Waypoint was pressed this frame, at the waypoint's place.
+    walk_asked: Option<(f64, f64)>,
+    /// Whether Walk to Waypoint is offered at all.
+    pub walk_to: crate::ui::travel::WalkTo,
+    /// What the health bars over creatures remember.
+    pub plates: crate::ui::plates::Plates,
+    /// The corpses of the player's kills, for the radar.
+    pub kills: crate::ui::awareness::Kills,
+    /// How far the radar may zoom out, in its reaches: 1, or 4 while it draws the land.
+    radar_most: f32,
     /// How many rows the spell bar shows, as the player chose.
     pub spell_rows: usize,
+    /// The keys the interface plays with: Classic gives F1 to F9 to windows.
+    pub key_layout: crate::options::KeyLayout,
     /// The row count the HUD Layout window shows while it is unsaved, and one just saved, for the
     /// settings to keep.
     rows_edit: Option<usize>,
@@ -228,7 +290,12 @@ pub struct Hud {
     pub screen_middle: f32,
     /// Where the pad's menu stood last frame, while it is open.
     pub pad_menu_rect: Option<Rect>,
+    /// How each of Sense's finds was marked over the world this frame.
+    sense_drawn: Vec<(pyreal_primitives::ObjectId, sense_marks::Drawn)>,
 }
+
+/// What a new player is asked about the keys, once in the world.
+pub const KEY_LAYOUT_QUESTION: &str = "Which keys would you like to play with? Modern uses W, A, S and D to move and Q and E to side step. Classic uses the original game's keys, with Z and C to side step and X to walk backwards. You can change this later in Settings under Key Bindings.";
 
 /// The action that logs the character out (Shift+Escape), and the one that also quits.
 pub const ACTION_LOG_OUT: u32 = 0x1000_0026;
@@ -246,6 +313,16 @@ pub const ACTION_PREVIOUS_MONSTER: u32 = 0x1000_0036;
 pub const ACTION_NEXT_MONSTER: u32 = 0x1000_0037;
 /// The game's map action, which opens and closes the Map window.
 pub const ACTION_MAP: u32 = 0x1000_0017;
+/// The player's first key for `action`, as the key bindings page names it.
+#[must_use]
+pub fn bound_key(keys: Option<&crate::ui::game::KeyBindingsView>, action: u32) -> Option<String> {
+    keys?
+        .rows
+        .iter()
+        .find(|r| r.action == action)
+        .and_then(|r| r.keys.iter().find(|k| !k.is_empty()).cloned())
+}
+
 /// `name` with the player's first key for the first of `actions` that has one, as the key
 /// bindings page names the key: "Character (C)". With no key bound, or no key map yet, just the
 /// name.
@@ -392,10 +469,14 @@ pub fn window_for_action(action: u32) -> Option<WindowId> {
         0x1000_0128 => WindowId::Journal,
         // This client's own key for the Admin window.
         a if a == pyreal_client_contract::actions::pyreal::TOGGLE_ADMIN_WINDOW.0 => WindowId::Admin,
-        // The death recap's key, for the Journal's Deaths tab.
+        a if a == pyreal_client_contract::actions::pyreal::TOGGLE_BUG_REPORT.0 => {
+            WindowId::BugReport
+        }
+        // The death recap's and Sense's keys, for the Journal's Deaths and Sense tabs.
         a if a == pyreal_client_contract::actions::pyreal::TOGGLE_DEATH_RECAP.0 => {
             WindowId::Journal
         }
+        a if a == pyreal_client_contract::actions::pyreal::TOGGLE_SENSE.0 => WindowId::Journal,
         _ => return None,
     })
 }
@@ -488,6 +569,8 @@ impl Hud {
                 // A key for a system the world lacks does nothing.
                 if action == pyreal_client_contract::actions::pyreal::TOGGLE_DEATH_RECAP.0 {
                     windows.toggle_deaths(ctx.time);
+                } else if action == pyreal_client_contract::actions::pyreal::TOGGLE_SENSE.0 {
+                    windows.toggle_sense(ctx.time);
                 } else if (id != WindowId::Admin || state.is_admin)
                     && !key_surface(action).is_some_and(|s| windows.refuses(s))
                 {
@@ -511,6 +594,10 @@ impl Hud {
                 if let Some(r) = crate::ui::panels::loot_all_request(state) {
                     out.requests.push(r);
                 }
+            } else if action == pyreal_client_contract::actions::pyreal::TIDY_PACK.0 {
+                windows.tidy_key(state, ctx.time, out);
+            } else if let Some(mark) = crate::ui::panels::marks::mark_for_action(action) {
+                windows.mark_key(state, mark);
             } else if action == ACTION_USE {
                 Self::use_key(state, out);
             } else if action == ACTION_LOG_OUT {
@@ -520,13 +607,16 @@ impl Hud {
             }
         }
         // The keys the interface keeps for itself, while nothing is being typed: F1 to F9 select
-        // the fellowship's members in turn, T puts the keyboard in the stack splitter's number,
+        // the fellowship's members in turn (with Shift in the Classic layout, whose F-keys open
+        // windows), T opens the stack splitter and puts the keyboard in its number,
         // and Escape with nothing open lets go of the selection, and with nothing selected either
         // asks to log out. None of them while the HUD is being laid out.
-        let typing = self.log.typing() || self.other_text_focus;
+        let typing = self.log.has_text_focus() || self.other_text_focus;
         if !typing && !windows.is_open(WindowId::Layout) {
+            let fellow_keys =
+                self.key_layout == crate::options::KeyLayout::Modern || ctx.input.shift;
             for n in 0..9u8 {
-                if ctx.input.take_key(0x70 + usize::from(n)) {
+                if fellow_keys && ctx.input.take_key(0x70 + usize::from(n)) {
                     if let Some(id) = fellow_in_reach(state, usize::from(n)) {
                         out.requests.push(UiRequest::Select(id));
                     }
@@ -535,8 +625,11 @@ impl Hud {
             if ctx.input.take_key(0x54) {
                 windows.focus_splitter();
             }
-            // Escape closes what is open first: a window, or the list of effects.
-            let open = windows.any_open() || self.effects_open.is_some();
+            // Escape closes what is open first: a window, the list of effects, or an armed teleport.
+            let open = windows.any_open()
+                || windows.menu_open()
+                || self.effects_open.is_some()
+                || windows.admin.map_armed;
             if escape_deselects(state, open) && ctx.input.take_key(crate::ui::input::vk::ESCAPE) {
                 out.requests
                     .push(UiRequest::Select(pyreal_primitives::ObjectId(0)));
@@ -680,6 +773,33 @@ impl Hud {
         }
     }
 
+    /// The question a new player is asked once in the world, until they answer: which keys to
+    /// play with.
+    pub fn key_layout_question(
+        &mut self,
+        p: &mut Painter<'_>,
+        ctx: &mut Ctx<'_>,
+        out: &mut Outcome,
+    ) {
+        use crate::options::KeyLayout;
+        if self.log_out_asked {
+            return;
+        }
+        let names = KeyLayout::ALL.map(KeyLayout::name);
+        if let Some(b) = crate::ui::pregame::dialog_box(
+            p,
+            ctx,
+            "Key Layout",
+            KEY_LAYOUT_QUESTION,
+            &names,
+            true,
+            0,
+        ) {
+            out.settings
+                .push(("key-layout".into(), KeyLayout::ALL[b].word().into()));
+        }
+    }
+
     /// Open the chat line with `text` already typed.
     pub fn open_chat(&mut self, text: String) {
         self.log.open(text);
@@ -688,7 +808,7 @@ impl Hud {
     /// The radar's zoom: its full reach until the player zooms in.
     fn zoom(&self) -> f32 {
         if self.radar_zoom > 0.0 {
-            self.radar_zoom.clamp(0.25, 1.0)
+            self.radar_zoom.clamp(0.25, self.radar_most.max(1.0))
         } else {
             1.0
         }
@@ -773,8 +893,34 @@ impl Hud {
                 push_notice(&mut self.notices, &line.text, ctx.time);
             }
         }
-        self.log
-            .take(state, |line| line.chat_type != FEEDBACK_CHAT_TYPE);
+        // A window's quiet ask is sent, the lines of open asks' answers are taken from this
+        // frame's, and an ask that ended gives its window the answer.
+        if std::mem::take(&mut windows.ask_quests) {
+            let quiet = state.allows_feature("quiet_replies");
+            if self
+                .quiet
+                .ask(crate::ui::quiet::Ask::Quests, ctx.time, quiet, out)
+            {
+                windows.asked_quiet = quiet;
+            }
+        }
+        let quiet = self.quiet.sort(&state.new_chat, ctx.time);
+        for answer in self.quiet.finished(ctx.time) {
+            windows.answered(&answer, state);
+        }
+        windows.asking_quests = self.quiet.asking(crate::ui::quiet::Ask::Quests);
+        let taken = |line: &crate::ui::game::ChatLine| {
+            quiet.iter().any(|i| {
+                state
+                    .new_chat
+                    .get(*i)
+                    .is_some_and(|l| std::ptr::eq(l, line))
+            })
+        };
+        let alert = self.log.take(state, ctx.time, |line| {
+            line.chat_type != FEEDBACK_CHAT_TYPE && !taken(line)
+        });
+        out.requests.extend(alert);
         if let Some(text) = self.ending.step(&state.effects, ctx.time) {
             push_notice(&mut self.notices, &text, ctx.time);
         }
@@ -816,6 +962,8 @@ impl Hud {
         let editing = windows.is_open(WindowId::Layout);
         self.layout.outlines.clear();
         // The names in the world first, under everything of the HUD.
+        self.plates.follow(state, ctx.time, p.art);
+        self.kills.follow(state, ctx.time);
         if !state.teleporting {
             self.nameplates(p, ctx, state);
         }
@@ -834,27 +982,32 @@ impl Hud {
         element!("server", self.server_info(p, ctx, state));
         self.waypoint_distance = None;
         self.corpse_stone = None;
-        element!(
-            "minimap",
-            self.minimap(p, ctx, state, &mut windows.waypoints, out)
-        );
+        element!("minimap", self.minimap(p, ctx, state, windows, out));
         self.window_over_effects = windows
             .latest_opened_at()
             .is_some_and(|t| t > self.effects_opened_at);
         element!("ending", self.effects_ending(p, ctx, editing));
+        element!("ownbars", self.own_bars(p, state));
         element!("status", self.status_row(p, ctx, state));
         element!("target", self.target_bar(p, ctx, state));
         element!("party", self.party_list(p, ctx, state, out));
+        let sent_from = out.requests.len();
         element!("chat", self.log.frame(p, ctx, state, out));
+        // A command the player sent that a quiet ask is waiting on shows its answer.
+        for r in &out.requests[sent_from..] {
+            if let UiRequest::ChatLine { text, .. } = r {
+                self.quiet.typed(text);
+            }
+        }
         self.log.dock = self.layout.map_rect("chat", self.log.dock, p.scale);
         element!("parameter", self.parameter_bar(p, ctx, state));
-        element!("stance", self.stance_gauge(p, ctx, state, out));
+        element!("stance", self.stance_gauge(p, ctx, state, windows, out));
         self.drop_slots.clear();
         // In gamepad mode the cross hotbars stand where the shortcut bar would.
         if ctx.input.pad.mode.is_some() {
             self.cross_bars(p, ctx, state, out);
         } else {
-            element!("hotbars", self.hotbars(p, ctx, state, out));
+            element!("hotbars", self.hotbars(p, ctx, state, windows, out));
         }
         element!(
             "jump",
@@ -866,7 +1019,10 @@ impl Hud {
             .map(|(r, s)| (self.layout.map_rect("hotbars", *r, p.scale), *s))
             .collect();
         self.drop_slots = placed;
-        element!("exp", self.exp_bar(p, ctx, state));
+        let rate_line = windows
+            .session_rates(state, ctx.time)
+            .and_then(|r| crate::ui::session_rates::tooltip_line(&r, state.level + 1));
+        element!("exp", self.exp_bar(p, ctx, state, rate_line.as_deref()));
         element!("split", windows.ground_split(p, ctx, state, out));
         element!("menu", self.main_menu(p, ctx, state, windows, out));
         let dir = self.settings_dir.clone();
@@ -876,10 +1032,25 @@ impl Hud {
                 self.tip(title, lines);
             }
         });
+        element!("xp-tracker", {
+            if let Some((title, lines)) = windows.experience_tracker(p, ctx, state, out) {
+                self.tip(title, lines);
+            }
+        });
+        element!("counts", {
+            if let Some((title, lines)) = windows.item_counts(p, ctx, state, dir.as_deref()) {
+                self.tip(title, lines);
+            }
+        });
         for ask in self.asks.drain(..) {
             windows.ask(ask, ctx.time);
         }
         self.level_banner(p, ctx, state);
+    }
+
+    /// The warnings and notices at the top of the screen: over every window, under the menus and
+    /// tooltips over them. Only drawn, they take no pointer.
+    pub fn warnings(&self, p: &mut Painter<'_>, ctx: &Ctx<'_>, windows: &Windows) {
         self.feedback_notices(p, ctx);
         windows.tracker_notices(p, ctx.time);
     }
@@ -1037,7 +1208,7 @@ impl Hud {
     ) {
         // Kept until the next frame starts, so what was shown can be asked for.
         if let Some(tip) = &self.tip {
-            kit::tooltip(p, ctx, &tip.title, &tip.lines);
+            kit::tooltip_coloured(p, ctx, &tip.title, &tip.lines, &tip.colours);
         }
     }
 
@@ -1045,7 +1216,14 @@ impl Hud {
         self.tip = Some(Tip {
             title: title.into(),
             lines,
+            colours: Vec::new(),
         });
+    }
+
+    /// The colours of the tooltip's lines this frame, in order; a line without one reads 0.
+    #[must_use]
+    pub fn shown_tip_colours(&self) -> &[u32] {
+        self.tip.as_ref().map_or(&[], |t| t.colours.as_slice())
     }
 
     /// The spell in slot `slot` of the tab the spell bar shows.
@@ -1236,13 +1414,14 @@ impl Hud {
         p: &mut Painter<'_>,
         ctx: &mut Ctx<'_>,
         state: &GameState,
+        windows: &Windows,
         out: &mut Outcome,
     ) {
         let k = p.scale;
         let (sw, sh) = p.screen;
         let plain = p.art.has_piece("window.tl");
         if plain {
-            self.stance_bar(p, ctx, state, out);
+            self.stance_bar(p, ctx, state, windows, out);
             return;
         }
         // The small window beside the parameter bar, headed STANCE.
@@ -1260,6 +1439,7 @@ impl Hud {
             if fighting { 86.0 } else { 52.0 } * k,
         );
         let y = r.y;
+        self.ammo_slot(p, ctx, state, windows, r);
         // With the own art the stance is a plain button floating on its own, the power bar
         // under it when there is one; otherwise a small window headed STANCE.
         if !plain {
@@ -1375,6 +1555,7 @@ impl Hud {
         p: &mut Painter<'_>,
         ctx: &mut Ctx<'_>,
         state: &GameState,
+        windows: &Windows,
         out: &mut Outcome,
     ) {
         let k = p.scale;
@@ -1409,6 +1590,7 @@ impl Hud {
             };
             self.tip("Stance", vec![line.into()]);
         }
+        self.ammo_slot(p, ctx, state, windows, toggle);
         if !fighting {
             return;
         }
@@ -1557,10 +1739,21 @@ impl Hud {
         let k = p.scale;
         let (sw, sh) = p.screen;
         let top = self.stack_top(state, pad, k, sh);
-        // Above the stance button, in every stance and with the keyboard or the pad alike.
+        // Above the stance button, in every stance and with the keyboard or the pad alike, and
+        // above the ammunition slot while it shows.
         // The hotbars' slots span twelve of 46 units, centred 12 units right of the middle.
         let w = 12.0 * 46.0 * k * 1.2;
-        let bar = Rect::new(sw / 2.0 + 12.0 * k - w / 2.0, top - 60.0 * k, w, 16.0 * k);
+        let lift = if self.ammo_up(state) {
+            (ammo::SIDE + ammo::GAP) * k
+        } else {
+            0.0
+        };
+        let bar = Rect::new(
+            sw / 2.0 + 12.0 * k - w / 2.0,
+            top - 60.0 * k - lift,
+            w,
+            16.0 * k,
+        );
         let fill = power.clamp(0.0, 1.0);
         if !kit::own_gauge(p, bar, fill, 0xFFE8_B84A) {
             p.fill(bar, 0x60FF_FFFF);
@@ -1578,6 +1771,7 @@ impl Hud {
         p: &mut Painter<'_>,
         ctx: &mut Ctx<'_>,
         state: &GameState,
+        windows: &Windows,
         out: &mut Outcome,
     ) {
         let k = p.scale;
@@ -1720,7 +1914,13 @@ impl Hud {
                 } else {
                     None
                 };
-                let pressed = kit::icon_slot(p, ctx, r, icon.as_ref(), WHITE);
+                // What keeps the spell from being cast, which tints it.
+                let unready = (bar == 2 && !self.keep_spells_lit && name.is_some())
+                    .then(|| self.spell_at(j))
+                    .flatten()
+                    .and_then(|id| state.spell_unready.get(&id));
+                let tint = unready.map_or(WHITE, unready_tint);
+                let pressed = kit::icon_slot(p, ctx, r, icon.as_ref(), tint);
                 // A right-click on a spell identifies it, in a window of its own.
                 if bar == 2 && ctx.input.right_clicked(&r) {
                     if let Some(id) = self.spell_at(j) {
@@ -1750,6 +1950,15 @@ impl Hud {
                 if let Some((left, length)) = cooldown {
                     recast_sweep(p, r, left, length);
                 }
+                // A shortcut's item is marked as its tile in the packs is.
+                let look = (bar == 1)
+                    .then(|| state.shortcuts.iter().find(|s| s.index as usize == i))
+                    .flatten()
+                    .and_then(|s| s.look.as_ref());
+                if let Some(it) = look {
+                    crate::ui::panels::stack_count(p, r, it, ctx.colours.edge());
+                    windows.tile_marks(p, state, r, it);
+                }
                 if bar == 1 {
                     self.drop_slots.push((r, u32::try_from(i).unwrap_or(0)));
                 } else {
@@ -1776,14 +1985,18 @@ impl Hud {
                 draw_key(p, &small, r.x + 3.0 * k, r.y + 1.0 * k, &shown);
                 if ctx.input.hover(&r) {
                     if let Some(n) = &name {
-                        self.tip(
-                            n.clone(),
-                            vec![if bar == 1 {
-                                "Shortcut".into()
-                            } else {
-                                "Spell".into()
-                            }],
+                        let mut lines = vec![if bar == 1 {
+                            "Shortcut".into()
+                        } else {
+                            "Spell".into()
+                        }];
+                        lines.extend(
+                            unready.map(pyreal_client_contract::spellbook::SpellUnready::sentence),
                         );
+                        self.tip(n.clone(), lines);
+                        if let (Some(why), Some(tip)) = (unready, self.tip.as_mut()) {
+                            tip.colours = vec![0, unready_text(why)];
+                        }
                     }
                 }
                 if pressed {
@@ -1862,7 +2075,13 @@ impl Hud {
     // The EXP bar
     // -----------------------------------------------------------------------------------------
 
-    fn exp_bar(&mut self, p: &mut Painter<'_>, ctx: &mut Ctx<'_>, state: &GameState) {
+    fn exp_bar(
+        &mut self,
+        p: &mut Painter<'_>,
+        ctx: &mut Ctx<'_>,
+        state: &GameState,
+        rate_line: Option<&str>,
+    ) {
         let k = p.scale;
         let (sw, sh) = p.screen;
         // Along the foot of the screen under the hotbars' slots, its figures above it.
@@ -1897,13 +2116,22 @@ impl Hud {
             p.text(&body.colour(0xFF9A_D0FF), x + w - uw, y - 18.0 * k, &un);
         }
         if ctx.over(&Rect::new(x, y - 20.0 * k, w, 30.0 * k)) {
-            self.tip(
-                "Experience",
-                vec![
-                    format!("Total {}", grouped(state.total_xp)),
-                    format!("Unassigned {}", grouped(state.unassigned_xp)),
-                ],
-            );
+            let mut lines = vec![
+                format!("Total {}", grouped(state.total_xp)),
+                format!("Unassigned {}", grouped(state.unassigned_xp)),
+            ];
+            if let (Some(into), Some(span), false) = (state.xp_this, state.xp_next, state.xp_capped)
+            {
+                lines.push(format!(
+                    "Level {}. {} of {} XP toward level {}.",
+                    state.level,
+                    grouped(into),
+                    grouped(span),
+                    state.level + 1
+                ));
+            }
+            lines.extend(rate_line.map(str::to_owned));
+            self.tip("Experience", lines);
         }
     }
 
@@ -1945,7 +2173,14 @@ impl Hud {
         }
         p.text(&name, x, y - 26.0 * k, &label);
         let bar = Rect::new(x, y, w, 14.0 * k);
-        if let Some((full, s)) = target_health(t) {
+        let assessed = state.assessed.get(&t.id).and_then(|a| a.max_health);
+        if let Some((full, mut s)) = target_health(t) {
+            if let Some(max) = assessed {
+                #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+                // LINT-OK: health.
+                let now = (full * max as f32).round() as u32;
+                s = format!("{now} / {max}");
+            }
             let fill: Argb = match t.relation {
                 Relation::Hostile | Relation::Engaged => 0xFFD6_4B3A,
                 _ => 0xFF6E_CB5C,
@@ -2131,9 +2366,10 @@ impl Hud {
         p: &mut Painter<'_>,
         ctx: &mut Ctx<'_>,
         state: &GameState,
-        waypoints: &mut crate::ui::waypoint::Waypoints,
+        windows: &mut crate::ui::panels::Windows,
         out: &mut Outcome,
     ) {
+        let waypoints = &mut windows.waypoints;
         let k = p.scale;
         let (sw, _) = p.screen;
         let d = 196.0 * k;
@@ -2172,19 +2408,120 @@ impl Hud {
         } else {
             p.fill(r.inset(20.0 * k), 0x7028_3848);
         }
-        // The radar's blips, its reach to the rim, in the game's colours and shapes. The one
-        // under the pointer is named, and a click selects it.
+        // The land under the markers, where the player chose it and the world allows it; the
+        // radar zooms out further over it.
+        let land = self.awareness.land(state);
+        self.radar_most = if land { 4.0 } else { 1.0 };
         let range = if state.radar_range > 0.0 {
             state.radar_range
         } else {
             75.0
         } * self.zoom();
         let radius = d / 2.0 - 16.0 * k;
+        let at = state
+            .cell
+            .zip(state.local)
+            .map(|(cell, (x, y, z))| pyreal_primitives::Position {
+                cell: pyreal_primitives::CellId(cell),
+                frame: pyreal_primitives::Frame::new(
+                    pyreal_primitives::Vec3::new(x, y, z),
+                    pyreal_primitives::Quat::IDENTITY,
+                ),
+            });
+        // Nothing while the world is hidden for a portal, and a fresh picture once it is back.
+        let land_shown = land && !state.teleporting;
+        if !land_shown {
+            self.above_last = None;
+            self.above_ask = None;
+        }
+        match (land_shown, state.here) {
+            (true, Some(here)) => {
+                let (r, reach) = (radius + 2.0 * k, range * (radius + 2.0 * k) / radius);
+                // The world from above once it is drawn about here; nothing till then.
+                if let Some(at) = at {
+                    let ask = crate::ui::awareness::above_ask(self.above_last, at, reach, r);
+                    self.above_last = Some(ask);
+                    self.above_ask = Some(ask);
+                }
+                let above = state.above.as_ref().and_then(|a| {
+                    let offset = crate::ui::awareness::above_offset(a, &at?, reach)?;
+                    Some((a, offset))
+                });
+                if let Some((picture, offset)) = above {
+                    let from = crate::ui::awareness::above_name(picture);
+                    self.ground.draw(
+                        p,
+                        ((here.0 * 240.0, here.1 * 240.0), from),
+                        centre,
+                        (r, reach, heading),
+                        || crate::ui::awareness::above_round(picture, offset, reach, r),
+                    );
+                } else {
+                    self.ground.let_go(p.art);
+                }
+            }
+            _ if self.awareness.dungeon_floor(state) && !state.teleporting => {
+                use crate::ui::dungeon::Look;
+                let floor = windows
+                    .dungeon
+                    .floors
+                    .clone()
+                    .filter(|f| state.cell.is_some_and(|c| u32::from(f.block) == c >> 16));
+                match (floor, state.local) {
+                    (Some(floors), Some((x, y, z))) => {
+                        let look = Look {
+                            level: windows.dungeon.level_of_player(state.cell, z),
+                            all_levels: false,
+                            all_lit: true,
+                        };
+                        let image = windows
+                            .dungeon
+                            .picture_sprite(p.art, look)
+                            .and_then(|s| p.art.image(s.tex));
+                        if let Some(image) = image {
+                            let (r, reach) =
+                                (radius + 2.0 * k, range * (radius + 2.0 * k) / radius);
+                            self.ground.draw(
+                                p,
+                                ((f64::from(y), f64::from(x)), windows.dungeon.pictures()),
+                                centre,
+                                (r, reach, heading),
+                                || crate::ui::dungeon::round(&floors, &image, (x, y), reach, r),
+                            );
+                        }
+                    }
+                    _ => self.ground.let_go(p.art),
+                }
+            }
+            _ => self.ground.let_go(p.art),
+        }
+        crate::ui::awareness::draw_rings(p, centre, radius, range, self.awareness.rings(state));
+        // The radar's blips, its reach to the rim, in the game's colours and shapes, or a shape
+        // for each kind where the player chose that. The one under the pointer is named, and a
+        // click selects it.
+        let shapes = self.awareness.shapes(state);
         let mut hovered: Option<(f32, &crate::ui::game::Blip)> = None;
         for b in &state.blips {
             let (bx, by) = (b.dx / range * radius, -b.dy / range * radius);
             let (bx, by) = (bx * lag_cos - by * lag_sin, by * lag_cos + bx * lag_sin);
             if bx * bx + by * by > radius * radius {
+                continue;
+            }
+            // Its kind, the selection's own as the pad's list knows it; a kind the player left out
+            // is not drawn, though the selection always is.
+            let kind = if b.kind == BlipKind::Selected {
+                state
+                    .targets
+                    .iter()
+                    .find(|t| t.id == b.id)
+                    .map_or(BlipKind::Item, |t| t.kind)
+            } else {
+                b.kind
+            };
+            let fellow = state.fellowship.iter().any(|f| f.0 == b.name);
+            let bits = state.blip_bits.get(&b.id).copied().unwrap_or(0);
+            let mark = crate::ui::awareness::mark_of(kind, bits, fellow);
+            if b.kind != BlipKind::Selected && !self.awareness.shows(mark) {
                 continue;
             }
             let colour = if b.colour != 0 {
@@ -2201,21 +2538,28 @@ impl Hud {
                 }
             };
             let (px, py) = (centre.0 + bx, centre.1 + by);
-            let cell = 2.0 * k;
-            let shape = blip_pixels(b.shape);
-            for (dx, dy) in &shape {
-                #[allow(clippy::cast_precision_loss)]
-                p.fill(
-                    Rect::new(
-                        px + *dx as f32 * cell - cell / 2.0,
-                        py + *dy as f32 * cell - cell / 2.0,
-                        cell,
-                        cell,
-                    ),
-                    colour,
-                );
+            if shapes {
+                use crate::ui::awareness as aw;
+                aw::draw_mark(p, mark, (px, py), k, aw::mark_colour(mark, b.colour));
+            } else {
+                let cell = 2.0 * k;
+                let shape = blip_pixels(b.shape);
+                for (dx, dy) in &shape {
+                    #[allow(clippy::cast_precision_loss)]
+                    p.fill(
+                        Rect::new(
+                            px + *dx as f32 * cell - cell / 2.0,
+                            py + *dy as f32 * cell - cell / 2.0,
+                            cell,
+                            cell,
+                        ),
+                        colour,
+                    );
+                }
             }
-            if b.kind == BlipKind::Selected {
+            if b.kind == BlipKind::Selected && shapes {
+                crate::ui::awareness::ring(p, (px, py), 7.5 * k, 1.4 * k, 0xFFFF_E050, false);
+            } else if b.kind == BlipKind::Selected {
                 let s = 9.0 * k;
                 p.outline(
                     Rect::new(px - s / 2.0, py - s / 2.0, s, s),
@@ -2227,6 +2571,31 @@ impl Hud {
             let dist = (mx - px).powi(2) + (my - py).powi(2);
             if dist <= (12.0 * k).powi(2) && hovered.is_none_or(|(d, _)| dist < d) {
                 hovered = Some((dist, b));
+            }
+        }
+        // The corpses of the player's kills, which the game's radar leaves out, as a grey cross.
+        if self.awareness.kill_corpses(state)
+            && self.awareness.shows(crate::ui::awareness::Mark::Corpse)
+        {
+            use crate::ui::awareness as aw;
+            for b in state
+                .targets
+                .iter()
+                .filter(|t| self.kills.ours.contains(&t.id))
+            {
+                let (bx, by) = (b.dx / range * radius, -b.dy / range * radius);
+                let (bx, by) = (bx * lag_cos - by * lag_sin, by * lag_cos + bx * lag_sin);
+                if bx * bx + by * by > radius * radius {
+                    continue;
+                }
+                let (px, py) = (centre.0 + bx, centre.1 + by);
+                let colour = aw::mark_colour(aw::Mark::Corpse, 0);
+                aw::draw_mark(p, aw::Mark::Corpse, (px, py), k, colour);
+                let (mx, my) = ctx.input.mouse;
+                let dist = (mx - px).powi(2) + (my - py).powi(2);
+                if dist <= (12.0 * k).powi(2) && hovered.is_none_or(|(d, _)| dist < d) {
+                    hovered = Some((dist, b));
+                }
             }
         }
         // The plugins' blips, over the game's, turned as they are.
@@ -2289,6 +2658,9 @@ impl Hud {
         }
         self.minimap_corpse(p, ctx, state, waypoints, (r, heading, range));
         self.minimap_waypoint(p, ctx, state, waypoints, (r, heading, range));
+        if let Some((ns, ew)) = self.walk_asked.take() {
+            out.requests.extend(crate::ui::travel::walk_to(ns, ew));
+        }
         // Zoom in (+) and back out (-), from the radar's full reach to a quarter of it.
         let mut zoom_button = None;
         for i in [0, 1] {
@@ -2312,7 +2684,7 @@ impl Hud {
         }
         match zoom_button {
             Some(0) => self.radar_zoom = (self.zoom() * 0.5).max(0.25),
-            Some(_) => self.radar_zoom = (self.zoom() * 2.0).min(1.0),
+            Some(_) => self.radar_zoom = (self.zoom() * 2.0).min(self.radar_most.max(1.0)),
             None => {}
         }
         // Coordinates and the region under the map.
@@ -2373,7 +2745,54 @@ impl Hud {
             let radius = r.w / 2.0 - 16.0 * k;
             #[allow(clippy::cast_possible_truncation)] // LINT-OK: metres within the world.
             let reach = metres as f32 / range;
-            if let Some(arrow) = p.art.cached(wp::ARROW_KEY, || Some(wp::arrow_image())) {
+            // The selection's chevron where the art has one, bobbing as it does over a
+            // selection, in a breathing glow; else the plain arrow.
+            let pulse = crate::ui::wave(ctx.time, 4.0);
+            let bob = 2.0 * k * pulse;
+            // Where the rim arrow's middle stands out from the centre, and half its length: the
+            // chevron a little inside the rim, on the radar's dark face.
+            let chevron = p.piece("target.marker");
+            let (rim, half) = if chevron.is_some() {
+                (radius - 3.0 * k, 12.0 * k)
+            } else {
+                (radius + 2.0 * k, 14.0 * k)
+            };
+            if let Some(chevron) = chevron {
+                let glow = p.art.cached(wp::GLOW_KEY, || Some(wp::glow_image()));
+                // Within reach the chevron points down at the place itself, its tip on it.
+                if reach < 1.0 {
+                    let mh = 12.0 * k;
+                    let mw = mh * chevron.w / chevron.h.max(1.0);
+                    let (x, y) = (
+                        centre.0 + sin * reach * radius,
+                        centre.1 - cos * reach * radius,
+                    );
+                    p.sprite(
+                        &chevron,
+                        Rect::new(x - mw / 2.0, y - mh - bob, mw, mh),
+                        WHITE,
+                    );
+                }
+                // On the rim, pointing out the way to it and bobbing outward.
+                let mh = 2.0 * half;
+                let mw = mh * chevron.w / chevron.h.max(1.0);
+                let (x, y) = (centre.0 + sin * (rim + bob), centre.1 - cos * (rim + bob));
+                if let Some(glow) = glow {
+                    let g = mh * 1.9;
+                    p.sprite(
+                        &glow,
+                        Rect::new(x - g / 2.0, y - g / 2.0, g, g),
+                        with_alpha(WHITE, 0.35 + 0.35 * pulse),
+                    );
+                }
+                // The chevron points down in its picture: turned half round, it points out.
+                p.sprite_turned(
+                    &chevron,
+                    Rect::new(x - mw / 2.0, y - mh / 2.0, mw, mh),
+                    WHITE,
+                    a + std::f32::consts::PI,
+                );
+            } else if let Some(arrow) = p.art.cached(wp::ARROW_KEY, || Some(wp::arrow_image())) {
                 // Within reach a small arrow stands on the place itself, its tip on it.
                 if reach < 1.0 {
                     let s = 12.0 * k;
@@ -2390,7 +2809,6 @@ impl Hud {
                 }
                 // On the rim, pointing out the way to it.
                 let s = 28.0 * k;
-                let rim = radius + 2.0 * k;
                 let (x, y) = (centre.0 + sin * rim, centre.1 - cos * rim);
                 p.sprite_turned(&arrow, Rect::new(x - s / 2.0, y - s / 2.0, s, s), WHITE, a);
             }
@@ -2400,7 +2818,7 @@ impl Hud {
             // Its nearest edge kept clear of the rim arrow's inner end, whichever way it points.
             let (w, h) = (p.measure(&style, &text) + 4.0 * k, 16.0 * k);
             let reach_out = sin.abs() * w / 2.0 + cos.abs() * h / 2.0;
-            let inner = radius + 2.0 * k - 14.0 * k - 4.0 * k - reach_out;
+            let inner = rim - half - 4.0 * k - reach_out;
             let (x, y) = (centre.0 + sin * inner, centre.1 - cos * inner);
             let at = Rect::new(x - w / 2.0, y - h / 2.0, w, h);
             p.text_in(&style, at, Align::Centre, &text);
@@ -2420,6 +2838,30 @@ impl Hud {
         if kit::button(p, ctx, button, label, true) {
             waypoints.clear();
         }
+        // Walk to Waypoint, under it, where the world lets a click walk the character there.
+        if self.walk_to.enabled
+            && crate::ui::travel::walk_allowed(state)
+            && !state.in_dungeon
+            && state.explore.is_none()
+        {
+            let label = WALK_TO_WAYPOINT;
+            let ww = kit::button_label_width(p, label) + 24.0 * k;
+            let walk = Rect::new(
+                r.x + (r.w - ww) / 2.0,
+                button.bottom() + 6.0 * k,
+                ww,
+                button.h,
+            );
+            if kit::button(p, ctx, walk, label, true) {
+                self.walk_asked = Some((w.ns, w.ew));
+            }
+        }
+    }
+
+    /// Whether land or a dungeon's floor is drawn under the radar.
+    #[must_use]
+    pub fn radar_ground_drawn(&self) -> bool {
+        self.ground.is_drawn()
     }
 
     fn server_info(&mut self, p: &mut Painter<'_>, _ctx: &mut Ctx<'_>, state: &GameState) {
@@ -2705,11 +3147,14 @@ impl Hud {
                     ("Admin", MenuAction::Open(WindowId::Admin)),
                     ("Settings", MenuAction::Open(WindowId::Options)),
                     ("HUD Layout", MenuAction::Open(WindowId::Layout)),
+                    ("Report a Bug", MenuAction::Open(WindowId::BugReport)),
                     ("Log Out", MenuAction::LogOut),
                     ("Exit Game", MenuAction::Quit),
                 ],
             ),
         ];
+        // The entry whose key each button's tooltip names: Character, Journal, Map and Settings.
+        let main = [0, 0, 0, 0, 0, 0, 1];
         let size = (MENU_BUTTON * k).round();
         let margin = (MENU_MARGIN * k).round();
         // A button with nothing the world's era offers is left off the bar.
@@ -2749,12 +3194,13 @@ impl Hud {
                 .collect();
             if over {
                 if self.menu_open.is_none() {
-                    // The key of the first choice that has one.
-                    let title = with_shortcut(
-                        name,
-                        state.key_bindings.as_ref(),
-                        items.iter().map(|(_, a)| a.key_action()),
-                    );
+                    // The main entry's key, or none when the era lacks it.
+                    let (_, a) = menus[i].1[main[i]];
+                    let key = match a {
+                        MenuAction::Open(id) if !windows.offers(id) => None,
+                        _ => a.key_action(),
+                    };
+                    let title = with_shortcut(name, state.key_bindings.as_ref(), [key]);
                     self.tip(title, vec![]);
                 }
                 if ctx.input.clicked(&r) {
@@ -2856,21 +3302,31 @@ impl Hud {
             let style = TextStyle::new(Family::Body, 14.0 * fade, with_alpha(colour, fade))
                 .edge(with_alpha(0xFF00_0000, fade));
             let w = p.measure(&style, &plate.name);
+            let bar = self.plates.bar(plate, state, self.awareness, ctx.time);
+            // Under the name, the health bar where there is one.
+            let bar_h = match &bar {
+                Some(b) if b.share.is_some() => (13.0 * fade).max(6.0) * k + 2.0 * k,
+                _ => 0.0,
+            };
             // Standing on the top of the subject's body, a little clear of it.
             let (x, y) = (
                 plate.x - w / 2.0,
-                plate.y - p.line_height(&style) - NAME_CLEARANCE * k,
+                plate.y - p.line_height(&style) - NAME_CLEARANCE * k - bar_h,
             );
             let from = p.list.mark();
             let (tx, ty) = (x.round(), y.round());
             p.text(&style, tx, ty, &plate.name);
+            let mut top = ty;
+            if let Some(b) = &bar {
+                top = self.plate_bar(p, b, (plate.x, tx, ty + p.line_height(&style)), fade);
+            }
             if plate.selected {
                 if let Some(marker) = p.piece("target.marker") {
                     let mh = 26.0 * k;
                     let mw = mh * marker.w / marker.h.max(1.0);
                     let bob = 2.0 * k * crate::ui::wave(ctx.time, 4.0);
-                    // Over the middle of the name as it is drawn.
-                    let r = Rect::new(tx + (w - mw) / 2.0, ty - mh - 6.0 * k - bob, mw, mh);
+                    // Over the middle of the name as it is drawn, and its debuffs.
+                    let r = Rect::new(tx + (w - mw) / 2.0, top - mh - 6.0 * k - bob, mw, mh);
                     p.sprite(&marker, r, WHITE);
                 }
             }
@@ -2878,6 +3334,117 @@ impl Hud {
             // stands when this one is, and hidden wherever the world stands in front of it.
             p.list
                 .anchor_in_world(plate.id, Anchor::Top, from, (plate.x, plate.y), (x, y));
+        }
+    }
+
+    /// A creature's health bar under its name at `(middle, name_x, under_name)`, its level
+    /// before the name and the player's own debuffs on it over the name; where the top of what
+    /// was drawn is.
+    fn plate_bar(
+        &self,
+        p: &mut Painter<'_>,
+        b: &crate::ui::plates::Bar,
+        (middle, name_x, under): (f32, f32, f32),
+        fade: f32,
+    ) -> f32 {
+        let k = p.scale;
+        let name_top = under - p.line_height(&TextStyle::new(Family::Body, 14.0 * fade, WHITE));
+        let mut top = name_top;
+        if let Some(level) = b.level {
+            let badge = TextStyle::new(Family::Numerals, 10.0 * fade, with_alpha(WHITE, fade));
+            let text = level.to_string();
+            let bw = p.measure(&badge, &text) + 8.0 * k;
+            let r = Rect::new(
+                name_x - bw - 5.0 * k,
+                name_top + 2.0 * k,
+                bw,
+                under - name_top - 3.0 * k,
+            );
+            p.fill(r, with_alpha(0xD020_1810, fade));
+            p.outline(r, 1.0, with_alpha(0xFFA0_7C48, fade));
+            p.text_in(&badge, r, Align::Centre, &text);
+        }
+        if let Some(share) = b.share {
+            let h = (13.0 * fade).max(6.0) * k;
+            let bar = Rect::new(
+                (middle - 60.0 * k).round(),
+                (under + 1.0 * k).round(),
+                120.0 * k,
+                h,
+            );
+            let fill = if b.stale {
+                0xFF80_4848
+            } else {
+                colours::HEALTH
+            };
+            p.fill(bar.inset(-k), with_alpha(0xE010_0C08, fade));
+            kit::gauge(p, bar, share, with_alpha(fill, fade));
+            if b.stale {
+                p.fill(bar, with_alpha(0x5020_202A, fade));
+            }
+            let text = match b.numbers {
+                Some((now, max)) => format!("{now} / {max}"),
+                None => format!(
+                    "{}%",
+                    pyreal_primitives::num::to_i32((share * 100.0).round())
+                ),
+            };
+            if h >= 10.0 * k {
+                let n = TextStyle::new(Family::BarNumbers, 11.0, with_alpha(WHITE, fade))
+                    .edge(with_alpha(0xFF00_0000, fade));
+                p.text_in(&n, bar.offset(0.0, 0.5 * k), Align::Centre, &text);
+            }
+        }
+        if !b.debuffs.is_empty() {
+            let s = 16.0 * k;
+            #[allow(clippy::cast_precision_loss)] // LINT-OK: a few icons.
+            let row = b.debuffs.len() as f32 * (s + 2.0 * k);
+            let y = name_top - s - 3.0 * k;
+            for (i, (icon, left)) in b.debuffs.iter().enumerate() {
+                #[allow(clippy::cast_precision_loss)] // LINT-OK: a few icons.
+                let r = Rect::new(middle - row / 2.0 + i as f32 * (s + 2.0 * k), y, s, s);
+                p.fill(r.inset(-1.0), with_alpha(0xFF00_0000, fade));
+                if let Some(sprite) = p.art.ac_component(*icon) {
+                    p.sprite(&sprite, r, with_alpha(WHITE, fade));
+                }
+                p.fill(
+                    Rect::new(r.x, r.bottom() - 2.0 * k, r.w * left, 2.0 * k),
+                    with_alpha(0xFFF3_D36C, fade),
+                );
+            }
+            top = y;
+        }
+        top
+    }
+
+    /// The player's own health, stamina and mana as three thin bars, under the middle of the
+    /// screen where the HUD Layout has not moved them.
+    fn own_bars(&self, p: &mut Painter<'_>, state: &GameState) {
+        if !self.awareness.own_bars(state) {
+            return;
+        }
+        let k = p.scale;
+        let (sw, sh) = p.screen;
+        let (w, h) = (150.0 * k, 7.0 * k);
+        let at = Rect::new((sw / 2.0 - w / 2.0).round(), (sh * 0.68).round(), w, h);
+        for (i, (v, colour)) in [
+            (state.health, colours::HEALTH),
+            (state.stamina, colours::STAMINA),
+            (state.mana, colours::MANA),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            #[allow(clippy::cast_precision_loss)] // LINT-OK: three rows.
+            let r = at.offset(0.0, i as f32 * (h + 3.0 * k));
+            #[allow(clippy::cast_precision_loss)] // LINT-OK: a share of a vital.
+            let share = if v.max > 0 {
+                v.current as f32 / v.max as f32
+            } else {
+                0.0
+            };
+            p.fill(r.inset(-k), 0xC010_0C08);
+            kit::gauge(p, r, share, colour);
         }
     }
 
@@ -3191,6 +3758,7 @@ pub fn window_key_action(id: WindowId) -> Option<u32> {
         WindowId::Journal => 0x1000_0128,
         WindowId::House => 0x1000_0018,
         WindowId::Admin => pyreal_client_contract::actions::pyreal::TOGGLE_ADMIN_WINDOW.0,
+        WindowId::BugReport => pyreal_client_contract::actions::pyreal::TOGGLE_BUG_REPORT.0,
         _ => return None,
     })
 }

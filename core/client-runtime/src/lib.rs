@@ -28,6 +28,9 @@
 //! phase, injected by a script or handed on by a front end's device input, run through the
 //! movement, camera, combat and emote handlers here.
 
+/// A bug report's content: the recent log lines, the scrubber, the details and the sent list.
+pub mod bug_report;
+
 /// The core string table: its numbered strings, and the display names the client composes from
 /// them.
 pub mod corestrings;
@@ -172,6 +175,8 @@ pub mod dialogs;
 pub mod frame_hook;
 pub mod hud;
 pub mod interaction;
+mod kept_appraisals;
+pub mod scroll_learning;
 pub mod trade_view;
 pub mod vendor_view;
 

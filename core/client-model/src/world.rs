@@ -69,6 +69,10 @@ pub struct World {
     pub ground_object: Option<ObjectId>,
     /// The Loot All run over the ground container, while one is going.
     pub loot_all: Option<crate::inventory::loot_all::LootAll>,
+    /// What Loot All has left behind as once-only this session.
+    pub loot_memory: crate::inventory::loot_all::LootMemory,
+    /// The item run (several items moved, given or dropped one at a time), while one is going.
+    pub item_run: Option<crate::inventory::item_run::ItemRun>,
     /// The ground container whose contents were most recently requested.
     ///
     /// Separate from [`Self::ground_object`] in the client and here, because the *panel* does not
@@ -307,6 +311,8 @@ impl World {
             pending_row: None,
             ground_object: None,
             loot_all: None,
+            loot_memory: crate::inventory::loot_all::LootMemory::default(),
+            item_run: None,
             requested_ground_object: None,
             opened_corpses: std::collections::BTreeSet::new(),
             last_used: None,
@@ -984,6 +990,7 @@ impl World {
         } else if self.player.is_some_and(|p| p.0 != 0 && p == wielder_now) || is_update {
             self.server_says_move_item(id, ObjectId(0), 0, new_wielder, new_location, true, out);
         }
+        self.follow_appraisal_desc(id);
         self.declare_valid(id, now, out);
         ask
     }
@@ -1410,6 +1417,7 @@ impl World {
     ) {
         // Corpse-history cleanup runs even if the base object lookup fails.
         self.opened_corpses.remove(&id);
+        self.loot_memory.forget_container(id);
         let physical = self.tables.physics.remove(id).is_some()
             | self.tables.null_physics.remove(id).is_some();
         if physical {
@@ -1530,6 +1538,7 @@ impl World {
             );
             return;
         }
+        self.appraised_object_removed(id);
         self.remove_from_ui_with_dispatch(id, dispatch);
         self.add_contents_to_destruction_queue(id, now);
         self.schedule_destroy(id, now);
@@ -1780,6 +1789,7 @@ impl World {
         out: &mut dyn NoticeSink,
     ) {
         let player = self.player;
+        let owner_before = self.top_owner(id);
         let Some(w) = self.tables.weenies.get(id) else {
             return;
         };
@@ -1904,6 +1914,9 @@ impl World {
                 location,
             });
         }
+        if self.top_owner(id) != owner_before {
+            self.appraised_object_moved(id, owner_before);
+        }
     }
 
     /// Pre-place an unknown item in its container's ordered list until its create message arrives.
@@ -1992,6 +2005,7 @@ impl World {
         if let Some(w) = self.tables.weenies.get_mut(id) {
             w.waiting = false;
         }
+        self.note_loot_refusal(reason, true);
         // The list handler refills and flushes its pending item when the failed id is either this list's
         // parent container or the item id of any row in it. The
         // provisional row is a row, so a refused move deletes it and the source un-ghosts above.
@@ -2074,6 +2088,7 @@ impl World {
         // — the client's body, inlined here in the client and reached through the
         // same helper in this build.
         self.record_response(id);
+        self.appraised_object_changed(id);
         out.emit(Notice::ItemAttributesChanged {
             object: id,
             kind: 0,
@@ -2113,6 +2128,7 @@ impl World {
         if !w.setup_stamper().update(key.0, sequence) {
             return false;
         }
+        let changes_answer = crate::appraisal_store::property_changes_answer(key);
         if let Some(q) = w.qualities.as_mut() {
             q.set_received(
                 key,
@@ -2143,6 +2159,9 @@ impl World {
         // [`Self::server_says_move_item`] are the two writers of the `ComponentTracker`.
         if effect.changed {
             self.update_spell_component(id);
+        }
+        if changes_answer {
+            self.appraised_object_changed(id);
         }
         for n in QualityNotifications::fan_out(id, player, key, false) {
             match n.scope {

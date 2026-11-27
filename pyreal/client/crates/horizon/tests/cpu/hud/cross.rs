@@ -190,6 +190,8 @@ fn a_use_armed_from_a_slot_goes_on_the_next_slot_used_the_character_s_own_includ
     let mut state = player();
     state.player_id = Some(ObjectId(0x5000_0001));
     let mut h = pad_mode(&state);
+    // Only the slots' requests are compared, so looted items are not assessed on their own.
+    h.ui.options.assess_looted = false;
     h.ui.hud.cross.assign(0, Some(CrossBind::Item(SWORD)));
     h.ui.hud.cross.assign(1, Some(CrossBind::Myself));
     // Not armed: the kit's slot uses it, which arms it in the game.

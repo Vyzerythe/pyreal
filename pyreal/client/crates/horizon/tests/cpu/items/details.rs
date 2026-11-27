@@ -63,6 +63,7 @@ fn appraised(id: ObjectId, title: &str, success: bool, armor: f64) -> Appraised 
             Stat::plain(StatKind::ArmorLevel, armor),
             Stat::plain(StatKind::Burden, 250.0),
         ],
+        ..Appraised::default()
     }
 }
 
@@ -224,6 +225,7 @@ fn the_setting_compares_without_shift() {
 fn with_assess_on_hover_off_nothing_is_asked_and_known_details_still_show() {
     let mut h = Harness::new(pyreal_horizon::options::HorizonOptions {
         assess_on_hover: false,
+        assess_looted: false,
         ..Default::default()
     });
     let mut state = carrying();
@@ -259,6 +261,8 @@ fn with_assess_on_hover_off_nothing_is_asked_and_known_details_still_show() {
 #[test]
 fn nothing_is_asked_before_the_pointer_has_rested() {
     let mut h = Harness::new(Default::default());
+    // Only this ask is counted, so looted items are not assessed on their own.
+    h.ui.options.assess_looted = false;
     let state = carrying();
     h.ui.windows.open(WindowId::Inventory, -1.0);
     h.frame(&state);
@@ -437,6 +441,8 @@ fn a_coat_is_compared_with_the_three_pieces_it_would_displace() {
         ..GameState::default()
     };
     let mut h = Harness::new(Default::default());
+    // Only this ask is counted, so looted items are not assessed on their own.
+    h.ui.options.assess_looted = false;
     h.input.shift = true;
     let asked = rest_on_the_helm(&mut h, &state);
     for id in [0x8000_0031, 0x8000_0032, 0x8000_0033] {
@@ -540,4 +546,42 @@ fn an_inscribed_item_is_appraised_again_a_second_later() {
         later.extend(h.frame(&state).requests);
     }
     assert_eq!(appraisals_of(&later, SWORD), 1, "a second later, once");
+}
+
+#[test]
+fn a_known_answer_shows_the_moment_the_pointer_reaches_the_item() {
+    let mut h = Harness::new(Default::default());
+    let mut state = carrying();
+    // Kept from an earlier session, so it is known before the pointer comes.
+    state.appraised = vec![Appraised {
+        remembered: true,
+        ..appraised(NEW_HELM, "Steel Helm", true, 120.0)
+    }];
+    h.ui.windows.open(WindowId::Inventory, -1.0);
+    h.frame(&state);
+    let at = h
+        .ui
+        .drops
+        .iter()
+        .rev()
+        .find(|(_, t)| {
+            matches!(t, Some(Drop::Target(DropTarget::ItemListSlot { index: 0, container, .. })) if *container == ME)
+        })
+        .map(|(r, _)| *r)
+        .expect("the first slot is on screen");
+    h.move_to(at.x + at.w / 2.0, at.y + at.w / 2.0);
+    let mut asked = h.frame(&state).requests;
+    asked.extend(h.frame(&state).requests);
+    let shown = h.ui.windows.item_details().to_vec();
+    assert_eq!(shown.len(), 1, "drawn without the rest");
+    assert_eq!(shown[0].state, DetailState::Ready);
+    assert_eq!(shown[0].title, "Steel Helm");
+    for _ in 0..60 {
+        asked.extend(h.frame(&state).requests);
+    }
+    assert_eq!(
+        appraisals_of(&asked, NEW_HELM),
+        0,
+        "a trusted answer is not asked about"
+    );
 }

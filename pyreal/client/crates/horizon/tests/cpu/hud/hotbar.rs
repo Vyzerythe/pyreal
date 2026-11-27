@@ -4,7 +4,7 @@
 use pyreal_client_contract::view::DropTarget;
 use pyreal_client_contract::UiRequest;
 use pyreal_horizon::draw::Rect;
-use pyreal_horizon::ui::game::{GameState, Shortcut};
+use pyreal_horizon::ui::game::{GameState, Item, Shortcut};
 use pyreal_primitives::ObjectId;
 
 use crate::Harness;
@@ -558,4 +558,127 @@ fn a_slot_s_dark_recess_reaches_the_frame_round_it() {
             .any(|q| q.colour == 0x9608_0A0C && q.dst == want),
         "the recess over {want:?}"
     );
+}
+
+/// An item tile's uses gauge: its blue fill and its grey track.
+const GAUGE_FILL: u32 = 0xFF7C_D8F8;
+const GAUGE_TRACK: u32 = 0xFF30_3030;
+
+/// A shortcut in slot 2 for `look`, drawn with the client's own fonts, and the slot.
+fn drawn(look: Item) -> (Harness, Rect) {
+    let mut state = player_with_a_shortcut_in_slot(2);
+    state.shortcuts[0].look = Some(look);
+    let mut h = Harness::with_built_in_art();
+    h.frame(&state);
+    h.frame(&state);
+    let r = slot_rect(&h, 2);
+    (h, r)
+}
+
+/// How many quads lie wholly inside `part`.
+fn quads_in(h: &Harness, part: Rect) -> usize {
+    h.list
+        .quads
+        .iter()
+        .filter(|q| {
+            q.dst.x >= part.x - 0.5
+                && q.dst.y >= part.y - 0.5
+                && q.dst.right() <= part.right() + 0.5
+                && q.dst.bottom() <= part.bottom() + 0.5
+        })
+        .count()
+}
+
+/// The quads in the slot's top left line, in the line under it, and at its foot on the right.
+fn corners(look: Item) -> (usize, usize, usize) {
+    let (h, r) = drawn(look);
+    (
+        quads_in(&h, Rect::new(r.x, r.y, 26.0, 18.0)),
+        quads_in(&h, Rect::new(r.x, r.y + 15.0, 20.0, 15.0)),
+        quads_in(
+            &h,
+            Rect::new(r.right() - 26.0, r.bottom() - 16.0, 26.0, 16.0),
+        ),
+    )
+}
+
+fn kit(structure: u32) -> Item {
+    Item {
+        id: SWORD,
+        name: "Healing Kit".into(),
+        stack: Some(1),
+        decoration: Some(pyreal_client_contract::view::SlotDecoration {
+            structure,
+            max_structure: 25,
+            ..Default::default()
+        }),
+        ..Default::default()
+    }
+}
+
+fn single() -> Item {
+    Item {
+        decoration: None,
+        ..kit(0)
+    }
+}
+
+#[test]
+fn a_kit_on_the_shortcut_bar_shows_no_number_and_keeps_its_key_at_the_top_left() {
+    // The game shows a thing's uses as a bar only.
+    assert_eq!(corners(kit(24)), corners(single()));
+}
+
+#[test]
+fn a_kit_s_gauge_shows_on_the_shortcut_bar_once_a_use_is_spent() {
+    let gauge = |look: Item, colour: u32| {
+        let (h, r) = drawn(look);
+        h.list
+            .quads
+            .iter()
+            .any(|q| q.colour == colour && q.dst.y > r.y && q.dst.bottom() <= r.bottom())
+    };
+    assert!(!gauge(kit(25), GAUGE_TRACK), "a full kit has none");
+    assert!(gauge(kit(24), GAUGE_FILL), "a used one has its gauge");
+    assert!(gauge(kit(0), GAUGE_TRACK), "a used-up one keeps the track");
+    assert!(
+        !gauge(single(), GAUGE_TRACK),
+        "a thing with no uses has none"
+    );
+}
+
+#[test]
+fn a_stack_on_the_shortcut_bar_shows_its_size_at_the_foot_and_a_single_thing_no_count() {
+    let (_, _, foot) = corners(single());
+    let stack = Item {
+        stack: Some(12),
+        ..single()
+    };
+    let (top, under, stack_foot) = corners(stack);
+    assert!(stack_foot > foot, "a stack of 12 shows its size");
+    assert!(top > 0 && under == 0, "its key stays at the top left");
+}
+
+#[test]
+fn a_kit_s_gauge_stands_upright_at_the_icon_s_right_edge_and_follows_the_uses() {
+    let fill = |uses: u32| {
+        let (h, r) = drawn(kit(uses));
+        let q = h
+            .list
+            .quads
+            .iter()
+            .find(|q| q.colour == GAUGE_FILL)
+            .expect("a gauge");
+        (q.dst, r)
+    };
+    let (twenty, r) = fill(20);
+    assert!(twenty.h > 3.0 * twenty.w, "upright: {twenty:?}");
+    assert!(
+        twenty.x > r.x + r.w * 0.6,
+        "at the right edge: {twenty:?} in {r:?}"
+    );
+    // Shorter from the top as a use takes it from 20 to 19, its foot where it was.
+    let (nineteen, _) = fill(19);
+    assert!(nineteen.h < twenty.h);
+    assert!((nineteen.bottom() - twenty.bottom()).abs() < 0.01);
 }

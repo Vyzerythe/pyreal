@@ -261,7 +261,7 @@ profiles store it).
 | `obj:int64(key)`, `obj:did(key)`, `obj:iid(key)` | a 64-bit integer, data-id (a number naming game data: an icon, a setup, a palette) or instance-id (another object) property: the object's own qualities (the client keeps them for the player's character) and then the last appraisal (which carries no instance ids) |
 | `obj:prop(type, key)` | any property by its type's name: `int`, `int64`, `float`, `string`, `bool`, `did` or `iid` |
 | `obj:health()` | what the client knows of its health: `{ current, max, fraction }` for the player, a fellow (the fellowship's figures) or a creature it has appraised; `{ fraction }` for the selected object's health bar alone; nil when it knows nothing |
-| `obj:appraisal()` | the last appraisal, or nil: `{ success, ints, int64s, floats, strings, bools, spells }`, each table keyed by property number, `spells` a list of spell ids |
+| `obj:appraisal()` | the last appraisal, or nil (one kept from an earlier session counts once its item is seen again with the same description): `{ success, ints, int64s, floats, strings, bools, spells }`, each table keyed by property number, `spells` a list of spell ids |
 | `obj:properties([type])` | every property the client knows of it, `{ ints, int64s, floats, strings, bools, dids, iids }`, each table keyed by property number: what its public description told every client, under the game's own property numbers (its type 1, burden 5, stack 12, value 19, icon 8, container 2, …), then what the last appraisal added, then its own qualities (the character's); with `type` (`int`, `string`, …), that type's table alone; nil once it is gone |
 
 Its fields also give `obj.uses` and `obj.max_uses` (a kit's or a tool's), `obj.max_stack`,

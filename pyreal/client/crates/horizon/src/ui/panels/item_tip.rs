@@ -16,6 +16,7 @@ use crate::ui::appraisals::{self, Compared, StatKind, Status, WornStats};
 use crate::ui::game::{Examined, GameState, Item};
 use crate::ui::kit::{self, Ctx};
 use crate::ui::paint::{Painter, TextStyle};
+use crate::ui::paste_item;
 use crate::ui::Outcome;
 
 /// How wide each panel of the details is, in layout units.
@@ -122,20 +123,26 @@ fn panel(item: &Item, status: Status<'_>, worn: bool, asking: bool) -> DetailPan
         Status::Unknown if !asking => (DetailState::NotAssessed, None),
         Status::Unknown | Status::Waiting => (DetailState::Assessing, None),
     };
-    let mut lines: Vec<(String, u8)> = state_line(state)
-        .map(|s| {
-            (
-                s.to_owned(),
-                if matches!(state, DetailState::Assessing | DetailState::NotAssessed) {
-                    0
-                } else {
-                    2
-                },
-            )
-        })
+    // A scroll's known spell first, right under the rule.
+    let mut lines: Vec<(String, u8)> = appraised
+        .and_then(|a| a.detail.note.clone())
         .into_iter()
+        .flat_map(|note| [note, (String::new(), 0)])
         .collect();
+    lines.extend(state_line(state).map(|s| {
+        (
+            s.to_owned(),
+            if matches!(state, DetailState::Assessing | DetailState::NotAssessed) {
+                0
+            } else {
+                2
+            },
+        )
+    }));
     if let Some(a) = appraised {
+        if let Some(line) = a.out_of_date_line() {
+            lines.push((line.to_owned(), 0));
+        }
         lines.extend(item_lines(&a.detail));
     }
     DetailPanel {
@@ -240,6 +247,55 @@ impl Windows {
         }
     }
 
+    /// Paste `item` to the chat line. An item not yet assessed is asked about first, while Assess
+    /// on Hover is on, and pasted when the answer comes or after [`paste_item::WAIT`] without it.
+    pub(super) fn paste_item(
+        &mut self,
+        ctx: &Ctx<'_>,
+        state: &GameState,
+        item: &Item,
+        out: &mut Outcome,
+    ) {
+        let now = ctx.time;
+        let status = self.appraisals.lookup(state, item.id, now);
+        let asked = match status {
+            Status::Waiting => true,
+            Status::Unknown if self.assess_on_hover => {
+                if self
+                    .appraisals
+                    .want(item, appraisals::known(state, item.id), now)
+                {
+                    out.requests.push(UiRequest::Appraise(item.id));
+                }
+                true
+            }
+            _ => false,
+        };
+        if asked {
+            out.watch_appraisals.push(item.id);
+            self.paste_waiting = Some((item.clone(), now));
+        } else {
+            self.paste_waiting = None;
+            out.chat_item = Some(paste_item::Line::of(item, status));
+        }
+    }
+
+    /// The item Paste to Chat waits on, pasted once its assess has come back or the wait is over.
+    fn follow_paste(&mut self, ctx: &Ctx<'_>, state: &GameState, out: &mut Outcome) {
+        let Some((item, since)) = self.paste_waiting.clone() else {
+            return;
+        };
+        let status = self.appraisals.lookup(state, item.id, ctx.time);
+        if matches!(status, Status::Unknown | Status::Waiting)
+            && ctx.time - since < paste_item::WAIT
+        {
+            out.watch_appraisals.push(item.id);
+            return;
+        }
+        self.paste_waiting = None;
+        out.chat_item = Some(paste_item::Line::of(&item, status));
+    }
+
     /// A new frame: the item hovered last frame is forgotten unless the pointer is still on it.
     pub(super) fn begin_item_hover(&mut self) {
         if let Some(h) = &mut self.item_hover {
@@ -275,6 +331,14 @@ impl Windows {
         for id in self.appraisals.due(ctx.time) {
             out.requests.push(UiRequest::Appraise(id));
         }
+        self.follow_paste(ctx, state, out);
+        self.auto_assess.step(
+            self.assess_looted,
+            state,
+            &mut self.appraisals,
+            ctx.time,
+            out,
+        );
         let Some(h) = self.item_hover.clone().filter(|h| h.seen) else {
             self.item_hover = None;
             return false;
@@ -291,11 +355,18 @@ impl Windows {
         };
         out.watch_appraisals.push(h.item.id);
         out.watch_appraisals.extend(worn.iter().map(|w| w.id));
-        if now - h.since < appraisals::HOVER_DELAY {
+        // Known details show at once; the rest is only for asking the game.
+        let rested = now - h.since >= appraisals::HOVER_DELAY;
+        let known_now = self
+            .appraisals
+            .lookup(state, h.item.id, now)
+            .appraised()
+            .is_some();
+        if !rested && !known_now {
             return false;
         }
         let asking = h.may_ask && self.assess_on_hover;
-        if asking {
+        if asking && rested {
             // A worn item's spells run out, so its answer is asked for again now and then.
             let hovered = std::iter::once((&h.item, f64::INFINITY));
             let worn_ones = worn.iter().map(|w| (w, appraisals::WORN_ANSWER_LASTS));
@@ -545,5 +616,122 @@ fn draw_panels(p: &mut Painter<'_>, ctx: &Ctx<'_>, panels: &[DetailPanel]) {
         if cut {
             p.text(&small, left, ly, "Examine the item to read the rest.");
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::ui::appraisals::Appraised;
+
+    #[test]
+    fn details_that_may_be_out_of_date_say_so_in_a_plain_line() {
+        let sword = Item {
+            id: ObjectId(1),
+            name: "Silver Sword".into(),
+            ..Item::default()
+        };
+        let fresh = Appraised {
+            id: sword.id,
+            delivery: 2,
+            success: true,
+            ..Appraised::default()
+        };
+        let p = panel(&sword, Status::Ready(&fresh), false, true);
+        assert!(p.lines.is_empty(), "{:?}", p.lines);
+        let changed = Appraised {
+            changed: true,
+            ..fresh.clone()
+        };
+        let p = panel(&sword, Status::Ready(&changed), false, true);
+        assert_eq!(
+            p.lines.first().map(|l| l.0.as_str()),
+            Some("This item has changed since it was assessed.")
+        );
+        assert_eq!(p.state, DetailState::Ready);
+    }
+
+    /// A spell scroll's appraisal, as the runtime reads it with `known` from the spellbook.
+    fn scroll(known: Option<bool>) -> Appraised {
+        use pyreal_client_contract::view::{
+            AppraisalSpellView, AppraisalView, GameView, MagicInfoView,
+        };
+        #[derive(Debug)]
+        struct View(Option<bool>);
+        impl GameView for View {
+            fn name(&self, _: ObjectId) -> Option<&str> {
+                Some("Scroll of Revitalize Other I")
+            }
+            fn appraisal(&self, _: ObjectId) -> Option<AppraisalView> {
+                Some(AppraisalView {
+                    success: true,
+                    delivery: 1,
+                    obj_type: pyreal_rules::weenie::item_type::WRITABLE,
+                    magic: MagicInfoView {
+                        spells: Some(vec![AppraisalSpellView {
+                            resolved: true,
+                            raw_id: 1183,
+                            name: "Revitalize Other I".into(),
+                            description: "Restores stamina.".into(),
+                            ..AppraisalSpellView::default()
+                        }]),
+                        ..MagicInfoView::default()
+                    },
+                    spell_known: self.0,
+                    ..AppraisalView::default()
+                })
+            }
+        }
+        let view = View(known);
+        let id = ObjectId(2);
+        let p = view.appraisal(id).expect("assessed");
+        Appraised::of(id, &p, crate::state::examined(&view, id).expect("examined"))
+    }
+
+    #[test]
+    fn a_scroll_s_details_open_with_whether_its_spell_is_known_once_assessed() {
+        let item = Item {
+            id: ObjectId(2),
+            name: "Scroll of Revitalize Other I".into(),
+            ..Item::default()
+        };
+        let first = |status| {
+            panel(&item, status, false, true)
+                .lines
+                .into_iter()
+                .take(2)
+                .collect::<Vec<_>>()
+        };
+        let known = scroll(Some(true));
+        assert_eq!(
+            first(Status::Ready(&known)),
+            [
+                ("You already know this spell.".into(), 2),
+                (String::new(), 0)
+            ],
+            "in red, then a blank line"
+        );
+        let unknown = scroll(Some(false));
+        assert_eq!(
+            first(Status::Ready(&unknown))[0],
+            ("You do not know this spell yet.".into(), 0)
+        );
+        // Before the answer comes, only the assessing line.
+        let p = panel(&item, Status::Waiting, false, true);
+        assert_eq!(p.lines, vec![("Assessing...".to_owned(), 0)]);
+        let p = panel(&item, Status::Unknown, false, false);
+        assert!(
+            !p.lines.iter().any(|(l, _)| l.contains("this spell")),
+            "{:?}",
+            p.lines
+        );
+        // A spellbook not known yet says nothing.
+        let quiet = scroll(None);
+        let p = panel(&item, Status::Ready(&quiet), false, true);
+        assert!(
+            !p.lines.iter().any(|(l, _)| l.contains("this spell")),
+            "{:?}",
+            p.lines
+        );
     }
 }

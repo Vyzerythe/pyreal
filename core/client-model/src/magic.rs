@@ -1062,18 +1062,8 @@ impl World {
         // The client tests whether components are required **first** and only then asks for a
         // formula; the formula selection has no side effects, so the order is not
         // observable, but it is kept because it is the client's.
-        if self.are_spell_components_required() {
-            let formula = self.spell_formula(&base);
-            let n = num_spell_components(&formula);
-            // Each of the first `num_spell_components(f)` slots is mapped SCID -> WCID and tested
-            // for ownership — the bound is the **count** of non-zero slots and the index walks from 0, so a
-            // formula with a hole asks about a zero slot. Reproduced by `take(n)`.
-            for scid in formula.iter().take(n) {
-                let wcid = self.magic.catalogue.scid_to_wcid(*scid);
-                if !self.magic.components.component_is_owned(wcid) {
-                    return self.refuse_cast(out, messages::MISSING_COMPONENTS.into());
-                }
-            }
+        if self.missing_component(&base).is_some() {
+            return self.refuse_cast(out, messages::MISSING_COMPONENTS.into());
         }
         if base.bitfield & spell_index::SELF_TARGETED != 0 {
             // Free hands and cast on the player's own id — with no
@@ -1211,6 +1201,25 @@ impl World {
         Err(text)
     }
 
+    /// The first component of `base`'s formula the player carries none of, as its SCID, which is
+    /// the test casting refuses on; `None` when none is missing or components are not required.
+    ///
+    /// Each of the first `num_spell_components(f)` slots is mapped SCID -> WCID and tested for
+    /// ownership — the bound is the **count** of non-zero slots and the index walks from 0, so a
+    /// formula with a hole asks about a zero slot. Reproduced by `take(n)`.
+    #[must_use]
+    pub fn missing_component(&self, base: &SpellBase) -> Option<u32> {
+        if !self.are_spell_components_required() {
+            return None;
+        }
+        let formula = self.spell_formula(base);
+        let n = num_spell_components(&formula);
+        formula.iter().take(n).copied().find(|scid| {
+            let wcid = self.magic.catalogue.scid_to_wcid(*scid);
+            !self.magic.components.component_is_owned(wcid)
+        })
+    }
+
     /// Resolves the formula that casting checks for component ownership.
     ///
     /// `pack_owned` is not the caller's: it is
@@ -1240,12 +1249,16 @@ impl World {
     ///
     /// Stops movement, sends one message and increments the busy count. That is the entire
     /// client-side casting state — no windup, no gesture, no mana deduction.
-    fn free_hands_and_cast(
+    pub(crate) fn free_hands_and_cast(
         &mut self,
         req: &mut dyn RequestSink,
         spell_id: u32,
         target: Option<ObjectId>,
     ) {
+        // A spell cast at an item changes what its answer says, with no message to tell.
+        if let Some(t) = target {
+            self.appraised_object_changed(t);
+        }
         match target {
             Some(t) => req.send(Request::CastTargetedSpell(MagicCastTargetedSpell {
                 target: t,
@@ -1284,6 +1297,8 @@ impl World {
         // A matching shop refresh can precede its independently ordered inventory delivery.
         self.vendor_use_done(error);
         self.magic.busy_count = self.magic.busy_count.saturating_sub(1);
+        self.magic.uses_done = self.magic.uses_done.wrapping_add(1);
+        self.magic.last_use_error = error;
         // Every cast asked for is answered once, and a cast asked for while another is still
         // being cast is refused at once as too busy: the spell is cast until the last of them is
         // answered, not the first.
@@ -1602,6 +1617,9 @@ pub struct MagicState {
     /// pack against it and finds none. Filling it is the whole of what the pack route still needs;
     /// nothing else about that route is missing. A test may fill it to reach the arm.
     pub school_pack_wcid: BTreeMap<u32, u32>,
+    /// How many `0x01C7 UseDone` have come, and the last one's error: what a stepped use waits on.
+    pub uses_done: u32,
+    pub last_use_error: u32,
 }
 
 /// Seconds after which a cast never acknowledged counts as over: a little over the longest a

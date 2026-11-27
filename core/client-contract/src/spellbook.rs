@@ -1,4 +1,4 @@
-//! Spell filtering and favorite placement.
+//! Spell filtering, favorite placement and what keeps a spell from being cast.
 use crate::UiRequest;
 
 /// The default spell-filter setting when section `0x0020` is absent — every
@@ -87,5 +87,27 @@ impl FavoritePlan {
             tab,
         });
         requests
+    }
+}
+
+/// Why a spell cannot be cast now, as the spell bar shows it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum SpellUnready {
+    /// The player carries none of a component the formula needs: its name, when the component
+    /// table has it.
+    MissingComponent(Option<String>),
+    /// The selected target stands past the spell's reach.
+    OutOfRange,
+}
+
+impl SpellUnready {
+    /// The sentence a slot's tooltip gives for it.
+    #[must_use]
+    pub fn sentence(&self) -> String {
+        match self {
+            Self::MissingComponent(Some(name)) => format!("You have no {name}."),
+            Self::MissingComponent(None) => "You lack one of this spell's components.".into(),
+            Self::OutOfRange => "Your target is out of range.".into(),
+        }
     }
 }

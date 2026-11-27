@@ -1881,8 +1881,10 @@ impl ObjectStream {
             }
             // Received beside this stream: the teleport state reads the same events and takes
             // this one up. It has nothing to say to the object tables, the player's own position
-            // arriving as a position event.
-            Opcode::EFFECTS_PLAYER_TELEPORT => {}
+            // arriving as a position event. A learning run stops.
+            Opcode::EFFECTS_PLAYER_TELEPORT => self.world.interrupt_learning(
+                pyreal_client_model::inventory::item_run::ItemRunEnd::Teleported,
+            ),
             // `stats.unhandled` says *how many*, not *which*, and "which" is the whole
             // question when chasing a dropped message. The ledger names the opcode once, in
             // the log, the first time it is dropped.
@@ -2972,6 +2974,12 @@ impl ObjectStream {
         fresh.preserve_vital_formulas_from(&mut self.world);
         // The world's rules are the world's, not the character's.
         fresh.world_rules = std::mem::take(&mut self.world.world_rules);
+        // The kept assessments are written by the runtime once the character has gone.
+        self.world.close_kept_appraisals();
+        fresh.appraisal.kept = std::mem::take(&mut self.world.appraisal.kept);
+        // Deliveries count on across characters, so an interface that remembers one never takes a
+        // later answer for an older one.
+        fresh.appraisal.delivered = self.world.appraisal.delivered;
         self.world = fresh;
     }
 }

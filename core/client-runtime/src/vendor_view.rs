@@ -130,6 +130,9 @@ pub fn shop(w: &pyreal_client_model::World) -> ShopView {
         type_filters: type_filters(w),
         sell_rate_bits: s.profile.sell_price.to_bits(),
         notes_cash_anywhere: w.era_features.trade_notes_cash_anywhere,
+        // Filled where the spell table and skills are: `HudView::shop`.
+        sells_scrolls: false,
+        new_spells: Vec::new(),
     }
 }
 

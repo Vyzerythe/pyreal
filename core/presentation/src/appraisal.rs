@@ -1523,6 +1523,16 @@ pub fn magic_info_lines(p: &AppraisalView) -> Vec<(String, bool)> {
     magic_info_lines_for(p, crate::DisplayVariant::Modern)
 }
 
+/// The line over a spell scroll's details saying whether the character knows its spell.
+#[must_use]
+pub const fn scroll_spell_line(p: &AppraisalView) -> Option<&'static str> {
+    match p.spell_known {
+        Some(true) => Some("You already know this spell."),
+        Some(false) => Some("You do not know this spell yet."),
+        None => None,
+    }
+}
+
 fn magic_info_lines_for(p: &AppraisalView, variant: crate::DisplayVariant) -> Vec<(String, bool)> {
     let m = &p.magic;
     // Use the same no-spell-book gate as the short block.
@@ -5202,5 +5212,39 @@ mod review_text_tests {
                 .collect::<Vec<_>>(),
             ["You must be of Allegiance Rank 1 or greater to use this item."]
         );
+    }
+}
+
+#[cfg(test)]
+mod scroll_spell_tests {
+    use super::*;
+
+    #[test]
+    fn a_scroll_s_line_says_whether_the_character_knows_its_spell() {
+        let line = |known| {
+            scroll_spell_line(&AppraisalView {
+                spell_known: known,
+                ..AppraisalView::default()
+            })
+        };
+        assert_eq!(line(Some(true)), Some("You already know this spell."));
+        assert_eq!(line(Some(false)), Some("You do not know this spell yet."));
+        assert_eq!(
+            line(None),
+            None,
+            "not a scroll, or the book is not known yet"
+        );
+    }
+
+    #[test]
+    fn the_line_is_not_one_of_the_description_s_blocks() {
+        let p = AppraisalView {
+            success: true,
+            spell_known: Some(true),
+            ..AppraisalView::default()
+        };
+        assert!(item_description_runs(&p)
+            .iter()
+            .all(|r| !r.text.contains("this spell")));
     }
 }

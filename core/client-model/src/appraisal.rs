@@ -181,6 +181,29 @@ pub struct AppraisalCache {
     /// cleared by that object's `0x00C9` or by a cancel. Raising it from none puts the busy
     /// cursor up and clearing it takes it down, so it is the busy cursor's half of an examine.
     pub awaiting_answer: Option<ObjectId>,
+    /// Where each cached profile came from and whether its object has changed since.
+    origins: BTreeMap<ObjectId, Origin>,
+    /// The ids a kept answer was offered for this session: each is offered once.
+    offered: std::collections::BTreeSet<ObjectId>,
+    /// Each answer's object description as it was when the answer came.
+    stamps: BTreeMap<ObjectId, crate::appraisal_store::Stamp>,
+    /// The answers kept between sessions.
+    pub kept: crate::appraisal_store::AppraisalStore,
+}
+
+/// Where a cached profile came from.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct Origin {
+    /// It was kept from an earlier session and has not been asked about since.
+    pub remembered: bool,
+    /// When the answer came, in seconds since 1970 (0 when the clock was not known).
+    pub assessed: u64,
+    /// The object changed after the answer came: a property, its stack, its owner, a spell cast
+    /// on it.
+    pub changed: bool,
+    /// A kept answer whose first look this session should ask again
+    /// ([`crate::appraisal_store::Kept::worth_asking_again`]).
+    pub ask_again: bool,
 }
 
 impl AppraisalCache {
@@ -194,6 +217,60 @@ impl AppraisalCache {
         self.profiles.insert(id, p);
         self.delivered += 1;
         self.deliveries.insert(id, self.delivered);
+        self.origins.insert(
+            id,
+            Origin {
+                assessed: self.kept.wall,
+                ..Origin::default()
+            },
+        );
+    }
+
+    /// Where the cached profile for `id` came from.
+    #[must_use]
+    pub fn origin(&self, id: ObjectId) -> Option<Origin> {
+        self.origins.get(&id).copied()
+    }
+
+    /// A kept answer for `id`, whose description is now `stamp`: cached as a delivery of its own
+    /// when it is about this same item, and dropped when it is not. Each id is offered once a
+    /// session, and never over an answer that came this session. Whether it was cached.
+    pub fn offer_kept(&mut self, id: ObjectId, stamp: &crate::appraisal_store::Stamp) -> bool {
+        if self.profiles.contains_key(&id) || !self.kept.entries.contains_key(&id) {
+            return false;
+        }
+        if !self.offered.insert(id) {
+            return false;
+        }
+        let Some(k) = self.kept.entries.get(&id) else {
+            return false;
+        };
+        if k.stamp != *stamp {
+            self.kept.forget(id);
+            return false;
+        }
+        let origin = Origin {
+            remembered: true,
+            assessed: k.assessed,
+            changed: false,
+            ask_again: k.worth_asking_again(self.kept.wall),
+        };
+        let p = k.profile.clone();
+        self.stamps.insert(id, stamp.clone());
+        self.profiles.insert(id, p);
+        self.delivered += 1;
+        self.deliveries.insert(id, self.delivered);
+        self.origins.insert(id, origin);
+        true
+    }
+
+    /// `id` changed after its answer came: the answer is marked so, and is no longer kept for
+    /// the next session until it is asked about again.
+    pub fn changed(&mut self, id: ObjectId) {
+        if let Some(o) = self.origins.get_mut(&id) {
+            o.changed = true;
+        }
+        self.kept.forget(id);
     }
 
     /// Which delivery the cached profile for `id` came in on, or 0 for an object never appraised.
@@ -206,6 +283,8 @@ impl AppraisalCache {
     pub fn clear(&mut self, id: ObjectId) {
         self.profiles.remove(&id);
         self.deliveries.remove(&id);
+        self.origins.remove(&id);
+        self.stamps.remove(&id);
     }
 
     /// The examination window's per-frame poll: while in combat mode and with a creature or character
@@ -352,8 +431,173 @@ impl World {
             self.appraisal.awaiting_answer = None;
             self.magic.busy_count = self.magic.busy_count.saturating_sub(1);
         }
+        let stamp = self
+            .tables
+            .weenies
+            .get(id)
+            .map(|w| crate::appraisal_store::Stamp::of(&w.pwd));
+        if let Some(stamp) = &stamp {
+            let place = self.keeping_place(id);
+            self.appraisal.kept.keep(id, stamp.clone(), place, &p);
+        }
         self.appraisal.set(id, p);
+        match stamp {
+            Some(s) => self.appraisal.stamps.insert(id, s),
+            None => self.appraisal.stamps.remove(&id),
+        };
         out.emit(Notice::AppraisalReady(id));
+    }
+
+    /// The kept answers of the character now in the world, from its file's `bytes` (`None` for no
+    /// file yet), to be written back to `file`. Each is offered to the objects already known.
+    pub fn load_kept_appraisals(
+        &mut self,
+        file: std::path::PathBuf,
+        bytes: Option<&[u8]>,
+        wall: u64,
+        now: f64,
+    ) {
+        let kept = &mut self.appraisal.kept;
+        kept.file = Some(file);
+        kept.wall = wall;
+        kept.now = now;
+        kept.entries = bytes
+            .map(crate::appraisal_store::AppraisalStore::parse)
+            .unwrap_or_default();
+        kept.unsaved_since = None;
+        if kept.prune(wall) {
+            kept.unsaved_since = Some(now);
+        }
+        let known: Vec<(ObjectId, crate::appraisal_store::Stamp)> = self
+            .tables
+            .weenies
+            .iter()
+            .map(|(id, w)| (id, crate::appraisal_store::Stamp::of(&w.pwd)))
+            .collect();
+        for (id, stamp) in known {
+            self.appraisal.offer_kept(id, &stamp);
+        }
+    }
+
+    /// The kept answers' file bytes, once the objects in view are marked seen and the answers past
+    /// their time dropped.
+    pub fn kept_appraisals_bytes(&mut self) -> Vec<u8> {
+        let wall = self.appraisal.kept.wall;
+        let ids: Vec<ObjectId> = self.appraisal.kept.entries.keys().copied().collect();
+        for id in ids {
+            if !self.tables.weenies.contains_key(id) {
+                continue;
+            }
+            let place = self.keeping_place(id);
+            if let Some(k) = self.appraisal.kept.entries.get_mut(&id) {
+                k.seen = wall;
+                k.place = place;
+            }
+        }
+        self.appraisal.kept.prune(wall);
+        self.appraisal.kept.unsaved_since = None;
+        self.appraisal.kept.to_bytes()
+    }
+
+    /// The character is leaving the world: its kept answers are left to be written, with the
+    /// objects in view marked seen, and nothing more is kept until the next character's are read.
+    pub fn close_kept_appraisals(&mut self) {
+        let Some(file) = self.appraisal.kept.file.clone() else {
+            return;
+        };
+        let bytes = self.kept_appraisals_bytes();
+        let kept = &mut self.appraisal.kept;
+        kept.pending = Some((file, bytes));
+        kept.file = None;
+        kept.entries.clear();
+    }
+
+    /// Where `id` is, for how long its answer is kept: carried by the character, somewhere it
+    /// comes back to (a chest, storage, a hook, another character), or passing by (a corpse, the
+    /// ground, a vendor's stock, a monster).
+    #[must_use]
+    pub fn keeping_place(&self, id: ObjectId) -> crate::appraisal_store::Place {
+        use crate::appraisal_store::Place;
+        let top = self.top_owner(id);
+        if self.player.is_some_and(|p| p == top) {
+            return Place::Carried;
+        }
+        if top == id || self.shop.vendor_id == Some(top) {
+            return Place::Passing;
+        }
+        match self.tables.weenies.get(top) {
+            Some(w) if w.is_corpse() => Place::Passing,
+            Some(w) if w.is_creature() && !w.is_player() => Place::Passing,
+            Some(_) => Place::Kept,
+            None => Place::Passing,
+        }
+    }
+
+    /// `id` came to a new owner (picked up, looted, given, traded): its answer still holds, and is
+    /// kept for its new place, except that an item leaving the character's inventory is no longer
+    /// kept.
+    pub(crate) fn appraised_object_moved(&mut self, id: ObjectId, owner_before: ObjectId) {
+        if self.player.is_some_and(|p| p == owner_before) {
+            self.appraisal.kept.forget(id);
+            return;
+        }
+        let place = self.keeping_place(id);
+        let wall = self.appraisal.kept.wall;
+        if let Some(k) = self.appraisal.kept.entries.get_mut(&id) {
+            k.place = place;
+            k.seen = wall;
+        }
+    }
+
+    /// The server removed `id`: an item the character carried has left its inventory (sold,
+    /// used up, merged into a stack), so its answer is no longer kept.
+    pub(crate) fn appraised_object_removed(&mut self, id: ObjectId) {
+        if Some(id) != self.player && self.is_owned_by_player(id) {
+            self.appraisal.kept.forget(id);
+        }
+    }
+
+    /// The object at the top of `id`'s chain of containers and wielders.
+    #[must_use]
+    pub fn top_owner(&self, id: ObjectId) -> ObjectId {
+        let mut cur = id;
+        for _ in 0..32 {
+            let Some(w) = self.tables.weenies.get(cur) else {
+                break;
+            };
+            match (w.pwd.container_id, w.pwd.wielder_id) {
+                (Some(c), _) if c.0 != 0 => cur = c,
+                (_, Some(x)) if x.0 != 0 => cur = x,
+                _ => break,
+            }
+        }
+        cur
+    }
+
+    /// `id`'s description came: an answer about it is marked changed when the description is not
+    /// the one it had when the answer came, and a kept answer is offered when there is none.
+    pub(crate) fn follow_appraisal_desc(&mut self, id: ObjectId) {
+        let Some(stamp) = self
+            .tables
+            .weenies
+            .get(id)
+            .map(|w| crate::appraisal_store::Stamp::of(&w.pwd))
+        else {
+            return;
+        };
+        if self.appraisal.get(id).is_none() {
+            self.appraisal.offer_kept(id, &stamp);
+        } else if self.appraisal.stamps.get(&id).is_some_and(|s| *s != stamp) {
+            self.appraisal.changed(id);
+        }
+    }
+
+    /// A message changed `id` (a property, its stack, its owner, a spell cast at it): an answer
+    /// about it is marked changed.
+    pub(crate) fn appraised_object_changed(&mut self, id: ObjectId) {
+        if Some(id) != self.player && self.appraisal.get(id).is_some() {
+            self.appraisal.changed(id);
+        }
     }
 }
 

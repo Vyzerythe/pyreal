@@ -95,6 +95,8 @@ pub struct ObjectSnapshot {
     pub slot_decoration: Option<SlotDecoration>,
     /// [`GameView::equip_locations`].
     pub equip_locations: u32,
+    /// [`GameView::ammo_type`].
+    pub ammo_type: u16,
     /// [`GameView::item_attuned`].
     pub attuned: bool,
     /// [`GameView::sell_safety`].
@@ -118,6 +120,8 @@ pub struct SpellSnapshot {
     pub known: bool,
     /// [`GameView::spell_examine`].
     pub examine: Option<SpellExamineView>,
+    /// [`GameView::spell_unready`].
+    pub unready: Option<crate::spellbook::SpellUnready>,
 }
 
 /// An owned [`GameView`], taken once per frame. See the module header.
@@ -373,6 +377,7 @@ impl GameSnapshot {
                     selection_query_facts: view.selection_query_facts(id),
                     slot_decoration: view.slot_decoration(id),
                     equip_locations: view.equip_locations(id),
+                    ammo_type: view.ammo_type(id),
                     attuned: view.item_attuned(id),
                     sell_safety: view.sell_safety(id),
                     appraisal: view.appraisal(id),
@@ -393,6 +398,7 @@ impl GameSnapshot {
                 entry: view.spell(sid),
                 known: view.is_spell_known(sid),
                 examine: view.spell_examine(sid),
+                unready: view.spell_unready(sid),
             });
         }
 
@@ -654,6 +660,9 @@ impl GameView for GameSnapshot {
     fn spell_examine(&self, spell_id: u32) -> Option<SpellExamineView> {
         self.spells.get(&spell_id)?.examine.clone()
     }
+    fn spell_unready(&self, spell_id: u32) -> Option<crate::spellbook::SpellUnready> {
+        self.spells.get(&spell_id)?.unready.clone()
+    }
     fn component_is_owned(&self, scid: u32) -> bool {
         self.components.get(&scid).copied().unwrap_or(false)
     }
@@ -707,6 +716,9 @@ impl GameView for GameSnapshot {
     }
     fn equip_locations(&self, id: ObjectId) -> u32 {
         self.object(id).map_or(0, |o| o.equip_locations)
+    }
+    fn ammo_type(&self, id: ObjectId) -> u16 {
+        self.object(id).map_or(0, |o| o.ammo_type)
     }
     fn item_attuned(&self, id: ObjectId) -> bool {
         self.object(id).is_some_and(|o| o.attuned)

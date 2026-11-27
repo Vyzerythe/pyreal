@@ -55,6 +55,20 @@ pub trait GameView: std::fmt::Debug {
     fn loot_all_running(&self) -> bool {
         false
     }
+    /// The item run going, if any ([`super::UiRequest::ItemRun`]).
+    fn item_run(&self) -> Option<super::ItemRunProgress> {
+        None
+    }
+    /// The spell scrolls in the packs whose spell the player does not know, one per spell, in
+    /// pack order.
+    fn unknown_scrolls(&self) -> Vec<ObjectId> {
+        Vec::new()
+    }
+    /// How many of the items `by` names the player carries: every stack in the main pack, the
+    /// side packs and worn.
+    fn carried_count(&self, _by: &super::CountBy) -> u32 {
+        0
+    }
     /// The contained-containers list — the **side packs**, which are a
     /// separate ordered list from [`Self::container_contents`] and are what a
     /// `UI_ItemList_IsContainer` list shows.
@@ -378,6 +392,13 @@ pub trait GameView: std::fmt::Debug {
         None
     }
 
+    /// Why the player cannot cast `spell_id` now, for the spell bar to dim it: a component the
+    /// cast would refuse for, or a selected target past the spell's reach. `None` when nothing
+    /// stands in the way, or the host cannot tell.
+    fn spell_unready(&self, _spell_id: u32) -> Option<crate::spellbook::SpellUnready> {
+        None
+    }
+
     /// The component tracker's is-owned test for a formula slot's SCID — whether the
     /// player holds any of that component.
     ///
@@ -518,6 +539,12 @@ pub trait GameView: std::fmt::Debug {
     /// Where the object can be worn or wielded: its valid-locations mask from its description,
     /// `0` for a thing that cannot be (or an object unknown).
     fn equip_locations(&self, _id: ObjectId) -> u32 {
+        0
+    }
+
+    /// The ammunition a missile weapon shoots, or that ammunition is, as its description's
+    /// ammo type says: `0` for a thrown weapon, anything else or an object unknown.
+    fn ammo_type(&self, _id: ObjectId) -> u16 {
         0
     }
 

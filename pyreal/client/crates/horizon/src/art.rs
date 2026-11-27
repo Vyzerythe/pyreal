@@ -217,6 +217,20 @@ fn item_recipe(
     Some((store, recipe))
 }
 
+/// A recipe's icon composed, as pixels.
+fn composed(
+    store: &pyreal_dat::RetailDatStore,
+    recipe: pyreal_ui_logic::icon::IconRecipe,
+) -> Option<Image> {
+    let textures = pyreal_scene::textures::TextureStore::new(store);
+    let d = pyreal_ui_logic::icon::composite(recipe, &|id| textures.icon_data(id).ok())?;
+    Some(Image {
+        width: d.width,
+        height: d.height,
+        bgra: d.levels.into_iter().next()?,
+    })
+}
+
 /// A composed icon, made once per recipe.
 fn composite(
     art: &Art,
@@ -229,21 +243,14 @@ fn composite(
     let tex = match hit {
         Some(t) => t,
         None => {
-            let textures = pyreal_scene::textures::TextureStore::new(store);
-            let data = pyreal_ui_logic::icon::composite(recipe, &|id| textures.icon_data(id).ok());
-            let tex = data.and_then(|d| {
-                let image = Image {
-                    width: d.width,
-                    height: d.height,
-                    bgra: d.levels.into_iter().next()?,
-                };
+            let tex = composed(store, recipe).map(|image| {
                 let (width, height) = (image.width, image.height);
-                Some(TexRef {
+                TexRef {
                     id: art.add_image(image),
                     scale: 1.0,
                     width,
                     height,
-                })
+                }
             });
             ac.composites.lock().ok()?.insert(recipe, tex);
             tex

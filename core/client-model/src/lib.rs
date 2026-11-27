@@ -29,6 +29,7 @@ pub mod allegiance;
 pub mod allegiance_cmd;
 pub mod appraisal;
 pub mod appraisal_model;
+pub mod appraisal_store;
 pub mod attributes;
 pub mod book;
 pub mod chat;

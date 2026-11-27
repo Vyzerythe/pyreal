@@ -2,8 +2,9 @@
 //! asked for and when, what came back, the numbers worth comparing, and how two items' numbers
 //! compare.
 //!
-//! The answers live in the game's appraisal cache; the runtime reads the ones the interface
-//! watches into [`GameState::appraised`]. [`Appraisals`] keeps what was asked, so an item is asked
+//! The answers live in the game's appraisal cache, which keeps them between sessions; the runtime
+//! reads the ones the interface watches into [`GameState::appraised`]. A kept answer is shown at
+//! once and asked about again only when it may be out of date ([`Appraised::out_of_date`]). [`Appraisals`] keeps what was asked, so an item is asked
 //! about once, again only when it changes, and says plainly when an assess failed or no reply
 //! came. Anything that shows an item's details reads it through [`Appraisals::status`].
 
@@ -42,6 +43,17 @@ pub struct Appraised {
     pub detail: Examined,
     /// The numbers worth comparing.
     pub stats: Vec<Stat>,
+    /// The numbers Paste to Chat writes.
+    pub summary: crate::ui::paste_item::Summary,
+    /// The answer was kept from an earlier session and has not been asked about since.
+    pub remembered: bool,
+    /// The item changed after the answer came.
+    pub changed: bool,
+    /// A kept answer the first look this session asks about again: it is old, or about spells
+    /// or a lifespan that run out unseen.
+    pub ask_again: bool,
+    /// For a spell scroll, whether the character knows its spell, as the details were built.
+    pub spell_known: Option<bool>,
 }
 
 impl Appraised {
@@ -54,6 +66,29 @@ impl Appraised {
             success: view.success,
             detail,
             stats: stats_of(view),
+            summary: crate::ui::paste_item::Summary::of(view),
+            remembered: view.remembered,
+            changed: view.changed,
+            ask_again: view.remembered && view.ask_again,
+            spell_known: view.spell_known,
+        }
+    }
+
+    /// Whether the answer should be asked for again when the item is next looked at.
+    #[must_use]
+    pub const fn out_of_date(&self) -> bool {
+        self.changed || self.ask_again
+    }
+
+    /// The plain line a panel shows when these details may be out of date.
+    #[must_use]
+    pub const fn out_of_date_line(&self) -> Option<&'static str> {
+        if self.changed {
+            Some("This item has changed since it was assessed.")
+        } else if self.ask_again {
+            Some("These details are from an earlier visit and may be out of date.")
+        } else {
+            None
         }
     }
 }
@@ -136,8 +171,31 @@ impl Appraisals {
         max_age: f64,
     ) -> bool {
         let look = fingerprint(item);
+        // An answer older than the one seen belongs to another session's count: start afresh.
+        if known.is_some_and(|k| {
+            self.entries
+                .get(&item.id)
+                .is_some_and(|e| k.delivery < e.seen)
+        }) {
+            self.entries.remove(&item.id);
+        }
         let Some(e) = self.entries.get_mut(&item.id) else {
             let entry = match known {
+                // A kept or changed answer is shown at once and asked about once.
+                Some(k) if k.out_of_date() => {
+                    let mut e = Entry {
+                        look,
+                        asked: None,
+                        after: k.delivery,
+                        answered: true,
+                        seen: k.delivery,
+                        seen_at: now,
+                        refreshing: false,
+                    };
+                    e.ask_again(now);
+                    self.entries.insert(item.id, e);
+                    return true;
+                }
                 Some(k) => Entry {
                     look,
                     asked: None,
@@ -179,7 +237,9 @@ impl Appraisals {
                 e.seen = k.delivery;
                 e.seen_at = now;
             }
-            if now - e.seen_at < max_age {
+            // The item changed after this answer: asked again, no sooner than an unanswered ask.
+            let changed = k.out_of_date() && e.asked.is_none_or(|t| now - t >= ASK_AGAIN_AFTER);
+            if !changed && now - e.seen_at < max_age {
                 return false;
             }
             e.ask_again(now);
@@ -202,7 +262,11 @@ impl Appraisals {
     /// not shown: it waits for the new one.
     #[must_use]
     pub fn status<'a>(&self, id: ObjectId, known: Option<&'a Appraised>, now: f64) -> Status<'a> {
-        let Some(e) = self.entries.get(&id) else {
+        let Some(e) = self
+            .entries
+            .get(&id)
+            .filter(|e| known.is_none_or(|k| k.delivery >= e.seen))
+        else {
             return known.map_or(Status::Unknown, Status::of);
         };
         if let Some(k) = known.filter(|k| k.delivery > e.after || e.refreshing) {
@@ -1007,6 +1071,105 @@ mod tests {
             success,
             ..Appraised::default()
         }
+    }
+
+    #[test]
+    fn a_kept_answer_shows_at_once_and_is_asked_about_only_when_it_may_be_out_of_date() {
+        let mut book = Appraisals::default();
+        let sword = item(1, 1);
+        let kept = Appraised {
+            remembered: true,
+            ..answer(1, 3, true)
+        };
+        assert!(!book.want(&sword, Some(&kept), 0.0), "trusted: no ask");
+        assert_eq!(
+            book.status(sword.id, Some(&kept), 0.0),
+            Status::Ready(&kept)
+        );
+        assert_eq!(kept.out_of_date_line(), None);
+
+        let ring = item(2, 1);
+        let old = Appraised {
+            remembered: true,
+            ask_again: true,
+            ..answer(2, 4, true)
+        };
+        assert!(
+            book.want(&ring, Some(&old), 0.0),
+            "old or enchanted: asked once"
+        );
+        assert_eq!(
+            book.status(ring.id, Some(&old), 0.1),
+            Status::Ready(&old),
+            "and shown while the new answer comes"
+        );
+        assert!(old.out_of_date_line().is_some());
+        assert!(!book.want(&ring, Some(&old), 1.0), "not asked twice");
+        let new = answer(2, 8, true);
+        assert!(!book.want(&ring, Some(&new), 2.0));
+        assert_eq!(book.status(ring.id, Some(&new), 2.0), Status::Ready(&new));
+        assert_eq!(new.out_of_date_line(), None);
+    }
+
+    #[test]
+    fn an_answer_from_a_count_that_started_again_is_shown_and_not_waited_on() {
+        let mut book = Appraisals::default();
+        let sword = item(1, 1);
+        assert!(book.want(&sword, None, 0.0));
+        let a = answer(1, 40, true);
+        assert!(!book.want(&sword, Some(&a), 1.0));
+        // Another character's session counts its answers from the start again.
+        let kept = Appraised {
+            remembered: true,
+            ..answer(1, 3, true)
+        };
+        assert_eq!(
+            book.status(sword.id, Some(&kept), 2.0),
+            Status::Ready(&kept)
+        );
+        assert!(
+            !book.want(&sword, Some(&kept), 2.0),
+            "a trusted answer, not asked"
+        );
+        assert_eq!(
+            book.status(sword.id, Some(&kept), 3.0),
+            Status::Ready(&kept)
+        );
+    }
+
+    #[test]
+    fn a_changed_answer_is_shown_and_asked_again_no_sooner_than_an_unanswered_one() {
+        let mut book = Appraisals::default();
+        let sword = item(1, 1);
+        let a = answer(1, 3, true);
+        assert!(!book.want(&sword, Some(&a), 0.0));
+        let changed = Appraised {
+            changed: true,
+            ..a.clone()
+        };
+        assert!(
+            book.want(&sword, Some(&changed), 1.0),
+            "the server said it changed"
+        );
+        assert_eq!(
+            book.status(sword.id, Some(&changed), 1.1),
+            Status::Ready(&changed)
+        );
+        assert_eq!(
+            changed.out_of_date_line(),
+            Some("This item has changed since it was assessed.")
+        );
+        assert!(
+            !book.want(&sword, Some(&changed), 2.0),
+            "waiting on the answer"
+        );
+        // The answer came, and the item changed again at once: no ask inside the gap.
+        let b = Appraised {
+            changed: true,
+            ..answer(1, 5, true)
+        };
+        assert!(!book.want(&sword, Some(&b), 3.0));
+        assert!(book.want(&sword, Some(&b), 1.0 + ASK_AGAIN_AFTER));
     }
 
     #[test]

@@ -29,6 +29,8 @@ impl<S: Shell> App<S> {
         use crate::shutdown::{Outcome, Step};
         self.state = AppState::ShuttingDown;
         let mut log = crate::shutdown::CleanupLog::default();
+        // The kept assessments owed a write are written before the session goes.
+        self.service_kept_appraisals(true);
 
         // What the position reporter produced this session, with its denominator.
         // A driven run has to be able to say how many position reports actually left the client,

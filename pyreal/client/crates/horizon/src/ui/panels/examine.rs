@@ -183,6 +183,11 @@ impl Windows {
         let mut lines: Vec<(String, u32, Option<String>)> = Vec::new();
         match e.pane {
             ExaminePane::Item => {
+                // A scroll's known spell first, right under the rule.
+                if let Some((note, c)) = &e.note {
+                    lines.push((note.clone(), run_colour(ctx, *c), None));
+                    lines.push((String::new(), 0, None));
+                }
                 for (i, (run, same_line, colour)) in e.runs.iter().enumerate() {
                     if i > 0 && !same_line {
                         lines.push((String::new(), 0, None));

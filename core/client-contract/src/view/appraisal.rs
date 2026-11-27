@@ -34,6 +34,15 @@ pub struct AppraisalView {
     /// per-frame **pull** tell a new reply from the same one being offered again, which a client
     /// called *by* the reply never has to ask. See the field's own note in `pyreal_client_model::appraisal`.
     pub delivery: u64,
+    /// The answer was kept from an earlier session and has not been asked about since.
+    pub remembered: bool,
+    /// When the answer came, in seconds since 1970 (0 when not known).
+    pub assessed_at: u64,
+    /// The object changed after the answer came, so it may be out of date.
+    pub changed: bool,
+    /// A kept answer old enough, or about something that changes unseen, that the first look this
+    /// session asks again.
+    pub ask_again: bool,
     pub creature: bool,
     pub template: bool,
     pub character_title: bool,
@@ -322,6 +331,9 @@ pub struct AppraisalView {
     /// The two spell blocks' inputs; see [`MagicInfoView`]. The spell book behind it is
     /// decoded by the appraisal profile and cached whole.
     pub magic: MagicInfoView,
+    /// For a spell scroll, whether the player's spellbook holds its spell. `None` for anything
+    /// else, or while the spellbook is not known.
+    pub spell_known: Option<bool>,
 
     // ---- the inscription box -------------------------------------------------------------------
     /// Bit `0x2` of the public-description flags, or the hooked-item inscription rule — the

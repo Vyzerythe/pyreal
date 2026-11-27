@@ -620,6 +620,10 @@ pub struct Hud {
     /// step 7 and `apply_events` in step 3 — and it is `false` before the first `sync`, which is
     /// the state a `Hud` driven straight from a decoded message is in.
     pub player_body: bool,
+    /// The selected object and how near it stands, in metres: the nearer of its flat distance
+    /// and its distance edge to edge, which is the most any server's spell range check allows.
+    /// Taken by `App::sync_hud`; `None` with nothing selected or no body to measure.
+    pub selected_reach: Option<(ObjectId, f32)>,
     /// The player's heading in degrees.
     pub heading: f32,
     /// The final-string notice's queue. Displaying a final string reaches the chat interface during UI use
@@ -906,6 +910,9 @@ fn int_opt(q: &pyreal_client_model::qualities::Qualities, property: u32) -> Opti
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+mod spell_unready_tests;
 
 #[cfg(test)]
 mod spell_charge_tests {

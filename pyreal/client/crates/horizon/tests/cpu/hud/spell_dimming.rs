@@ -1,0 +1,131 @@
+//! A spell bar slot says in its tooltip why its spell cannot be cast, and the setting keeps every
+//! slot lit.
+
+use pyreal_client_contract::spellbook::SpellUnready;
+use pyreal_horizon::options::HorizonOptions;
+use pyreal_horizon::ui::game::{GameState, Spell};
+
+use crate::Harness;
+
+fn spell(id: u32, name: &str) -> Spell {
+    Spell {
+        charge: None,
+        id,
+        name: name.into(),
+        school: 1,
+        level: 1,
+        ac_icon: 0,
+        icon_power: 0,
+        bitfield: 0,
+    }
+}
+
+/// Three spells on the bar: one lacking a component, one whose target is too far, one ready.
+fn bar() -> GameState {
+    GameState {
+        in_world: true,
+        name: "Tester".into(),
+        spells: vec![
+            spell(7, "Flame Bolt I"),
+            spell(8, "Frost Bolt I"),
+            spell(9, "Strength Self I"),
+        ],
+        spell_tabs: vec![vec![7, 8, 9]],
+        spell_unready: [
+            (
+                7,
+                SpellUnready::MissingComponent(Some("Lead Scarab".into())),
+            ),
+            (8, SpellUnready::OutOfRange),
+        ]
+        .into_iter()
+        .collect(),
+        combat_mode: pyreal_client_contract::combat_mode::MAGIC,
+        ..GameState::default()
+    }
+}
+
+/// The tooltip's lines over spell bar slot `i`.
+fn tip_over(h: &mut Harness, state: &GameState, i: usize) -> Vec<String> {
+    use pyreal_horizon::ui::kit::Drop;
+    h.frame(state);
+    let r =
+        h.ui.drops
+            .iter()
+            .find(|(_, d)| *d == Some(Drop::SpellSlot { tab: 0, index: i }))
+            .map(|(r, _)| *r)
+            .expect("the spell slot is on screen");
+    h.move_to(r.x + r.w / 2.0, r.y + r.h / 2.0);
+    h.frame(state);
+    h.ui.hud
+        .shown_tip()
+        .map(|(_, lines)| lines.to_vec())
+        .unwrap_or_default()
+}
+
+#[test]
+fn a_spell_slot_s_tooltip_says_why_it_is_dimmed() {
+    let state = bar();
+    let mut h = Harness::new(HorizonOptions::default());
+    assert_eq!(
+        tip_over(&mut h, &state, 0),
+        ["Spell", "You have no Lead Scarab."]
+    );
+    assert_eq!(
+        tip_over(&mut h, &state, 1),
+        ["Spell", "Your target is out of range."]
+    );
+    assert_eq!(tip_over(&mut h, &state, 2), ["Spell"]);
+}
+
+#[test]
+fn with_dimming_off_a_spell_slot_says_nothing_of_why() {
+    let state = bar();
+    let mut h = Harness::new(HorizonOptions {
+        spell_dimming: false,
+        ..HorizonOptions::default()
+    });
+    // The setting is taken at the foot of the first frame.
+    h.frame(&state);
+    assert_eq!(tip_over(&mut h, &state, 0), ["Spell"]);
+    assert_eq!(tip_over(&mut h, &state, 1), ["Spell"]);
+}
+
+#[test]
+fn the_two_reasons_tint_a_slot_differently() {
+    use pyreal_horizon::ui::hud::{unready_tint, LACKING_TINT, OUT_OF_RANGE_TINT};
+    assert_eq!(
+        unready_tint(&SpellUnready::MissingComponent(None)),
+        LACKING_TINT
+    );
+    assert_eq!(unready_tint(&SpellUnready::OutOfRange), OUT_OF_RANGE_TINT);
+    assert_ne!(LACKING_TINT, OUT_OF_RANGE_TINT);
+    // Out of range keeps the spell's colours at a fifth of their opacity.
+    assert_eq!(OUT_OF_RANGE_TINT & 0x00FF_FFFF, 0x00FF_FFFF);
+    assert_eq!(OUT_OF_RANGE_TINT >> 24, 255 / 5);
+    // A missing component darkens the spell at full opacity, red a little above green and blue.
+    let [a, r, g, b] = LACKING_TINT.to_be_bytes();
+    assert_eq!(a, 255);
+    assert_eq!(g, b);
+    assert!(r > g && r < 128 && r - g <= 64, "{LACKING_TINT:08X}");
+}
+
+/// A spell's tooltip says a missing component in red and a target out of range in yellow, and
+/// its other lines keep the tooltip's own colour.
+#[test]
+fn a_spell_slot_s_tooltip_colours_why_it_is_dimmed() {
+    use pyreal_horizon::ui::hud::{LACKING_TEXT, OUT_OF_RANGE_TEXT};
+    let state = bar();
+    let mut h = Harness::new(HorizonOptions::default());
+    tip_over(&mut h, &state, 0);
+    assert_eq!(h.ui.hud.shown_tip_colours(), [0, LACKING_TEXT]);
+    tip_over(&mut h, &state, 1);
+    assert_eq!(h.ui.hud.shown_tip_colours(), [0, OUT_OF_RANGE_TEXT]);
+    tip_over(&mut h, &state, 2);
+    assert!(h.ui.hud.shown_tip_colours().is_empty());
+    // Red leads in the one, red and green together in the other.
+    let [_, r, g, b] = LACKING_TEXT.to_be_bytes();
+    assert!(r > 200 && g < 128 && b < 128);
+    let [_, r, g, b] = OUT_OF_RANGE_TEXT.to_be_bytes();
+    assert!(r > 200 && g > 200 && b < 128);
+}

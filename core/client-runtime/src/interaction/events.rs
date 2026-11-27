@@ -476,6 +476,18 @@ pub fn apply_events_at_boundary(
             // repeats attacks itself, the attack that is out.
             Opcode::COMMUNICATION_WEENIE_ERROR | Opcode::COMMUNICATION_WEENIE_ERROR_WITH_STRING => {
                 game.note_shard_refusal();
+                // Loot All keeps the once-only refusals, which come before the attempt-failed.
+                let code = if opcode == Opcode::COMMUNICATION_WEENIE_ERROR {
+                    pyreal_protocol::comms::CommunicationWeenieError::read(&mut r)
+                        .map(|m| m.error_type)
+                } else {
+                    pyreal_protocol::comms::CommunicationWeenieErrorWithString::read(&mut r)
+                        .map(|m| m.error_type)
+                };
+                if let Ok(code) = code {
+                    game.note_loot_refusal(code, false);
+                    game.note_read_refusal(code);
+                }
             }
             // Commence-attack handling is the server's acknowledgement that the swing began.
             Opcode::COMBAT_HANDLE_COMMENCE_ATTACK_EVENT => {

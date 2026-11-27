@@ -47,6 +47,31 @@ impl HudView<'_> {
             .find(|(k, _)| *k == hash)
             .and_then(|(_, s)| s.strings.first().cloned())
     }
+
+    /// For a spell scroll, whether the player's book holds its spell: the description's spell,
+    /// else the appraisal's one plain spell. `None` for anything else or before the book is known.
+    fn scroll_spell_known(
+        &self,
+        w: Option<&pyreal_client_model::Weenie>,
+        p: &pyreal_protocol::types::AppraisalProfile,
+    ) -> Option<bool> {
+        let w = w.filter(|w| w.pwd.obj_type & pyreal_rules::weenie::item_type::WRITABLE != 0)?;
+        let spell = w
+            .pwd
+            .spell_id
+            .map(u32::from)
+            .filter(|s| *s != 0)
+            .or_else(|| match p.spell_book.as_deref() {
+                Some([s]) if s & 0x8000_0000 == 0 => Some(*s),
+                _ => None,
+            })?;
+        let book = self.player_desc()?;
+        Some(
+            book.spell_book
+                .as_ref()
+                .is_some_and(|b| b.contains_key(&spell)),
+        )
+    }
 }
 
 impl GameView for HudView<'_> {
@@ -223,6 +248,15 @@ impl GameView for HudView<'_> {
 
     fn loot_all_running(&self) -> bool {
         self.world.loot_all_running()
+    }
+    fn item_run(&self) -> Option<pyreal_client_contract::view::ItemRunProgress> {
+        self.world.item_run_progress()
+    }
+    fn unknown_scrolls(&self) -> Vec<ObjectId> {
+        self.world.unknown_scrolls()
+    }
+    fn carried_count(&self, by: &pyreal_client_contract::view::CountBy) -> u32 {
+        self.world.carried_count(by)
     }
 
     /// The contained side packs.
@@ -503,6 +537,7 @@ impl GameView for HudView<'_> {
                 .map(|id| (id, q.inq_int(id)))
                 .filter(|(_, v)| *v != 0)
                 .collect(),
+            society_ranks: [0x11F, 0x120, 0x121].map(|k| q.inq_int(k)),
             // The client runs the timestamp through `localtime` before
             // `strftime("%c")`, so the born line is in the machine's zone for the **birth**
             // instant — a character created in July reads in daylight time whatever month it is
@@ -587,6 +622,13 @@ impl GameView for HudView<'_> {
             .map_or(0, |w| w.pwd.valid_locations.unwrap_or(0))
     }
 
+    fn ammo_type(&self, id: ObjectId) -> u16 {
+        self.world
+            .weenie(id)
+            .and_then(|w| w.pwd.ammo_type)
+            .unwrap_or(0)
+    }
+
     fn slot_decoration(&self, id: ObjectId) -> Option<pyreal_client_contract::SlotDecoration> {
         /// Public-description flag requiring a pack slot.
         const BF_REQUIRES_PACKSLOT: u32 = 0x0080_0000;
@@ -622,6 +664,7 @@ impl GameView for HudView<'_> {
             // The object's type selects the cell's background tile; without it every filled cell
             // would draw its icon on bare panel art.
             obj_type: w.pwd.obj_type,
+            bitfield: w.pwd.bitfield,
             // The other four icon inputs, which
             // together with `obj_type` are exactly the five fields the icon update
             // compares before it decides to rebuild the composite.
@@ -952,6 +995,58 @@ impl GameView for HudView<'_> {
         })
     }
 
+    /// The cast's own component test first, then the selected target's reach against the
+    /// spell's range. A spell cast on oneself or at no target, one of no range, and a target with
+    /// no body in the world (an item in a pack) are never out of range. The range takes the higher
+    /// of the buffed skill and the skill's base, so it is never shorter than a server's.
+    fn spell_unready(
+        &self,
+        spell_id: u32,
+    ) -> Option<pyreal_client_contract::spellbook::SpellUnready> {
+        use pyreal_client_contract::panels::spell_examine::{
+            skill_for_spell, spell_range, MAGIC_SKILLS,
+        };
+        use pyreal_client_contract::spellbook::SpellUnready;
+        let base = self.hud.spell_table.as_ref()?.spells.get(&spell_id)?;
+        if let Some(scid) = self.world.missing_component(base) {
+            let name = self
+                .hud
+                .component_catalogue
+                .inq_spell_component_base(scid)
+                .map(|b| b.name.clone())
+                .filter(|n| !n.is_empty());
+            return Some(SpellUnready::MissingComponent(name));
+        }
+        if base.bitfield & pyreal_client_model::magic::spell_index::SELF_TARGETED != 0
+            || pyreal_client_model::magic::spell_target_type(base) == 0
+        {
+            return None;
+        }
+        let (target, reach) = self.hud.selected_reach?;
+        if self.world.selected != Some(target) {
+            return None;
+        }
+        let q = self.player_desc()?;
+        let level = |id: u32| {
+            let buffed = self
+                .hud
+                .skill_table
+                .as_ref()
+                .and_then(|t| pyreal_rules::skills::inq_skill(q, t, id, false))
+                .unwrap_or(0);
+            let base = pyreal_rules::skills::inq_skill_level(q, id);
+            i32::try_from(buffed.max(base)).unwrap_or(i32::MAX)
+        };
+        let want = skill_for_spell(base.school);
+        let skill = if want == 0 {
+            MAGIC_SKILLS.iter().map(|s| level(*s)).max().unwrap_or(0)
+        } else {
+            level(want)
+        };
+        let range = spell_range(base.base_range_constant, base.base_range_mod, skill);
+        (range > 0.0 && reach > range).then_some(SpellUnready::OutOfRange)
+    }
+
     /// Test ownership of the component keyed by the row's SCID.
     fn component_is_owned(&self, scid: u32) -> bool {
         self.world.spell_component_is_owned(scid)
@@ -1277,7 +1372,12 @@ impl GameView for HudView<'_> {
     /// `pyreal_client_model::vendor` functions it calls, is [`crate::vendor_view::shop`].
     /// Declared crossing: one line, alongside the identical `allegiance_roster` below.
     fn shop(&self) -> pyreal_client_contract::ShopView {
-        crate::vendor_view::shop(self.world)
+        let mut shop = crate::vendor_view::shop(self.world);
+        if shop.open {
+            (shop.sells_scrolls, shop.new_spells) =
+                crate::scroll_learning::shop_scrolls(self.world, self.hud);
+        }
+        shop
     }
 
     /// The Trade panel's state. The whole of the conversion is [`crate::trade_view::trade`].
@@ -2100,12 +2200,17 @@ impl GameView for HudView<'_> {
         let bits = w.map_or(0, |w| w.pwd.bitfield);
         let hook_flags = p.hook_profile.map_or(0, |h| h.bitfield);
         use pyreal_client_model::appraisal::hook_appraisal as hk;
+        let origin = self.world.appraisal.origin(id).unwrap_or_default();
 
         Some(pyreal_client_contract::AppraisalView {
             launch_wording: self.hud.era.era == pyreal_primitives::EraId::Launch,
             obj_type: w.map_or(0, |w| w.pwd.obj_type),
             wielded: w.is_some_and(|w| w.pwd.wielder_id.is_some()),
             delivery: self.world.appraisal.delivery(id),
+            remembered: origin.remembered,
+            assessed_at: origin.assessed,
+            changed: origin.changed,
+            ask_again: origin.ask_again,
             creature: p.creature_profile.is_some(),
             template: am::inq::string(p, 5).is_some(),
             character_title: am::inq::int(p, 0x105).is_some(),
@@ -2279,6 +2384,7 @@ impl GameView for HudView<'_> {
             resist_lockpick: am::inq::int(p, am::property::RESIST_LOCKPICK),
             special,
             magic,
+            spell_known: self.scroll_spell_known(w, p),
             lockpick_success_percent: am::inq::int(
                 p,
                 am::property::APPRAISAL_LOCKPICK_SUCCESS_PERCENT,
