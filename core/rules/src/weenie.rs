@@ -39,7 +39,8 @@ pub mod item_type {
     pub const CRAFT_COOKING_BASE: u32 = 0x0040_0000;
     pub const VENDOR_GROCER: u32 = 0x0044_6220;
     pub const CRAFT_ALCHEMY_BASE: u32 = 0x0080_0000;
-    pub const CRAFT_FLETCHING_BASE: u32 = 0x0100_0000;
+    /// Bit 25, as the server's item type enum has it; bit 24 is unused.
+    pub const CRAFT_FLETCHING_BASE: u32 = 0x0200_0000;
     pub const CRAFT_ALCHEMY_INTERMEDIATE: u32 = 0x0400_0000;
     pub const CRAFT_FLETCHING_INTERMEDIATE: u32 = 0x0800_0000;
     pub const LIFESTONE: u32 = 0x1000_0000;
@@ -77,6 +78,8 @@ pub mod bitfield {
     /// object-description bit 512 as the vendor flag.
     pub const VENDOR: u32 = 0x0000_0200;
     pub const CORPSE: u32 = 0x0000_2000;
+    /// The server's food flag (`0x8000`), set on things that are food whatever their item type.
+    pub const FOOD: u32 = 0x0000_8000;
     /// `BF_HEALER = 65536` in the retail enum. The healing-kit and remaining-uses appraisal blocks
     /// all
     /// test it as a single-bit check, and it is what makes the identify pane say

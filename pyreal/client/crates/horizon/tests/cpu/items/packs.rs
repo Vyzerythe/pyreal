@@ -594,6 +594,131 @@ fn an_item_whose_cooldown_the_game_still_holds_after_its_time_keeps_the_sweep() 
     assert!(drawn_in(&h, tile, 0x9000_0000));
 }
 
+/// Press the Split Selected key (T), which opens the splitter on the selected stack.
+fn ask_to_split(h: &mut Harness, state: &GameState) {
+    h.input.keys.push(0x54);
+    h.frame(state);
+    h.frame(state);
+}
+
+/// A point on the screen that no open window covers.
+fn bare_ground(h: &Harness) -> (f32, f32) {
+    let windows = h.ui.windows.rects(1.0);
+    [
+        (60.0, 300.0),
+        (900.0, 300.0),
+        (900.0, 600.0),
+        (1500.0, 400.0),
+    ]
+    .into_iter()
+    .find(|(x, y)| windows.iter().all(|(_, r)| !r.contains(*x, *y)))
+    .expect("a point clear of the windows")
+}
+
+/// A stack of 25 gems in the first pack slot and a sack beside it, the gems selected.
+fn gems_and_a_sack() -> GameState {
+    let mut state = carrying(1);
+    state.pack[0] = Item {
+        stack: Some(25),
+        ..item(GEM, "Gem")
+    };
+    selecting(
+        &mut state,
+        GEM,
+        Some(Item {
+            stack: Some(25),
+            ..item(GEM, "Gem")
+        }),
+    );
+    state
+}
+
+/// No splitter shows, and none can be clicked, until the player asks for one.
+#[test]
+fn a_selected_stack_shows_no_splitter_until_the_player_asks_for_one() {
+    let state = gems_and_a_sack();
+    let mut h = open(&state, &[WindowId::Inventory]);
+    let inventory = window(&h, WindowId::Inventory);
+    let none = |requests: &[UiRequest]| {
+        !requests
+            .iter()
+            .any(|r| matches!(r, UiRequest::StackSliderChanged { split, max } if split < max))
+    };
+    let before = click(
+        &mut h,
+        &state,
+        (inventory.x + 66.0, inventory.bottom() - 62.0),
+    );
+    assert!(none(&before), "{before:?}");
+    assert!(h.ui.windows.part_of_stack().is_none());
+    // With the inventory shut, the box right of the parameter bar stays away too.
+    h.ui.windows.close(WindowId::Inventory);
+    h.frame(&state);
+    let r = pyreal_horizon::ui::panels::Windows::ground_split_rect(1.0, (1920.0, 1080.0));
+    let before = click(&mut h, &state, (r.x + 54.0, r.y + 20.0));
+    assert!(none(&before), "{before:?}");
+    // The Split Selected key opens it, on the same stack.
+    ask_to_split(&mut h, &state);
+    assert_eq!(h.ui.windows.part_of_stack(), Some((GEM, 25, 25)));
+    let after = click(&mut h, &state, (r.x + 54.0, r.y + 20.0));
+    assert!(
+        after.contains(&UiRequest::StackSliderChanged { split: 1, max: 25 }),
+        "{after:?}"
+    );
+    // Another stack selected shuts it again.
+    let mut state = state;
+    selecting(
+        &mut state,
+        PILE,
+        Some(Item {
+            stack: Some(40),
+            ..item(PILE, "Pyreal")
+        }),
+    );
+    h.frame(&state);
+    assert!(h.ui.windows.part_of_stack().is_none());
+}
+
+/// A plain drag of a stack to a pack, the ground or a give target moves it whole: no splitter
+/// opens and the game's slider stays at the whole stack.
+#[test]
+fn a_stack_dragged_to_a_pack_the_ground_or_a_give_target_moves_whole_with_no_splitter() {
+    let state = gems_and_a_sack();
+    let tile = |h: &Harness| {
+        centre(
+            zones(
+                h,
+                |t| matches!(t, DropTarget::ItemListSlot { container, index: 0, .. } if *container == ME),
+            )[0],
+        )
+    };
+    for (name, to) in [("a pack", 0), ("the ground, or a creature to give to", 1)] {
+        let mut h = open(&state, &[WindowId::Inventory]);
+        assert!(h.ui.windows.part_of_stack().is_none(), "{name}");
+        let from = tile(&h);
+        let to = if to == 0 {
+            pack_tile(&h, SACK)
+        } else {
+            bare_ground(&h)
+        };
+        let requests = drag(&mut h, &state, from, to);
+        assert!(
+            !requests.iter().any(|r| matches!(
+                r,
+                UiRequest::StackSliderChanged { split, max } if split < max
+            )),
+            "{name}: {requests:?}"
+        );
+        assert!(
+            requests
+                .iter()
+                .any(|r| matches!(r, UiRequest::DragDrop { item, .. } if *item == GEM)),
+            "{name}: {requests:?}"
+        );
+        assert!(h.ui.windows.part_of_stack().is_none(), "{name}");
+    }
+}
+
 #[test]
 fn a_stack_on_the_ground_is_split_on_the_inventory_s_slider() {
     let mut state = carrying(0);
@@ -613,6 +738,7 @@ fn a_stack_on_the_ground_is_split_on_the_inventory_s_slider() {
         "{seeded:?}"
     );
     h.frame(&state);
+    ask_to_split(&mut h, &state);
     // The slider's left end, in the splitter at the inventory's foot.
     let inventory = window(&h, WindowId::Inventory);
     let requests = click(
@@ -640,6 +766,7 @@ fn a_stack_on_the_ground_is_split_under_the_target_bar_while_the_inventory_is_cl
     let mut h = Harness::new(Default::default());
     h.frame(&state);
     h.frame(&state);
+    ask_to_split(&mut h, &state);
     // The slider's left end, in the box right of the parameter bar.
     let r = pyreal_horizon::ui::panels::Windows::ground_split_rect(1.0, (1920.0, 1080.0));
     let requests = click(&mut h, &state, (r.x + 54.0, r.y + 20.0));
@@ -747,6 +874,7 @@ fn part_of_a_stack_dropped_to_sell_or_to_trade_is_split_off_rather_than_sent_who
             });
         }
         let mut h = open(&state, &[WindowId::Inventory]);
+        ask_to_split(&mut h, &state);
         // The slider's left end: a split of one.
         let inventory = window(&h, WindowId::Inventory);
         let slid = click(
@@ -890,4 +1018,83 @@ fn the_loot_all_key_takes_everything_in_the_open_corpse() {
         !asked.iter().any(|r| matches!(r, UiRequest::LootAll(_))),
         "{asked:?}"
     );
+}
+
+#[test]
+fn the_pack_column_shows_the_main_pack_and_the_most_side_packs_without_scrolling() {
+    use pyreal_horizon::ui::panels::MOST_SIDE_PACKS;
+    let state = carrying(MOST_SIDE_PACKS);
+    let mut packs = vec![ME, SACK];
+    packs.extend((1..MOST_SIDE_PACKS).map(|n| ObjectId(0x8000_0100 + u32::try_from(n).unwrap())));
+    let built_in = std::sync::Arc::new(pyreal_horizon::art::Art::new(std::sync::Arc::new(
+        pyreal_horizon::pieces::Pieces::built_in(),
+    )));
+    for own_frame in [true, false] {
+        for pad in [false, true] {
+            for step in pyreal_horizon::scale::STEPS {
+                let (sw, sh) = pyreal_horizon::scale::smallest_window(step);
+                #[allow(clippy::cast_precision_loss)]
+                let screens = [(1920.0 * step, 1080.0 * step), (sw as f32, sh as f32)];
+                for screen in screens {
+                    let what = format!(
+                        "at {}% on {screen:?}, gamepad mode {pad}, own frame {own_frame}",
+                        step * 100.0
+                    );
+                    let mut h = Harness::new(Default::default());
+                    if own_frame {
+                        h.ui = pyreal_horizon::ui::HorizonUi::new(
+                            std::sync::Arc::clone(&built_in),
+                            Default::default(),
+                        );
+                    }
+                    h.ui.options.scale = Some(step);
+                    h.screen = screen;
+                    if pad {
+                        h.input.pad.mode = Some(pyreal_horizon::ui::input::PadHints::World);
+                    }
+                    h.ui.windows.open(WindowId::Inventory, -1.0);
+                    h.frame(&state);
+                    h.frame(&state);
+                    let k = h.ui.layout_scale(screen);
+                    let inventory =
+                        h.ui.windows
+                            .rects(k)
+                            .into_iter()
+                            .find(|(w, _)| *w == WindowId::Inventory)
+                            .map(|(_, r)| r)
+                            .expect("the inventory is open");
+                    let tiles = |h: &Harness| -> Vec<Rect> {
+                        packs
+                            .iter()
+                            .map(|pack| {
+                                // The open pack's grid takes drops for it too; its tile is square.
+                                let tile: Vec<Rect> =
+                                    zones(h, |t| *t == DropTarget::Container(*pack))
+                                        .into_iter()
+                                        .filter(|r| (r.w - r.h).abs() < 1.0)
+                                        .collect();
+                                assert_eq!(tile.len(), 1, "{pack:?} has one tile {what}");
+                                tile[0]
+                            })
+                            .collect()
+                    };
+                    let before = tiles(&h);
+                    for t in &before {
+                        assert!(
+                            t.y >= inventory.y && t.bottom() <= inventory.bottom(),
+                            "{t:?} is inside the window {inventory:?} {what}"
+                        );
+                    }
+                    // The wheel over the column moves nothing: there is nothing to scroll to.
+                    let (x, y) = centre(before[0]);
+                    h.move_to(x, y);
+                    for _ in 0..5 {
+                        h.input.wheel = -1.0;
+                        h.frame(&state);
+                    }
+                    assert_eq!(tiles(&h), before, "the column scrolled {what}");
+                }
+            }
+        }
+    }
 }
