@@ -401,6 +401,11 @@ fn fs_tonemap(in: FsIn) -> @location(0) vec4<f32> {
         c = mix(c, vec3<f32>(luma(c)) * vec3<f32>(0.92, 0.96, 1.1), rods);
     }
     c *= e;
+    // The ambience the eye stands in: its saturation and colour, eased off where the light is
+    // bright, so a candle's glow keeps its warmth.
+    let glowing = smoothstep(0.2, 0.8, luma(c));
+    let graded = mix(vec3<f32>(luma(c)), c, frame.ambience_grade.w) * frame.ambience_grade.rgb;
+    c = max(mix(graded, c, glowing), vec3<f32>(0.0));
     // The camera's w names the curve: 0 neutral, 1 ACES, 2 AgX.
     var m: vec3<f32>;
     if (frame.camera.w > 1.5) {

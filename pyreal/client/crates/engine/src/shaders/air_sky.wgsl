@@ -88,5 +88,7 @@ fn aerial(c: vec3<f32>, world: vec3<f32>, dir: vec3<f32>) -> vec3<f32> {
     let t_air = exp(-ext * (max(dist - 80.0, 0.0) * 0.001 * air.eye.y));
     let through = c * t_air + horizon_sky(dir) * (vec3<f32>(1.0) - t_air);
     let t = exp(-haze_depth(dist, world.z - frame.camera.z));
-    return mix(haze_light(dir, 1.0 - exp(-dist / 300.0)), through, t);
+    let hazed = mix(haze_light(dir, 1.0 - exp(-dist / 300.0)), through, t);
+    // The ambience the eye stands in: its own fog over the haze.
+    return mix(hazed, frame.ambience_fog.rgb, 1.0 - exp(-dist * frame.ambience_fog.w));
 }

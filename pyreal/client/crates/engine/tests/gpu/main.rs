@@ -6,6 +6,7 @@ mod bodies;
 mod cards;
 mod cover;
 mod frame;
+mod landmarks;
 mod light;
 mod marks;
 mod overlay_cost;
@@ -18,6 +19,7 @@ mod stacked_blur;
 mod stream;
 mod surfaces;
 mod water;
+mod wet;
 
 use glam::Vec3;
 use pyreal_engine::world::{ground_height, load_area, Area, AssetLoader};
@@ -242,6 +244,53 @@ fn the_ground_is_cut_away_inside_a_holtburg_room() {
     );
 }
 
+/// The Graveyard's Mhoire Armory at 0x482E: its hall runs under the hillside, its ceiling a metre
+/// over the grass at its west end, and no portal shows it from the hill. From a report's camera
+/// there the ground over the hall is drawn whole, cut or not, as retail draws it: no slab of the
+/// hall's ceiling shows through.
+#[test]
+fn the_ground_stays_whole_over_a_hall_no_portal_shows() {
+    let store = pyreal_dat::testing::open_store_or_fail();
+    let region = pyreal_world_data::landblock::load_region(&store).expect("the region");
+    let mut engine = engine();
+    let mut loader = AssetLoader::default();
+    let area = Area {
+        center: 0x482E,
+        radius: 0,
+    };
+    load_area(&mut engine, &mut loader, &store, &region, area);
+    let terrain = loader
+        .terrain_material(&mut engine)
+        .expect("the ground's material");
+    let camera = Camera {
+        position: Vec3::new(7.534_953_6, 76.314_96, 12.363_561),
+        yaw: -1.025_929,
+        pitch: -0.494_999_7,
+        far: 300.0,
+        cell: Some(0x482E_0004),
+        ..Camera::default()
+    };
+    let light = SkyLight::at(&region, 0, 0.5);
+    let ground = |engine: &Engine| {
+        words(engine, engine.renderer.ids_texture())
+            .iter()
+            .filter(|&&m| m == terrain)
+            .count()
+    };
+    engine.renderer.cut_ground = false;
+    engine
+        .render_to_rgba(&camera, &light, (64, 64))
+        .expect("a frame");
+    let whole = ground(&engine);
+    engine.renderer.cut_ground = true;
+    engine
+        .render_to_rgba(&camera, &light, (64, 64))
+        .expect("a frame");
+    let cut = ground(&engine);
+    assert!(whole > 2000, "the hillside fills the frame: {whole}");
+    assert_eq!(cut, whole, "the ground over the hall is cut away");
+}
+
 /// The training dungeon at 0x019E, from the room a report stood in: walls cover the whole frame,
 /// the sky is never drawn, and the portal walk keeps most of the dungeon's rooms out of the draw.
 #[test]
@@ -389,8 +438,9 @@ fn degrade_levels_thin_the_distance() {
     let degraded = engine.renderer.read_cull_stats(&engine.gpu);
     assert_eq!(near.degraded, 0);
     assert!(degraded.degraded > 100, "{degraded:?}");
+    // About half: 0.506 since the uncut ground hides the rooms' unseen objects (0.4998 before).
     assert!(
-        degraded.visible_triangles * 2 < near.visible_triangles,
+        degraded.visible_triangles * 100 < near.visible_triangles * 55,
         "{degraded:?} against {near:?}"
     );
 }

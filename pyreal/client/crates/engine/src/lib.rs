@@ -49,10 +49,12 @@
 
 pub mod above;
 pub mod air;
+pub mod ambience;
 pub mod appear;
 pub mod asset;
 pub mod atmosphere;
 pub mod beacons;
+pub mod beams;
 pub mod body;
 pub mod body_fire;
 pub mod bolts;
@@ -75,15 +77,18 @@ pub mod gates;
 pub mod glow;
 pub mod gpu;
 pub mod graph;
+pub mod ground_blend;
 pub mod ground_tint;
 pub mod heavens;
 pub mod jobs;
 pub mod lamps;
 pub mod land;
+pub mod landmarks;
 pub mod later_models;
 pub mod later_rooms;
 pub mod materials;
 pub mod metalfx;
+pub mod model_ground;
 pub mod overlay;
 pub mod pack;
 pub mod particles;
@@ -155,6 +160,10 @@ pub struct Engine {
     pub far: Option<far::FarTerrain>,
     /// The region's sky objects, when loaded.
     pub heavens: Option<heavens::Heavens>,
+    /// The art pack's ambiences, and the one the eye stands in.
+    pub ambience: ambience::Ambience,
+    /// The room volumes the ground is cut by.
+    pub(crate) cuts: Vec<world::Cut>,
     /// Every placed object's lamps.
     pub lamps: Vec<lamps::Lamp>,
     /// Where the client's viewer light stands (two metres over the player), render space; the
@@ -165,6 +174,12 @@ pub struct Engine {
     pub bodies: Vec<glam::Vec3>,
     /// Where the shadows stand this frame (their feet, render space): each pools darkness.
     pub umbrae: Vec<glam::Vec3>,
+    /// The placed models' waters the pack names as water ground: the ripples take them for water.
+    pub model_water: Vec<water::ModelWater>,
+    /// The placed models' faces the pack names as land grounds, and the grid of them round the
+    /// eye the cover grows on (where it was laid and how many faces it took; none to lay again).
+    pub model_ground: Vec<model_ground::GroundTri>,
+    model_ground_grid: (Option<(glam::Vec2, usize)>, Vec<f32>, u64),
     /// What the solid objects standing on the land clear of cover this frame: each one's foot
     /// (x, y, render space) and radius ([`cover::clearing_radius`]).
     pub clearings: Vec<glam::Vec3>,
@@ -178,6 +193,8 @@ pub struct Engine {
     pub flames: flames::Flames,
     /// The waterfalls' paths down, walked once ([`falls::Paths`]).
     fall_paths: falls::Paths,
+    /// The falls of retail's emitters the last frame laid, heard as the land's are.
+    pub loud_falls: Vec<falls::Loud>,
     /// The falls modelled ahead of time (the art pack's), drawn where the land is theirs.
     pub fall_models: Vec<falls::FallModel>,
     /// The world from straight above, for the radar ([`above`]), once asked for.
@@ -208,9 +225,14 @@ impl Engine {
             visibility: cells::Visibility::everything(1),
             far: None,
             heavens: None,
+            ambience: ambience::Ambience::default(),
+            cuts: Vec::new(),
             lamps: Vec::new(),
             viewer: None,
             bodies: Vec::new(),
+            model_water: Vec::new(),
+            model_ground: Vec::new(),
+            model_ground_grid: (None, Vec::new(), 0),
             umbrae: Vec::new(),
             clearings: Vec::new(),
             land: None,
@@ -218,10 +240,43 @@ impl Engine {
             particles: particles::Particles::default(),
             flames: flames::Flames::default(),
             fall_paths: falls::Paths::default(),
+            loud_falls: Vec::new(),
             fall_models: Vec::new(),
             above: None,
             land_serial: 0,
         })
+    }
+
+    /// Sets the art pack's ambiences, their shapes read from `store`, and stops drawing the
+    /// emitters they stand in for.
+    pub fn set_ambiences(
+        &mut self,
+        zones: Vec<pyreal_assets::art_pack::ManifestAmbience>,
+        store: &pyreal_dat::RetailDatStore,
+    ) {
+        self.particles.replaced = zones
+            .iter()
+            .flat_map(|z| z.replaces.iter().copied())
+            .collect();
+        let places: Vec<Vec<glam::Vec2>> =
+            zones.iter().map(|z| ambience::places(z, store)).collect();
+        let outlines = zones
+            .iter()
+            .zip(&places)
+            .map(|(z, p)| {
+                if z.outline > 0.0 {
+                    ambience::outline(p, z.outline)
+                } else {
+                    Vec::new()
+                }
+            })
+            .collect();
+        self.ambience = ambience::Ambience {
+            zones,
+            places,
+            outlines,
+            now: None,
+        };
     }
 
     /// Takes the placed world out (instances, ground, rooms, far terrain, lamps, land, particles'
@@ -230,6 +285,7 @@ impl Engine {
     pub fn clear_world(&mut self, loader: &mut world::AssetLoader) {
         self.scene.clear_world();
         loader.clear_world();
+        self.cuts.clear();
         self.cells = cells::CellGraph::default();
         self.visibility = cells::Visibility::everything(1);
         self.far = None;
@@ -253,10 +309,10 @@ impl Engine {
     /// rooms and their cut volumes, lamps, particles, the far terrain and the land field. The
     /// histories that remember where things were (the temporal one, the probes, the water's
     /// ripples, the rays' top level) start again.
-    pub fn translate(&mut self, loader: &mut world::AssetLoader, delta: glam::Vec3) {
+    pub fn translate(&mut self, delta: glam::Vec3) {
         self.scene.translate(delta);
         self.cells.translate(delta);
-        loader.translate_cuts(self, delta);
+        world::translate_cuts(self, delta);
         for l in &mut self.lamps {
             // Its flicker's seed, taken from where it stood, stays its flame's.
             if l.seed == 0 {
@@ -283,6 +339,17 @@ impl Engine {
         for b in self.bodies.iter_mut().chain(&mut self.umbrae) {
             *b += delta;
         }
+        for w in &mut self.model_water {
+            w.min += delta.truncate();
+            w.max += delta.truncate();
+            w.level += delta.z;
+        }
+        for t in &mut self.model_ground {
+            for p in &mut t.at {
+                *p += delta;
+            }
+        }
+        self.model_ground_grid.0 = None;
         for e in &mut self.particles.embers {
             e.at += delta;
         }
@@ -294,13 +361,7 @@ impl Engine {
             f.translate(&self.gpu, delta);
         }
         if let Some(l) = self.land.as_mut() {
-            l.origin += delta.truncate();
-            for f in &mut l.footprints {
-                f.at += delta.truncate();
-            }
-            for c in &mut l.clearings {
-                *c += delta.truncate().extend(0.0).extend(0.0);
-            }
+            l.translate(delta.truncate());
             self.renderer.set_land(&self.gpu, l);
             self.land_serial += 1;
         }
@@ -421,10 +482,54 @@ impl Engine {
                 );
             }
         }
+        // A room cuts the ground, to its building's reach, only while a portal shows it or the eye
+        // stands in it: the ground over a hall no portal shows stays whole, as retail draws the
+        // land over one that rises out of a hillside.
+        {
+            let rects = std::mem::take(&mut self.visibility.rects);
+            let graph = std::mem::take(&mut self.cells);
+            world::write_cut_reaches(self, |slot| {
+                let Some(cell) = graph.cell(slot) else {
+                    return 0.0;
+                };
+                let shown = rects
+                    .get(slot as usize)
+                    .is_some_and(|r| !cells::is_empty(r));
+                let in_it = cell
+                    .volume
+                    .as_ref()
+                    .is_some_and(|v| v.contains(camera.position, 0.5));
+                if shown || in_it {
+                    cell.reach.min(f32::MAX)
+                } else {
+                    0.0
+                }
+            });
+            self.cells = graph;
+            self.visibility.rects = rects;
+        }
         let open_to_sky = self
             .visibility
             .eye_cell
             .is_none_or(|s| self.cells.cell(s).is_some_and(|c| c.seen_outside));
+        // The ambience the eye stands in, outdoors or seeing out: its light and its fog.
+        let now = self.land.as_ref().filter(|_| open_to_sky).and_then(|l| {
+            #[allow(clippy::cast_precision_loss)] // world vertex coordinates
+            let first = glam::Vec2::new(l.first.0 as f32, l.first.1 as f32) * 24.0;
+            let at = first + camera.position.truncate() - l.origin;
+            self.ambience.weigh(at)
+        });
+        if now.is_none() {
+            self.ambience.now = None;
+        }
+        let shaded = now.map(|n| ambience::apply(light, &n));
+        let light = shaded.as_ref().unwrap_or(light);
+        self.renderer.ambience = now;
+        self.renderer.mist_floor = self
+            .land
+            .as_ref()
+            .and_then(|l| l.height_at(camera.position.truncate()))
+            .unwrap_or(camera.position.z - 2.0);
         // Whether cell slot `cell` is seen this frame (nought: the outdoors).
         let rects = &self.visibility.rects;
         let outside = self.visibility.outside();
@@ -517,7 +622,7 @@ impl Engine {
             self.renderer.lamp_reach,
         );
         // The probes' lamps: the same, wherever the eye looks, so turning it does not relight them.
-        let probe_lamps = crate::lamps::probe_lamps(
+        let mut probe_lamps = crate::lamps::probe_lamps(
             crate::lamps::frame_lamps_reaching(
                 &kept,
                 &[],
@@ -566,6 +671,9 @@ impl Engine {
             self.particles.pose(&mut self.scene);
             self.particles
                 .collect(camera.position, &camera.frustum(aspect), seen);
+            if let Some(l) = &self.land {
+                self.particles.lay_beams(|p| l.drawn_offset(p));
+            }
             // A strike of lightning lights its surroundings for a moment.
             frame_lamps.extend(self.particles.flashes.iter().copied());
             frame_lamps.truncate(crate::lamps::MAX_FRAME_LAMPS);
@@ -599,7 +707,7 @@ impl Engine {
         });
         // Room for every piece of every loaded model at once, and the land's own falls.
         let fall_room = crate::falls::fall_room(&self.fall_models);
-        let frame_falls = if self.particles.on {
+        let mut frame_falls = if self.particles.on {
             crate::falls::frame_falls(
                 &mut self.fall_paths,
                 &self.particles,
@@ -623,6 +731,7 @@ impl Engine {
         } else {
             crate::falls::Framed::default()
         };
+        self.loud_falls = std::mem::take(&mut frame_falls.loud);
         // The fountains' jets, into their basins.
         let frame_jets = crate::fountains::frame_jets(
             &self.particles,
@@ -639,7 +748,7 @@ impl Engine {
         frame_lamps.retain(|l| {
             let Some(rooms) =
                 self.cells
-                    .lamp_rooms(l.cell, l.position, l.range, lamps::ROOMS_PER_LAMP)
+                    .lamp_rooms(l.cell, l.position, l.reach(), lamps::ROOMS_PER_LAMP)
             else {
                 lamp_rooms.push((0, 0));
                 return true;
@@ -660,7 +769,38 @@ impl Engine {
             }
             true
         });
+        // The ambience's glow on the lamps, and on the candles' and torches' flames.
+        if let Some(now) = now {
+            for l in frame_lamps
+                .iter_mut()
+                .chain(probe_lamps.iter_mut())
+                .filter(|l| !l.flash)
+            {
+                now.lamp(l);
+            }
+            let tint = now.flame_colour();
+            if tint != 0 {
+                for f in frame_flames.iter_mut().filter(|f| {
+                    f.colour == 0
+                        && matches!(f.kind, flames::FlameKind::Candle | flames::FlameKind::Torch)
+                }) {
+                    f.colour = tint;
+                }
+            }
+        }
         let body_water = self.water_lifts(camera.position);
+        // The models' ground round the eye, laid again as the eye moves on or what stands changes.
+        let eye = camera.position.truncate();
+        let laid = self.model_ground_grid.0;
+        if laid.is_none_or(|(at, n)| {
+            n != self.model_ground.len() || at.distance(eye) > model_ground::MOVE
+        }) {
+            self.model_ground_grid = (
+                Some((eye, self.model_ground.len())),
+                model_ground::grid(&self.model_ground, eye),
+                self.model_ground_grid.2 + 1,
+            );
+        }
         // The snowy land round the eye, worked out again as the eye moves; the bodies' prints.
         let w = &mut self.renderer.weather;
         w.snow_share = match self.land.as_ref() {
@@ -699,6 +839,8 @@ impl Engine {
                 jets: &frame_jets,
                 bodies: &self.bodies,
                 body_water: &body_water,
+                model_water: &self.model_water,
+                model_ground: (self.model_ground_grid.2, &self.model_ground_grid.1),
                 umbrae: &self.umbrae,
                 clearings: &self.clearings,
                 particles: Some(&self.particles),

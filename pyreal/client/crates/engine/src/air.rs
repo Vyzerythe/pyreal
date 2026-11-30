@@ -46,7 +46,7 @@ const THINS: f32 = 60.0;
 /// How forward the sun's light scatters.
 const FORWARD: f32 = 0.55;
 /// The uniform's bytes.
-const PARAMS_SIZE: u64 = 80;
+const PARAMS_SIZE: u64 = 96;
 
 /// The WGSL of the froxels' compute and of the apply pass, after the shared files.
 #[must_use]
@@ -265,7 +265,17 @@ impl Air {
     }
 
     /// Writes this frame's constants: `near` the camera's near plane, `eye_z` its height.
-    pub fn prepare(&mut self, gpu: &Gpu, near: f32, eye_z: f32) {
+    /// `mist` an ambience's mist (its density per metre, height and colour against mid grey) on
+    /// the ground at `floor`.
+    pub fn prepare(
+        &mut self,
+        gpu: &Gpu,
+        near: f32,
+        eye_z: f32,
+        mist: Option<(f32, f32, glam::Vec3)>,
+        floor: f32,
+    ) {
+        let (mist_density, mist_height, mist_colour) = mist.unwrap_or((0.0, 1.0, glam::Vec3::ONE));
         let k = (self.level.clamp(1, 3) - 1) as usize;
         self.frame = self.frame.wrapping_add(1);
         #[allow(clippy::cast_precision_loss)]
@@ -293,8 +303,12 @@ impl Air {
             SHAFT_REACH,
             STREAKS[k],
             LOW_SUN_CLEAR,
-            0.0,
-            0.0,
+            mist_density,
+            floor,
+            mist_colour.x,
+            mist_colour.y,
+            mist_colour.z,
+            mist_height,
         ];
         let bytes: Vec<u8> = words.iter().flat_map(|v| v.to_le_bytes()).collect();
         gpu.queue.write_buffer(&self.params, 0, &bytes);

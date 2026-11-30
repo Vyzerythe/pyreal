@@ -11,8 +11,11 @@ struct AirParams {
     // z near the eye, w how far that reaches, metres.
     shafts: vec4<f32>,
     // x: how strongly the shafts streak from the sun on screen; y: how much thinner the air is
-    // with the sun low by day; zw unused.
+    // with the sun low by day; z: an ambience's mist's density per metre on the ground (0: none);
+    // w: the ground's height under the eye.
     streaks: vec4<f32>,
+    // An ambience's mist: rgb its colour against mid grey; w how high it lies, metres.
+    mist: vec4<f32>,
 }
 
 // The apply pass: the air between the eye and each pixel laid over it.

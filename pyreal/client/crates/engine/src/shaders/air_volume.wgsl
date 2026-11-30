@@ -17,8 +17,11 @@ struct AirParams {
     // z near the eye, w how far that reaches, metres.
     shafts: vec4<f32>,
     // x: how strongly the shafts streak from the sun on screen; y: how much thinner the air is
-    // with the sun low by day; zw unused.
+    // with the sun low by day; z: an ambience's mist's density per metre on the ground (0: none);
+    // w: the ground's height under the eye.
     streaks: vec4<f32>,
+    // An ambience's mist: rgb its colour against mid grey; w how high it lies, metres.
+    mist: vec4<f32>,
 }
 
 // The sky's share in the air at full night: the night dome's light over the night sky's.
@@ -106,14 +109,21 @@ fn froxels(@builtin(global_invocation_id) id: vec3<u32>) {
         let p = h.xyz / h.w;
         let view_dir = normalize(p - eye);
         let thin = exp(-max(p.z - fog.density.w, 0.0) / fog.density.z);
-        let sigma = fog.density.x * thin * clear;
+        let air = fog.density.x * thin * clear;
+        // An ambience's mist, thickest in the hollows below the ground under the eye and thinning
+        // above it.
+        let mist = fog.streaks.z * exp(-max(p.z - fog.streaks.w, 0.0) / fog.mist.w);
+        let sigma = air + mist;
         let ds = far - last;
         let t = exp(-sigma * ds);
         let near = 1.0 - smoothstep(0.5 * fog.shafts.w, fog.shafts.w, d);
         // The shafts' extra light is sent on more narrowly, so it shows toward the sun.
         let cos_t = dot(view_dir, frame.sun_dir.xyz);
         let shafts = (day - 1.0) * near * frame.sun_dir.w / clear * phase(cos_t, SHAFT_FORWARD);
-        let lit = sun * (phase(cos_t, fog.slices.w) + shafts) * air_sun(p, d) * fog.density.y + sky * 0.5;
+        let lit_air = sun * (phase(cos_t, fog.slices.w) + shafts) * air_sun(p, d) * fog.density.y + sky * 0.5;
+        // The mist takes the sun and sky in its own colour, scattered all round.
+        let lit_mist = (sun * 0.0795775 * air_sun(p, d) + sky) * fog.mist.rgb;
+        let lit = (lit_air * air + lit_mist * mist) / max(sigma, 1e-9);
         scattered += through * lit * (1.0 - t);
         through *= t;
         last = far;
