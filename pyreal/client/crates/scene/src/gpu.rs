@@ -593,9 +593,14 @@ struct Opened {
 }
 
 /// Opens the pack at `path`, over `base` when given, logged under `what`.
-fn open_pack(what: &str, path: &Path, base: Option<&EnginePack>) -> Option<Arc<EnginePack>> {
+fn open_pack(
+    what: &str,
+    path: &Path,
+    base: Option<&EnginePack>,
+    added: bool,
+) -> Option<Arc<EnginePack>> {
     let started = std::time::Instant::now();
-    match EnginePack::open_over(path, base.map(|b| &*b.pack)) {
+    match EnginePack::open_over(path, base.map(|b| &*b.pack), added) {
         Ok(p) => {
             tracing::info!(
                 "{what} {} ({}) opened in {:.0} ms",
@@ -1175,6 +1180,13 @@ impl SceneRenderer {
             Some(p) => AssetLoader::with_shared_pack(Arc::clone(p)),
             None => AssetLoader::default(),
         };
+        // The pack's dated stand-ins go by the computer's own calendar.
+        self.loader.today = pyreal_client_runtime::platform::clock::local_date();
+        // The pack's bare-land looks go by the region's snowy ground.
+        self.loader.snowy_types = self
+            .bridge
+            .as_ref()
+            .map(|b| pyreal_engine::weather::snowy_types(&b.region));
         // The player collides with the pack's trees as they are drawn as well as retail's shapes.
         pyreal_world_data::env_cells::set_drawn_trunks(
             self.pack
@@ -1330,7 +1342,7 @@ impl SceneRenderer {
         self.finish_opening();
         let path = path.to_path_buf();
         self.spawn_opening(move || Opened {
-            base: open_pack("base art pack", &path, None),
+            base: open_pack("base art pack", &path, None, false),
             chosen: None,
         });
     }
@@ -1358,7 +1370,7 @@ impl SceneRenderer {
                     tracing::warn!("the art pack would not open: {e}");
                     None
                 }
-                None => open_pack("art pack", &path, opened.base.as_deref()),
+                None => open_pack("art pack", &path, opened.base.as_deref(), true),
             };
             opened
         });
@@ -1581,7 +1593,12 @@ impl SceneRenderer {
                 .map_or_else(Default::default, |l| {
                     let (sin, cos) = pyreal_primitives::num::math::sin_cosf(camera.yaw);
                     let right = glam::Vec2::new(cos, sin);
-                    pyreal_engine::falls::heard(&l.brinks, camera.position, right)
+                    pyreal_engine::falls::heard(
+                        &l.brinks,
+                        &self.engine.loud_falls,
+                        camera.position,
+                        right,
+                    )
                 }),
             &mut self.thunder_due,
             &mut self.last_flash,
@@ -1590,7 +1607,9 @@ impl SceneRenderer {
         let weather = &mut self.engine.renderer.weather;
         weather.falls(fall, storm);
         weather.snowy_types = pyreal_engine::weather::snowy_types(&bridge.region);
+        self.loader.snowy_types = Some(weather.snowy_types);
         weather.soft_types = pyreal_engine::weather::soft_types(&bridge.region);
+        weather.hard_types = pyreal_engine::weather::hard_types(&bridge.region);
         self.engine.renderer.atmosphere.cloud_knobs = crate::bridge::cloud_knobs(&ws.clouds);
         let (year, day, time_of_day) = ws.game_time();
         self.engine.renderer.atmosphere.moon_phases = crate::bridge::moon_phases(
@@ -2471,6 +2490,8 @@ impl SceneRenderer {
         bridge.appear = pyreal_client_contract::options::fade_objects::on();
         // With no window (a capture), each frame waits for its land; a measured flight does not.
         bridge.settle = self.surface.is_none() && self.fly.is_none();
+        // The first land placed takes the bare-land looks too, before a frame's weather sets them.
+        self.loader.snowy_types = Some(pyreal_engine::weather::snowy_types(&bridge.region));
         self.bridge = Some(bridge);
         self.first_pixel = false;
         Ok(())

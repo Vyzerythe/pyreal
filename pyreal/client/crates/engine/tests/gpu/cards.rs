@@ -152,6 +152,8 @@ pub(super) fn tree_pack(tree: DataId) -> pyreal_art_pack::ArtPack {
         occlusion_strength: 0.0,
         alpha_cutoff: None,
         double_sided: false,
+        emissive: 0.0,
+        brew: None,
     };
     let card = bake_parts(
         &[Part {
@@ -190,6 +192,11 @@ pub(super) fn tree_pack(tree: DataId) -> pyreal_art_pack::ArtPack {
             bounds: ([0.0, 0.0, 5.0], 5.2),
             fingerprint: None,
             draws_on: Default::default(),
+            alike: false,
+            least_scale: 0.0,
+            dated: None,
+            bare: false,
+            lights: Vec::new(),
             credit: Default::default(),
         }],
         images: vec![card.colour, card.normal],

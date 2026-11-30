@@ -33,6 +33,10 @@ use crate::asset::texture::{PixelLayout, TexturePixels};
 /// defaults, which the engine treats as missing.
 const FLAT_SIDE: u32 = 4;
 
+/// Where [`EnginePack::dated_look`]'s and [`EnginePack::bare_look`]'s looks begin: a pack model by
+/// its index, past any object's own looks.
+pub const DATED_LOOK: usize = 1 << 24;
+
 /// An open art pack, indexed for the engine.
 #[derive(Debug)]
 pub struct EnginePack {
@@ -46,7 +50,9 @@ impl EnginePack {
     pub fn new(pack: Arc<ArtPack>) -> Self {
         let mut models = HashMap::new();
         for (i, m) in pack.models.iter().enumerate() {
-            models.entry(m.id.0).or_insert(i);
+            if m.dated.is_none() {
+                models.entry(m.id.0).or_insert(i);
+            }
         }
         Self { pack, models }
     }
@@ -78,14 +84,22 @@ impl EnginePack {
         Ok(Self::new(Arc::new(ArtPack::open_path(path)?)))
     }
 
-    /// Opens the pack at `path` drawn over `base` ([`ArtPack::over`]), or alone without one.
+    /// Opens the pack at `path` drawn over `base`, or alone without one: as a pack other than
+    /// the built-in one when `added` ([`ArtPack::over`], [`ArtPack::added_alone`]), else as the
+    /// built-in one ([`ArtPack::over_as_built_in`]).
     ///
     /// # Errors
     /// The pack will not open.
-    pub fn open_over(path: &std::path::Path, base: Option<&ArtPack>) -> Result<Self, String> {
+    pub fn open_over(
+        path: &std::path::Path,
+        base: Option<&ArtPack>,
+        added: bool,
+    ) -> Result<Self, String> {
         let pack = ArtPack::open_path(path)?;
         Ok(Self::new(Arc::new(match base {
-            Some(base) => pack.over(base),
+            Some(base) if added => pack.over(base),
+            Some(base) => pack.over_as_built_in(base),
+            None if added => pack.added_alone(),
             None => pack,
         })))
     }
@@ -94,6 +108,24 @@ impl EnginePack {
     #[must_use]
     pub fn model(&self, id: DataId) -> Option<&PackModel> {
         self.models.get(&id.0).map(|&i| &self.pack.models[i])
+    }
+
+    /// Whether the pack gives retail object `id` lights of its own.
+    #[must_use]
+    pub fn lights(&self, id: DataId) -> bool {
+        self.pack.lights.iter().any(|l| l.object == id)
+    }
+
+    /// The seconds the brew of the pack's model for retail object `id` takes to turn once
+    /// through the rainbow, where it has one that does ([`brew_colour`]).
+    #[must_use]
+    pub fn rainbow(&self, id: DataId) -> Option<f32> {
+        self.model(id)?
+            .lods
+            .first()?
+            .primitives
+            .iter()
+            .find_map(|p| p.material.brew.map(|b| b.rainbow).filter(|&r| r > 0.0))
     }
 
     /// The pack's model drawn in place of retail object `id`, whose fingerprint `record` gives
@@ -109,6 +141,65 @@ impl EnginePack {
         }
         self.pack
             .model_for(id, record)
+            .map(|i| &self.pack.models[i])
+    }
+
+    /// Which of the pack's looks for retail object `id` the object `pick` names is drawn as
+    /// ([`ArtPack::look_of`]); 0 for an object with one look.
+    #[must_use]
+    pub fn look_of(&self, id: DataId, pick: u32) -> usize {
+        match self.pack.looks(id) {
+            0 | 1 => 0,
+            n => ArtPack::look_of(pick, n),
+        }
+    }
+
+    /// The look [`Self::model_for_look`] draws the dated stand-in for object `id`, whose
+    /// fingerprint `record` gives when asked, placed `local` (block metres) in landblock `block`
+    /// on `today` (year, month, day) with, if the pack has one ([`ArtPack::dated_for`]).
+    #[must_use]
+    pub fn dated_look(
+        &self,
+        id: DataId,
+        record: impl FnOnce() -> Option<Fingerprint>,
+        block: u16,
+        local: [f32; 2],
+        today: (i32, u8, u8),
+    ) -> Option<usize> {
+        self.pack
+            .dated_for(id, record, block, local, today)
+            .map(|i| DATED_LOOK + i)
+    }
+
+    /// The look [`Self::model_for_look`] draws object `id`, whose fingerprint `record` gives when
+    /// asked, with where it stands on land without snow, if the pack has one
+    /// ([`ArtPack::bare_for`]).
+    #[must_use]
+    pub fn bare_look(
+        &self,
+        id: DataId,
+        record: impl FnOnce() -> Option<Fingerprint>,
+    ) -> Option<usize> {
+        self.pack.bare_for(id, record).map(|i| DATED_LOOK + i)
+    }
+
+    /// [`Self::model_for`]'s model, or look `look` of it ([`ArtPack::model_for_look`]); a look
+    /// from [`Self::dated_look`] or [`Self::bare_look`] is its stand-in.
+    #[must_use]
+    pub fn model_for_look(
+        &self,
+        id: DataId,
+        record: impl FnOnce() -> Option<Fingerprint>,
+        look: usize,
+    ) -> Option<&PackModel> {
+        if let Some(i) = look.checked_sub(DATED_LOOK) {
+            return self.pack.models.get(i).filter(|m| m.id == id);
+        }
+        if !self.models.contains_key(&id.0) {
+            return None;
+        }
+        self.pack
+            .model_for_look(id, record, look)
             .map(|i| &self.pack.models[i])
     }
 
@@ -588,12 +679,192 @@ pub fn model_material(m: &PackMaterial, foliage: bool) -> (u32, [Option<TextureK
     (f, keys)
 }
 
+/// A brew's own green, which its rainbow turns from.
+const BREW_GREEN: glam::Vec3 = glam::Vec3::new(0.15, 0.85, 0.25);
+
+/// The colour a brew `period` seconds a turn shows at the renderer's `clock`, as its shader turns
+/// its picture ([`hue_turn`] on the same ten-minute wrap), brightest part 1.
+#[must_use]
+pub fn brew_colour(clock: f64, period: f32) -> glam::Vec3 {
+    #[allow(clippy::cast_possible_truncation)] // seconds within ten minutes
+    let t = (clock % 600.0) as f32;
+    let c = hue_turn(BREW_GREEN, std::f32::consts::TAU * t / period.max(1.0));
+    c / c.max_element().max(1e-4)
+}
+
+/// `c` turned `a` radians round the hues, its brightness kept: the brew shader's turn in YIQ.
+#[must_use]
+pub fn hue_turn(c: glam::Vec3, a: f32) -> glam::Vec3 {
+    let y = c.dot(glam::Vec3::new(0.299, 0.587, 0.114));
+    let i = c.dot(glam::Vec3::new(0.596, -0.274, -0.322));
+    let q = c.dot(glam::Vec3::new(0.211, -0.523, 0.312));
+    let (sn, cs) = (
+        pyreal_primitives::num::math::sinf(a),
+        pyreal_primitives::num::math::cosf(a),
+    );
+    let (i, q) = (i * cs - q * sn, i * sn + q * cs);
+    glam::Vec3::new(
+        y + 0.956 * i + 0.621 * q,
+        y - 0.272 * i - 0.647 * q,
+        y - 1.106 * i + 1.703 * q,
+    )
+    .max(glam::Vec3::ZERO)
+}
+
+/// Smoke of colour `own` in the colour `c` of the brew under it: its hue, a little lighter than
+/// its own grey.
+#[must_use]
+pub fn smoke_of(c: glam::Vec3, own: glam::Vec3) -> glam::Vec3 {
+    let light = own.dot(glam::Vec3::new(0.299, 0.587, 0.114));
+    (c * (0.3 + light)).min(glam::Vec3::ONE)
+}
+
+/// A flame in the colour `c` of the brew under it, its heart paler.
+#[must_use]
+pub fn flame_of(c: glam::Vec3) -> glam::Vec3 {
+    c.lerp(glam::Vec3::ONE, 0.25)
+}
+
 #[cfg(test)]
 mod tests {
+    /// A brew's colour starts at its own green, turns through the rainbow and comes round again
+    /// after its period, as the shader's turn on the same clock does.
+    #[test]
+    fn a_brew_turns_once_round_the_rainbow_each_period() {
+        let start = super::brew_colour(0.0, 30.0);
+        assert!(
+            start.y > 0.9 && start.x < 0.5 && start.z < 0.5,
+            "green: {start}"
+        );
+        let again = super::brew_colour(30.0, 30.0);
+        assert!((again - start).length() < 1e-3, "round again: {again}");
+        let wrapped = super::brew_colour(600.0 + 7.0, 30.0);
+        assert!((wrapped - super::brew_colour(7.0, 30.0)).length() < 1e-3);
+        let half = super::brew_colour(15.0, 30.0);
+        assert!(half.y < 0.6, "far from green half way round: {half}");
+        let hues: Vec<_> = (0..6)
+            .map(|k| super::brew_colour(f64::from(k) * 5.0, 30.0))
+            .collect();
+        for c in &hues {
+            assert!(
+                (c.max_element() - 1.0).abs() < 1e-4,
+                "brightest part one: {c}"
+            );
+        }
+        assert!(hues.iter().any(|c| c.x > 0.9) && hues.iter().any(|c| c.z > 0.9));
+    }
+
+    /// Smoke and a flame over a brew take its colour, the smoke a little lighter than its own
+    /// grey and the flame's heart paler.
+    #[test]
+    fn smoke_and_flame_take_the_brews_colour() {
+        let c = glam::Vec3::new(1.0, 0.0, 0.5);
+        let smoke = super::smoke_of(c, glam::Vec3::splat(0.2));
+        assert!(smoke.x > smoke.z && smoke.y.abs() < 1e-6);
+        let flame = super::flame_of(c);
+        assert!(flame.y > 0.2 && flame.x <= 1.0);
+    }
+
     use super::*;
     use pyreal_art_pack::{PackLod, PackMaterial, PackPrimitive, VERTEX_FLOATS};
 
     /// A twelve-sided trunk 3 m tall leaning `lean` metres east a metre, `r` round, as one level.
+    /// A dated look draws its stand-in, which is never one of its id's own looks, and the
+    /// stand-in's own model stays the first look of the id.
+    #[test]
+    fn a_dated_look_draws_its_stand_in() {
+        let mut spruce = leaning_trunk(0.0, 0.5);
+        spruce.id = DataId(0x0200_12FB);
+        let mut tree = spruce.clone();
+        tree.wind = 0.3;
+        tree.dated = Some(pyreal_assets::art_pack::Dated {
+            block: 0x72D2,
+            at: [76.32, 188.14],
+            within: 2.0,
+            from: pyreal_assets::art_pack::Day::Weekday {
+                month: 11,
+                weekday: 3,
+                nth: 4,
+                after: 1,
+            },
+            until: pyreal_assets::art_pack::Day::Date(12, 30),
+        });
+        let pack = EnginePack::new(Arc::new(ArtPack {
+            models: vec![tree, spruce],
+            ..ArtPack::default()
+        }));
+        let id = DataId(0x0200_12FB);
+        let first = pack.model_for_look(id, || None, 0).expect("the spruce");
+        assert_eq!(first.wind, 0.0, "the stand-in is not the id's first model");
+        assert_eq!(pack.look_of(id, 7), 0);
+        // 2026's Thanksgiving is the 26th.
+        assert_eq!(
+            pack.dated_look(id, || None, 0x72D2, [76.0, 188.5], (2026, 11, 26)),
+            None
+        );
+        let look = pack
+            .dated_look(id, || None, 0x72D2, [76.0, 188.5], (2026, 11, 27))
+            .expect("the day after");
+        let drawn = pack
+            .model_for_look(id, || None, look)
+            .expect("the stand-in");
+        assert_eq!(drawn.wind, 0.3);
+        assert!(drawn.dated.is_some());
+    }
+
+    #[test]
+    fn a_bare_look_draws_its_snowless_model() {
+        let mut pine = leaning_trunk(0.0, 0.5);
+        pine.id = DataId(0x0200_0BC9);
+        let mut bare = pine.clone();
+        bare.wind = 0.3;
+        bare.bare = true;
+        let pack = EnginePack::new(Arc::new(ArtPack {
+            models: vec![bare, pine],
+            ..ArtPack::default()
+        }));
+        let id = DataId(0x0200_0BC9);
+        assert_eq!(
+            pack.model_for_look(id, || None, 0).expect("the pine").wind,
+            0.0
+        );
+        let look = pack.bare_look(id, || None).expect("a bare look");
+        assert_eq!(
+            pack.model_for_look(id, || None, look).expect("bare").wind,
+            0.3
+        );
+        assert_eq!(pack.bare_look(DataId(1), || None), None);
+    }
+
+    /// A static of several looks takes one by its block and place in it, and an object of one
+    /// look is left to the placing.
+    #[test]
+    fn a_static_s_look_goes_by_its_block_and_place() {
+        let mut rock = leaning_trunk(0.0, 0.5);
+        rock.id = DataId(0x0200_0100);
+        let mut other = rock.clone();
+        other.alike = true;
+        let loader = crate::world::AssetLoader::with_pack(EnginePack::new(Arc::new(ArtPack {
+            models: vec![rock, other],
+            ..ArtPack::default()
+        })));
+        let id = DataId(0x0200_0100);
+        let looks: Vec<usize> = (0..16)
+            .map(|k| {
+                #[allow(clippy::cast_precision_loss)]
+                let at = glam::Vec3::new(10.0 + k as f32 * 7.3, 50.0, 2.0);
+                loader.standing_look(id, (0x7D, 0x64), at).expect("a look")
+            })
+            .collect();
+        assert!(looks.contains(&0) && looks.contains(&1), "{looks:?}");
+        let at = glam::Vec3::new(10.0, 50.0, 2.0);
+        assert_eq!(
+            loader.standing_look(id, (0x7D, 0x64), at),
+            loader.standing_look(id, (0x7D, 0x64), at)
+        );
+        assert_eq!(loader.standing_look(DataId(1), (0x7D, 0x64), at), None);
+    }
+
     fn leaning_trunk(lean: f32, r: f32) -> PackModel {
         let mut vertices = Vec::new();
         let mut indices = Vec::new();
@@ -638,6 +909,8 @@ mod tests {
                         occlusion_strength: 1.0,
                         alpha_cutoff: None,
                         double_sided: false,
+                        emissive: 0.0,
+                        brew: None,
                     },
                 }],
                 views: None,
@@ -646,6 +919,11 @@ mod tests {
             bounds: ([0.0, 0.0, 1.5], 3.0),
             fingerprint: None,
             draws_on: DrawsOn::Any,
+            alike: false,
+            least_scale: 0.0,
+            dated: None,
+            bare: false,
+            lights: Vec::new(),
             credit: pyreal_assets::art_pack::Credit::default(),
         }
     }

@@ -32,8 +32,8 @@ fn ids_on(line: &str) -> Vec<DataId> {
 
 /// `text`, a manifest, with a fingerprint from `print` (a record's, as
 /// `pyreal_art_pack::fingerprint::of_record` reads it) for each `[[model]]` and `[[material]]`, and
-/// each of their variants, that names none; with `replace`, for every one, in place of what it
-/// names.
+/// each of their variants and looks, that names none; with `replace`, for every one, in place of
+/// what it names.
 ///
 /// # Errors
 /// The manifest written would not read.
@@ -51,7 +51,8 @@ pub fn fingerprint(
         out.push(lines[i].to_owned());
         i += 1;
         let key = match header {
-            "[[model]]" | "[[variant.model]]" => "id",
+            "[[model]]" | "[[variant.model]]" | "[[variant.look]]" | "[[variant.dated]]"
+            | "[[variant.bare]]" => "id",
             "[[material]]" | "[[variant.material]]" => "texture",
             _ => continue,
         };
@@ -196,6 +197,17 @@ author = \"a\"\ntool = \"t\"\nlicense = \"l\"\n";
         assert!(text.contains(
             "[[variant.material]]\ntexture = \"0x05000004\"\nfingerprint = \"picture 64x64 0000000000000004\"\n"
         ));
+    }
+
+    #[test]
+    fn a_look_gets_its_records_fingerprint_as_its_entry_does() {
+        let look = "[[variant.look]]\nid = \"0x02000001\"\nauthor = \"a\"\ntool = \"t\"\nlicense = \"l\"\n\n\
+                    [[variant.look.lod]]\nfile = \"n.gltf\"\n";
+        let (text, report) = fingerprint(&format!("{PACK}\n{look}"), print, false).expect("reads");
+        assert!(text.contains(
+            "[[variant.look]]\nid = \"0x02000001\"\nfingerprint = \"model 0000000000000007\"\n"
+        ));
+        assert_eq!(report.written, 3);
     }
 
     #[test]

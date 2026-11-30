@@ -101,6 +101,8 @@ pub struct BodyFire {
     /// A hearth's ([`hearth`]): the reach of the lamp it flickers with, which stands for its
     /// light, so it brings none of its own.
     pub hearth: Option<f32>,
+    /// Lit by the pack's own lights for its object, which stand for its light: it brings none.
+    pub unlit: bool,
 }
 
 /// A wreath's points round its ring, which hold its fire and throw its sparks; how far under its
@@ -151,6 +153,7 @@ pub fn wreath(
         spin: rate * WREATH_SPIN,
         object,
         hearth: None,
+        unlit: false,
     }
 }
 
@@ -209,6 +212,7 @@ pub fn hearth(
         spin: 0.0,
         object,
         hearth: Some(reach),
+        unlit: false,
     }
 }
 
@@ -283,6 +287,7 @@ pub fn forge(
         spin: 0.0,
         object,
         hearth: Some(reach),
+        unlit: false,
     }
 }
 
@@ -351,6 +356,7 @@ pub fn pit(
         spin: 0.0,
         object,
         hearth: Some(reach),
+        unlit: false,
     }
 }
 
@@ -651,6 +657,7 @@ pub fn gather<'a>(
         spin: spin * 0.35,
         object: 0,
         hearth: None,
+        unlit: false,
     })
 }
 
@@ -844,7 +851,7 @@ pub fn frame(
             point.seed = p.swirl.to_bits();
             point
         }));
-        if lamps.len() < MAX_LAMPS && f.hearth.is_none() {
+        if lamps.len() < MAX_LAMPS && f.hearth.is_none() && !f.unlit {
             // A blue fire lights deeper blue than it burns, so its light on grass is not green.
             let colour = if f.colour.z > f.colour.x {
                 let c = f.colour.powf(5.0);

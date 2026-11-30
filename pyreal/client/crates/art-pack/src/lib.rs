@@ -93,6 +93,10 @@ pub struct PackMaterial {
     pub alpha_cutoff: Option<f32>,
     /// Whether both faces are drawn.
     pub double_sided: bool,
+    /// How brightly it glows in its own colour, 0 to 1 (glTF's `emissiveFactor`).
+    pub emissive: f32,
+    /// A liquid that moves ([`gltf::Brew`]).
+    pub brew: Option<gltf::Brew>,
 }
 
 /// One part of a level of detail: triangles of one material.
@@ -138,6 +142,16 @@ pub struct PackModel {
     pub fingerprint: Option<Fingerprint>,
     /// Which records it is drawn on.
     pub draws_on: DrawsOn,
+    /// Another look for the objects an earlier model of its id draws ([`ArtPack::model_for_look`]).
+    pub alike: bool,
+    /// The least scale a server's object is drawn at in it; 0 for none.
+    pub least_scale: f32,
+    /// The one placed object and the days it stands in for it, for a dated stand-in.
+    pub dated: Option<pyreal_assets::art_pack::Dated>,
+    /// Drawn in place of its id's model for a placed object on land without snow.
+    pub bare: bool,
+    /// A dated stand-in's own lights, for its one object alone.
+    pub lights: Vec<pyreal_assets::art_pack::ManifestLight>,
     /// Who made it, with what, and under which license.
     pub credit: Credit,
 }
@@ -693,6 +707,10 @@ pub struct PackSkin {
     pub clips: Vec<(skin::Slot, usize)>,
     /// Clips for retail animations, by the animation's id.
     pub by_animation: Vec<(DataId, usize)>,
+    /// The weenies whose objects alone it is drawn for; none for every object on the setup.
+    pub weenies: Vec<u32>,
+    /// How it gives as its object moves; none where it holds its shape.
+    pub jiggle: Option<pyreal_assets::art_pack::Jiggle>,
     /// The mesh, its skeleton and its clips.
     pub model: Arc<skin::SkinModel>,
     /// Each primitive's material, its pictures by index into [`ArtPack::images`].
@@ -703,6 +721,44 @@ pub struct PackSkin {
     pub draws_on: DrawsOn,
     /// Who made it, with what, and under which license.
     pub credit: Credit,
+}
+
+/// A creature drawn with its own parts made of something else (`[[variant.matter]]`).
+#[derive(Debug, Clone, PartialEq)]
+pub struct PackMatter {
+    /// The setup whose objects it is for.
+    pub setup: DataId,
+    /// The weenies whose objects alone it is for; none for every object on the setup.
+    pub weenies: Vec<u32>,
+    /// What its surfaces are made of.
+    pub matter: gltf::SkinMatter,
+    /// Who made it, with what, and under which license.
+    pub credit: Credit,
+}
+
+impl PackMatter {
+    fn of(m: &pyreal_assets::art_pack::ManifestMatter) -> Self {
+        Self {
+            setup: m.setup,
+            weenies: m.weenies.clone(),
+            matter: gltf::SkinMatter {
+                colour: m.colour,
+                ..gltf::SkinMatter::of(
+                    |w| match w {
+                        "clear" => m.clear,
+                        "refraction" => m.refraction,
+                        "gloss" => m.gloss,
+                        "glow" => m.glow,
+                        "sparkle" => m.sparkle,
+                        "sugar" => m.sugar,
+                        _ => None,
+                    },
+                    false,
+                )
+            },
+            credit: m.credit.clone(),
+        }
+    }
 }
 
 impl PackSkin {
@@ -758,6 +814,9 @@ pub struct ArtPack {
     pub hash: String,
     /// The models that read.
     pub models: Vec<PackModel>,
+    /// How many of [`Self::models`], from the first, a pack drawn over the built-in one gave:
+    /// no creature is drawn as one of those.
+    pub added: usize,
     /// The pictures the materials name.
     pub images: Vec<Image>,
     /// The ground materials that read, all their pictures one size.
@@ -781,6 +840,10 @@ pub struct ArtPack {
     pub falls: Vec<Arc<Vec<u8>>>,
     /// The bodies it draws in place of setups' parts, in the manifest's order.
     pub skins: Vec<PackSkin>,
+    /// The stretches of land it gives a look of their own.
+    pub ambiences: Vec<pyreal_assets::art_pack::ManifestAmbience>,
+    /// The creatures drawn with their own parts made of something else, in the manifest's order.
+    pub matters: Vec<PackMatter>,
     /// The weenies (class ids) whose objects keep their own parts.
     pub keep: Vec<u32>,
     /// Whether an object that has held a launcher keeps its own parts.
@@ -1216,6 +1279,8 @@ impl ArtPack {
                             occlusion_strength: m.occlusion_strength,
                             alpha_cutoff: m.alpha_cutoff,
                             double_sided: m.double_sided,
+                            emissive: m.emissive,
+                            brew: m.brew,
                         })
                     })();
                     match material {
@@ -1252,6 +1317,11 @@ impl ArtPack {
                 lods: built,
                 fingerprint: entry.fingerprint,
                 draws_on: entry.draws_on,
+                alike: entry.alike,
+                least_scale: entry.least_scale,
+                dated: entry.dated,
+                bare: entry.bare,
+                lights: entry.lights.clone(),
                 credit: entry.credit.clone(),
             });
         }
@@ -1296,6 +1366,8 @@ impl ArtPack {
                         occlusion_strength: m.occlusion_strength,
                         alpha_cutoff: m.alpha_cutoff,
                         double_sided: m.double_sided,
+                        emissive: m.emissive,
+                        brew: m.brew,
                     })
                 })();
                 match made {
@@ -1327,6 +1399,8 @@ impl ArtPack {
                 palettes: entry.palettes.clone(),
                 clips,
                 by_animation,
+                weenies: entry.weenies.clone(),
+                jiggle: entry.jiggle,
                 model: Arc::new(model),
                 materials: mats,
                 fingerprint: entry.fingerprint,
@@ -1404,14 +1478,14 @@ impl ArtPack {
             .collect();
         // Cards for the models with none of their own: read as packed, or worked out here.
         let skip = manifest.ground_cover.iter().map(|c| c.id).collect();
-        let packed_card = |id| match pictures {
-            Pictures::Packed(file) => file.two(&packed::card_key(id)).ok(),
+        let packed_card = |of| match pictures {
+            Pictures::Packed(file) => file.two(&packed::card_key(of)).ok(),
             Pictures::Made => None,
         };
         let made = cards::add_cards(&mut models, &mut images, &skip, &packed_card);
         if let Some(r) = recording.as_deref_mut() {
-            for (id, made) in made {
-                r.pictures.insert(packed::card_key(id), made.to_vec());
+            for (of, made) in made {
+                r.pictures.insert(packed::card_key(of), made.to_vec());
             }
         }
         if models.is_empty() && !manifest.models.is_empty() {
@@ -1722,6 +1796,7 @@ impl ArtPack {
             name: manifest.name,
             serial: next_serial(),
             hash,
+            added: 0,
             models,
             images,
             grounds,
@@ -1734,6 +1809,8 @@ impl ArtPack {
             moons,
             falls,
             skins,
+            ambiences: manifest.ambiences,
+            matters: manifest.matters.iter().map(PackMatter::of).collect(),
             keep: manifest.keep,
             keep_launchers: manifest.keep_launchers,
             problems,
@@ -1752,10 +1829,45 @@ impl ArtPack {
         }
     }
 
+    /// This pack drawn alone in place of the built-in one: no creature is drawn as its models,
+    /// and it gives creatures no bodies, matters or kept weenies.
+    #[must_use]
+    pub fn added_alone(mut self) -> Self {
+        self.added = self.models.len();
+        self.skins.clear();
+        self.matters.clear();
+        self.keep.clear();
+        self.keep_launchers = false;
+        self
+    }
+
+    /// Whether `model`, one of this pack's, came from a pack drawn over the built-in one.
+    #[must_use]
+    pub fn is_added(&self, model: &PackModel) -> bool {
+        self.models[..self.added.min(self.models.len())]
+            .as_ptr_range()
+            .contains(&std::ptr::from_ref(model))
+    }
+
     /// This pack drawn over `base`: its models, materials, grounds, kinds of cover, lights and
     /// moons replace the base's for what they stand for, and what it lacks draws from the base.
+    /// Creatures' bodies, matters and kept weenies are the base's alone, and no creature is
+    /// drawn as one of this pack's models.
     #[must_use]
     pub fn over(&self, base: &Self) -> Self {
+        self.layered(base, false)
+    }
+
+    /// [`Self::over`] for a pack that stands in for the built-in one (a tool's look at the next
+    /// base pack): its creatures' bodies, matters and kept weenies replace the base's too.
+    #[must_use]
+    pub fn over_as_built_in(&self, base: &Self) -> Self {
+        self.layered(base, true)
+    }
+
+    fn layered(&self, base: &Self, built_in: bool) -> Self {
+        let top_skins: &[PackSkin] = if built_in { &self.skins } else { &[] };
+        let top_matters: &[PackMatter] = if built_in { &self.matters } else { &[] };
         let grit_at = self.grits.len();
 
         // The base's models the top lacks, and only the pictures they draw with, after the top's.
@@ -1773,8 +1885,12 @@ impl ArtPack {
                     .and_then(|b| b.fingerprint);
             }
         }
-        let replaced: HashSet<(DataId, Option<Fingerprint>)> =
-            models.iter().map(|m| (m.id, m.fingerprint)).collect();
+        // A dated stand-in or a bare-land look replaces no model: it stands in for some objects.
+        let replaced: HashSet<(DataId, Option<Fingerprint>)> = models
+            .iter()
+            .filter(|m| m.dated.is_none() && !m.bare)
+            .map(|m| (m.id, m.fingerprint))
+            .collect();
         for m in base
             .models
             .iter()
@@ -1801,17 +1917,16 @@ impl ArtPack {
             models.push(m);
         }
 
-        // A setup the top has a body for, for the same record, draws only the top's bodies.
-        let mut skins = self.skins.clone();
-        let bodied: HashSet<(DataId, Option<Fingerprint>)> = self
-            .skins
+        // A top body replaces the base's bodies for the same setup, record and weenies alone.
+        let mut skins = top_skins.to_vec();
+        let bodied: HashSet<(DataId, Option<Fingerprint>, &[u32])> = top_skins
             .iter()
-            .map(|k| (k.setup, k.fingerprint))
+            .map(|k| (k.setup, k.fingerprint, k.weenies.as_slice()))
             .collect();
         for k in base
             .skins
             .iter()
-            .filter(|k| !bodied.contains(&(k.setup, k.fingerprint)))
+            .filter(|k| !bodied.contains(&(k.setup, k.fingerprint, k.weenies.as_slice())))
         {
             let mut k = k.clone();
             for mat in &mut k.materials {
@@ -1832,8 +1947,6 @@ impl ArtPack {
             }
             skins.push(k);
         }
-        let mut keep = self.keep.clone();
-        keep.extend(base.keep.iter().filter(|w| !self.keep.contains(w)));
 
         let mut materials = self.materials.clone();
         let mut records: Vec<Option<MaterialRecord>> = (0..self.materials.len())
@@ -1955,6 +2068,7 @@ impl ArtPack {
             name: self.name.clone(),
             serial: next_serial(),
             hash: format!("{}+{}", self.hash, base.hash),
+            added: if built_in { 0 } else { self.models.len() },
             models,
             images,
             grounds,
@@ -1972,8 +2086,34 @@ impl ArtPack {
             moons,
             falls: self.falls.iter().chain(&base.falls).cloned().collect(),
             skins,
-            keep,
-            keep_launchers: self.keep_launchers || base.keep_launchers,
+            ambiences: self
+                .ambiences
+                .iter()
+                .chain(
+                    base.ambiences
+                        .iter()
+                        .filter(|a| self.ambiences.iter().all(|o| o.name != a.name)),
+                )
+                .cloned()
+                .collect(),
+            // A setup and weenies the top has a matter for take the top's.
+            matters: top_matters
+                .iter()
+                .chain(base.matters.iter().filter(|b| {
+                    top_matters
+                        .iter()
+                        .all(|t| t.setup != b.setup || t.weenies != b.weenies)
+                }))
+                .cloned()
+                .collect(),
+            keep: if built_in {
+                let mut keep = self.keep.clone();
+                keep.extend(base.keep.iter().filter(|w| !self.keep.contains(w)));
+                keep
+            } else {
+                base.keep.clone()
+            },
+            keep_launchers: base.keep_launchers || (built_in && self.keep_launchers),
             problems: self
                 .problems
                 .iter()
@@ -1984,37 +2124,72 @@ impl ArtPack {
         }
     }
 
-    /// The body drawn for an object built on `setup`, whose record's fingerprint `record` gives
-    /// when asked, and whose look lays `palettes`: of the setup's bodies drawn on the record, those
-    /// naming a fingerprint first, and in each the first naming one of the palettes, else one
-    /// naming none.
+    /// The body drawn for an object of weenie `wcid` (0: unknown) built on `setup`, whose record's
+    /// fingerprint `record` gives when asked, and whose look lays `palettes`: chosen from the
+    /// setup's bodies for its weenie, and where none of those is drawn, from those for no weenie.
+    /// Of a set, those drawn on the record, naming a fingerprint first, and in each the first
+    /// naming one of the palettes, else one naming none.
     #[must_use]
     pub fn skin_for(
         &self,
         setup: DataId,
         record: impl FnOnce() -> Option<Fingerprint>,
         palettes: &[DataId],
+        wcid: u32,
     ) -> Option<&PackSkin> {
-        let rows: Vec<&PackSkin> = self.skins.iter().filter(|k| k.setup == setup).collect();
-        if rows.is_empty() {
+        let own: Vec<&PackSkin> = self
+            .skins
+            .iter()
+            .filter(|k| k.setup == setup && wcid != 0 && k.weenies.contains(&wcid))
+            .collect();
+        let general: Vec<&PackSkin> = self
+            .skins
+            .iter()
+            .filter(|k| k.setup == setup && k.weenies.is_empty())
+            .collect();
+        if own.is_empty() && general.is_empty() {
             return None;
         }
-        let known = rows
+        let known = own
             .iter()
+            .chain(&general)
             .any(|k| k.fingerprint.is_some())
             .then(record)
             .flatten();
-        let drawn: Vec<&PackSkin> = rows
-            .into_iter()
-            .filter(|k| k.draws_on.draws(k.fingerprint.as_ref(), known.as_ref()))
-            .collect();
-        [true, false].into_iter().find_map(|printed| {
-            let tier = drawn.iter().filter(|k| k.fingerprint.is_some() == printed);
-            tier.clone()
-                .find(|k| k.palettes.iter().any(|p| palettes.contains(p)))
-                .or_else(|| tier.clone().find(|k| k.palettes.is_empty()))
+        fn pick<'a>(
+            rows: &[&'a PackSkin],
+            known: Option<&Fingerprint>,
+            palettes: &[DataId],
+        ) -> Option<&'a PackSkin> {
+            let drawn: Vec<&PackSkin> = rows
+                .iter()
                 .copied()
-        })
+                .filter(|k| k.draws_on.draws(k.fingerprint.as_ref(), known))
+                .collect();
+            [true, false].into_iter().find_map(|printed| {
+                let tier = drawn.iter().filter(|k| k.fingerprint.is_some() == printed);
+                tier.clone()
+                    .find(|k| k.palettes.iter().any(|p| palettes.contains(p)))
+                    .or_else(|| tier.clone().find(|k| k.palettes.is_empty()))
+                    .copied()
+            })
+        }
+        pick(&own, known.as_ref(), palettes).or_else(|| pick(&general, known.as_ref(), palettes))
+    }
+
+    /// The matter an object of weenie `wcid` built on `setup` is drawn made of, by its place in
+    /// [`Self::matters`]: a row naming the weenie, else one naming none.
+    #[must_use]
+    pub fn matter_for(&self, setup: DataId, wcid: u32) -> Option<usize> {
+        let on = |m: &PackMatter| m.setup == setup;
+        self.matters
+            .iter()
+            .position(|m| on(m) && wcid != 0 && m.weenies.contains(&wcid))
+            .or_else(|| {
+                self.matters
+                    .iter()
+                    .position(|m| on(m) && m.weenies.is_empty())
+            })
     }
 
     /// Whether the pack has a model for `id`.
@@ -2133,10 +2308,102 @@ impl ArtPack {
         id: DataId,
         record: impl FnOnce() -> Option<Fingerprint>,
     ) -> Option<usize> {
+        self.model_for_look(id, record, 0)
+    }
+
+    /// How many looks the pack has for retail object `id`: its first model and those alike to it.
+    #[must_use]
+    pub fn looks(&self, id: DataId) -> usize {
+        let mut models = self
+            .models
+            .iter()
+            .filter(|m| m.id == id && m.dated.is_none() && !m.bare);
+        models
+            .next()
+            .map_or(0, |_| 1 + models.filter(|m| m.alike).count())
+    }
+
+    /// Which of `looks` looks the object `pick` names is drawn as: the same one every time, and
+    /// neighbouring numbers spread over them.
+    #[must_use]
+    pub fn look_of(pick: u32, looks: usize) -> usize {
+        let mut h = pick.wrapping_mul(0x9E37_79B1);
+        h ^= h >> 15;
+        h = h.wrapping_mul(0x85EB_CA6B);
+        h ^= h >> 13;
+        h as usize % looks.max(1)
+    }
+
+    /// [`Self::model_for`]'s model, or look `look` of it: of the models alike to it that are
+    /// drawn on the record, counting it first, wrapping round past the last.
+    #[must_use]
+    pub fn model_for_look(
+        &self,
+        id: DataId,
+        record: impl FnOnce() -> Option<Fingerprint>,
+        look: usize,
+    ) -> Option<usize> {
+        let mut record = Some(record);
+        let mut known: Option<Option<Fingerprint>> = None;
+        let mut found: Vec<usize> = Vec::new();
+        for (i, m) in self.models.iter().enumerate() {
+            // The first model drawn, then only the looks alike to it.
+            if m.id != id || m.dated.is_some() || m.bare || m.alike == found.is_empty() {
+                continue;
+            }
+            if m.fingerprint.is_some() && known.is_none() {
+                known = Some(record.take().and_then(|f| f()));
+            }
+            if m.draws_on
+                .draws(m.fingerprint.as_ref(), known.flatten().as_ref())
+            {
+                found.push(i);
+            }
+        }
+        (!found.is_empty()).then(|| found[look % found.len()])
+    }
+
+    /// The index of the dated stand-in drawn in place of object `id`, whose fingerprint `record`
+    /// gives when asked, placed `local` (block metres) in landblock `block` on `today` (year,
+    /// month, day): the first for that place and day drawn on the record.
+    #[must_use]
+    pub fn dated_for(
+        &self,
+        id: DataId,
+        record: impl FnOnce() -> Option<Fingerprint>,
+        block: u16,
+        local: [f32; 2],
+        (year, month, day): (i32, u8, u8),
+    ) -> Option<usize> {
+        self.first_drawn(id, record, |m| {
+            m.dated
+                .is_some_and(|d| d.stands_for(block, local) && d.on(year, month, day))
+        })
+    }
+
+    /// The index of the look drawn in place of object `id`, whose fingerprint `record` gives when
+    /// asked, where it stands on land without snow: the first bare-land look drawn on the record.
+    #[must_use]
+    pub fn bare_for(
+        &self,
+        id: DataId,
+        record: impl FnOnce() -> Option<Fingerprint>,
+    ) -> Option<usize> {
+        self.first_drawn(id, record, |m| m.bare)
+    }
+
+    /// The first of the models for `id` that `wanted` takes and that is drawn on the record
+    /// `record` gives, asked only when one names a fingerprint.
+    fn first_drawn(
+        &self,
+        id: DataId,
+        record: impl FnOnce() -> Option<Fingerprint>,
+        wanted: impl Fn(&PackModel) -> bool,
+    ) -> Option<usize> {
         let mut record = Some(record);
         let mut known: Option<Option<Fingerprint>> = None;
         self.models.iter().position(|m| {
-            if m.id != id {
+            if m.id != id || !wanted(m) {
                 return false;
             }
             if m.fingerprint.is_some() && known.is_none() {
@@ -2186,6 +2453,257 @@ pub fn lays_over(id: DataId) -> bool {
 mod tests {
     use super::*;
 
+    /// A pack drawn over the built-in one marks its own models, which no creature is drawn as.
+    #[test]
+    fn a_packs_models_over_the_built_in_one_are_marked_added() {
+        let model = |id| PackModel {
+            id: DataId(id),
+            foliage: false,
+            wind: 0.0,
+            lods: Vec::new(),
+            bounds: ([0.0; 3], 0.0),
+            fingerprint: None,
+            draws_on: Default::default(),
+            alike: false,
+            least_scale: 0.0,
+            dated: None,
+            bare: false,
+            lights: Vec::new(),
+            credit: Credit::default(),
+        };
+        let top = ArtPack {
+            models: vec![model(1)],
+            ..ArtPack::default()
+        };
+        let base = ArtPack {
+            models: vec![model(2)],
+            ..ArtPack::default()
+        };
+        let both = top.over(&base);
+        assert_eq!(both.added, 1);
+        assert!(both.is_added(&both.models[0]) && !both.is_added(&both.models[1]));
+        let built_in = top.over_as_built_in(&base);
+        assert!(built_in.models.iter().all(|m| !built_in.is_added(m)));
+        assert!(!top.is_added(&top.models[0]));
+        let alone = top.clone().added_alone();
+        assert!(alone.is_added(&alone.models[0]));
+    }
+
+    /// An object is drawn as one of its looks, the same one every time, and the looks spread.
+    #[test]
+    fn an_object_is_drawn_as_one_of_its_looks() {
+        let model = |id, alike| PackModel {
+            id: DataId(id),
+            foliage: false,
+            wind: 0.0,
+            lods: Vec::new(),
+            bounds: ([0.0; 3], 0.0),
+            fingerprint: None,
+            draws_on: Default::default(),
+            alike,
+            least_scale: 0.0,
+            dated: None,
+            bare: false,
+            lights: Vec::new(),
+            credit: Credit::default(),
+        };
+        let pack = ArtPack {
+            models: vec![
+                model(1, false),
+                model(2, false),
+                model(1, true),
+                model(1, true),
+            ],
+            ..ArtPack::default()
+        };
+        let one = DataId(1);
+        assert_eq!(
+            (
+                pack.looks(one),
+                pack.looks(DataId(2)),
+                pack.looks(DataId(3))
+            ),
+            (3, 1, 0)
+        );
+        let drawn: Vec<_> = (0..4)
+            .filter_map(|k| pack.model_for_look(one, || None, k))
+            .collect();
+        assert_eq!(drawn, [0, 2, 3, 0], "the looks in order, wrapping round");
+        assert_eq!(pack.model_for(one, || None), Some(0));
+        assert_eq!(pack.model_for_look(DataId(2), || None, 2), Some(1));
+        let mut counts = [0; 3];
+        for pick in 0x8000_0000..0x8000_0300 {
+            let look = ArtPack::look_of(pick, 3);
+            assert_eq!(look, ArtPack::look_of(pick, 3));
+            counts[look] += 1;
+        }
+        assert!(counts.iter().all(|&c| c > 200), "{counts:?}");
+    }
+
+    /// A dated stand-in is drawn for its one placed object on its days alone, and is never one
+    /// of its id's looks.
+    #[test]
+    fn a_dated_stand_in_is_drawn_for_its_object_on_its_days() {
+        let model = |dated| PackModel {
+            id: DataId(0x0200_12FB),
+            foliage: false,
+            wind: 0.0,
+            lods: Vec::new(),
+            bounds: ([0.0; 3], 0.0),
+            fingerprint: None,
+            draws_on: Default::default(),
+            alike: false,
+            least_scale: 0.0,
+            dated,
+            bare: false,
+            lights: Vec::new(),
+            credit: Credit::default(),
+        };
+        let december = pyreal_assets::art_pack::Dated {
+            block: 0x72D2,
+            at: [76.32, 188.14],
+            within: 2.0,
+            from: pyreal_assets::art_pack::Day::Date(12, 1),
+            until: pyreal_assets::art_pack::Day::Date(12, 30),
+        };
+        let spruce = DataId(0x0200_12FB);
+        let alone = ArtPack {
+            models: vec![model(Some(december))],
+            ..ArtPack::default()
+        };
+        assert_eq!(
+            (alone.looks(spruce), alone.model_for(spruce, || None)),
+            (0, None)
+        );
+        let pack = ArtPack {
+            models: vec![model(None), model(Some(december))],
+            ..ArtPack::default()
+        };
+        assert_eq!(
+            (pack.looks(spruce), pack.model_for(spruce, || None)),
+            (1, Some(0))
+        );
+        assert_eq!(
+            pack.dated_for(spruce, || None, 0x72D2, [76.5, 188.0], (2026, 12, 15)),
+            Some(1)
+        );
+        assert_eq!(
+            pack.dated_for(spruce, || None, 0x72D2, [76.5, 188.0], (2026, 11, 28)),
+            None,
+            "another day"
+        );
+        assert_eq!(
+            pack.dated_for(spruce, || None, 0x72D2, [90.0, 188.0], (2026, 12, 15)),
+            None,
+            "another spruce"
+        );
+        assert_eq!(
+            pack.dated_for(spruce, || None, 0x72D3, [76.5, 188.0], (2026, 12, 15)),
+            None,
+            "another block"
+        );
+        assert_eq!(
+            pack.dated_for(DataId(1), || None, 0x72D2, [76.5, 188.0], (2026, 12, 15)),
+            None,
+            "another object"
+        );
+    }
+
+    /// A bare-land look is found for its id alone, and is never one of its id's looks.
+    #[test]
+    fn a_bare_land_look_is_found_for_its_id_and_is_no_look() {
+        let model = |bare| PackModel {
+            id: DataId(0x0200_0BC9),
+            foliage: false,
+            wind: 0.0,
+            lods: Vec::new(),
+            bounds: ([0.0; 3], 0.0),
+            fingerprint: None,
+            draws_on: Default::default(),
+            alike: false,
+            least_scale: 0.0,
+            dated: None,
+            bare,
+            lights: Vec::new(),
+            credit: Credit::default(),
+        };
+        let pine = DataId(0x0200_0BC9);
+        let pack = ArtPack {
+            models: vec![model(false), model(true)],
+            ..ArtPack::default()
+        };
+        assert_eq!(
+            (
+                pack.looks(pine),
+                pack.model_for(pine, || None),
+                pack.bare_for(pine, || None)
+            ),
+            (1, Some(0), Some(1))
+        );
+        assert_eq!(pack.bare_for(DataId(1), || None), None);
+    }
+
+    /// A bare-land look or a dated stand-in is drawn only on a record its fingerprint and
+    /// `draws_on` allow, as the id's other entries are: one for each era's record.
+    #[test]
+    fn a_bare_or_dated_look_is_drawn_only_on_the_record_it_was_made_for() {
+        let print = |hex: &str| Fingerprint::parse(&format!("model {hex}"));
+        let (aa, bb) = (print("00000000000000aa"), print("00000000000000bb"));
+        let model = |fingerprint, draws_on, bare, dated| PackModel {
+            id: DataId(0x0200_0BC9),
+            foliage: false,
+            wind: 0.0,
+            lods: Vec::new(),
+            bounds: ([0.0; 3], 0.0),
+            fingerprint,
+            draws_on,
+            alike: false,
+            least_scale: 0.0,
+            dated,
+            bare,
+            lights: Vec::new(),
+            credit: Credit::default(),
+        };
+        let pine = DataId(0x0200_0BC9);
+        let any = DrawsOn::default();
+        let pack = ArtPack {
+            models: vec![
+                model(None, any, false, None),
+                model(aa, any, true, None),
+                model(bb, any, true, None),
+            ],
+            ..ArtPack::default()
+        };
+        assert_eq!(pack.bare_for(pine, || aa), Some(1));
+        assert_eq!(pack.bare_for(pine, || bb), Some(2));
+        assert_eq!(
+            pack.bare_for(pine, || print("00000000000000cc")),
+            None,
+            "a record no bare look was made for"
+        );
+        let none = ArtPack {
+            models: vec![model(None, DrawsOn::Nothing, true, None)],
+            ..ArtPack::default()
+        };
+        assert_eq!(none.bare_for(pine, || None), None);
+        let dated = pyreal_assets::art_pack::Dated {
+            block: 0x72D2,
+            at: [76.32, 188.14],
+            within: 2.0,
+            from: pyreal_assets::art_pack::Day::Date(12, 1),
+            until: pyreal_assets::art_pack::Day::Date(12, 30),
+        };
+        let pack = ArtPack {
+            models: vec![
+                model(aa, any, false, Some(dated)),
+                model(bb, any, false, Some(dated)),
+            ],
+            ..ArtPack::default()
+        };
+        let on = |record| pack.dated_for(pine, || record, 0x72D2, [76.5, 188.0], (2026, 12, 15));
+        assert_eq!((on(aa), on(bb)), (Some(0), Some(1)));
+    }
+
     #[test]
     fn a_pack_over_the_base_replaces_what_it_stands_for() {
         let image = |w| Image {
@@ -2216,6 +2734,8 @@ mod tests {
                         occlusion_strength: 1.0,
                         alpha_cutoff: None,
                         double_sided: false,
+                        emissive: 0.0,
+                        brew: None,
                     },
                 }],
                 views: None,
@@ -2224,6 +2744,11 @@ mod tests {
             bounds: ([0.0; 3], 1.0),
             fingerprint: None,
             draws_on: Default::default(),
+            alike: false,
+            least_scale: 0.0,
+            dated: None,
+            bare: false,
+            lights: Vec::new(),
             credit: Credit::default(),
         };
         let sway = |id, wind| pyreal_assets::art_pack::ManifestSway {
@@ -3214,6 +3739,7 @@ license = "CC0-1.0"
             serial: 0,
             hash: String::new(),
             models: Vec::new(),
+            added: 0,
             images: Vec::new(),
             grounds: Vec::new(),
             materials: Vec::new(),
@@ -3226,6 +3752,8 @@ license = "CC0-1.0"
             moons: Vec::new(),
             falls: Vec::new(),
             skins: Vec::new(),
+            ambiences: Vec::new(),
+            matters: Vec::new(),
             keep: Vec::new(),
             keep_launchers: false,
             problems: Vec::new(),
@@ -3321,7 +3849,7 @@ license = "CC0-1.0"
             .expect("opens");
         assert!(top.problems.is_empty(), "{:?}", top.problems);
         let body = top
-            .skin_for(DataId(0x0200_0001), || None, &[])
+            .skin_for(DataId(0x0200_0001), || None, &[], 0)
             .expect("a body");
         assert_eq!(body.model.rig.parts(), [0]);
         assert_eq!(
@@ -3331,11 +3859,149 @@ license = "CC0-1.0"
         assert_eq!(body.clip_for(skin::Slot::MeleeHigh), Some(1));
         assert_eq!(body.clip_for(skin::Slot::Idle), None);
         let base = ArtPack::open(&manifest("0x02000002", ""), &mut read).expect("opens");
-        let both = top.over(&base);
+        let both = top.over_as_built_in(&base);
         assert_eq!(both.skins.len(), 2);
-        assert!(both.skin_for(DataId(0x0200_0002), || None, &[]).is_some());
+        assert!(both
+            .skin_for(DataId(0x0200_0002), || None, &[], 0)
+            .is_some());
         assert_eq!(both.keep, [7]);
-        let same = top.over(&ArtPack::open(&manifest("0x02000001", ""), &mut read).unwrap());
+        let same =
+            top.over_as_built_in(&ArtPack::open(&manifest("0x02000001", ""), &mut read).unwrap());
         assert_eq!(same.skins.len(), 1, "the top's body wins for its setup");
+        // A pack other than the built-in one gives creatures no bodies or kept weenies.
+        let added = top.over(&base);
+        assert_eq!(added.skins.len(), 1);
+        assert!(added
+            .skin_for(DataId(0x0200_0001), || None, &[], 0)
+            .is_none());
+        assert!(added.keep.is_empty());
+        let alone = top.clone().added_alone();
+        assert!(alone.skins.is_empty() && alone.keep.is_empty());
+    }
+
+    /// A body naming weenies is drawn for their objects alone, ahead of the setup's other body,
+    /// which every other object on the setup takes, and which they take where theirs is not drawn
+    /// on the record; a pack over another replaces only the bodies for the same weenies; and a soft
+    /// body keeps its jiggle.
+    #[test]
+    fn a_body_for_a_weenie_is_drawn_for_its_objects_alone() {
+        let (json, bin) = skin::write_gltf(&skin::sample_body(0.5, [1.0; 4]), "body.bin");
+        let row = |extra: &str| {
+            format!(
+                "\n[[variant.skin]]\nsetup = \"0x02000C77\"\nfile = \"b/body.gltf\"\n{extra}\n\
+                 author = \"a\"\ntool = \"t\"\nlicense = \"CC0-1.0\"\n"
+            )
+        };
+        let manifest = format!(
+            "[pack]\nname = \"Bodies\"\nformat = 1\n{}{}",
+            row(""),
+            row("weenies = [80084]\njiggle = { stiffness = 200 }")
+        );
+        let mut read = |p: &str| match p {
+            "b/body.gltf" => Ok(json.as_bytes().to_vec()),
+            "b/body.bin" => Ok(bin.clone()),
+            other => Err(format!("no {other}")),
+        };
+        let pack = ArtPack::open(&manifest, &mut read).expect("opens");
+        let setup = DataId(0x0200_0C77);
+        let gelatin = pack.skin_for(setup, || None, &[], 80084).expect("its body");
+        assert_eq!(gelatin.weenies, [80084]);
+        assert_eq!(gelatin.jiggle.map(|j| j.stiffness), Some(200.0));
+        for other in [0, 25292] {
+            let body = pack
+                .skin_for(setup, || None, &[], other)
+                .expect("the setup's body");
+            assert!(body.weenies.is_empty() && body.jiggle.is_none());
+        }
+        // A weenie's body made for another era's record leaves the object the setup's body.
+        let era = format!(
+            "[pack]\nname = \"Bodies\"\nformat = 1\n{}{}",
+            row(""),
+            row("weenies = [80084]\nfingerprint = \"model 00000000000000aa\"")
+        );
+        let pack = ArtPack::open(&era, &mut read).expect("opens");
+        let other_era = || Fingerprint::parse("model 00000000000000bb");
+        let body = pack
+            .skin_for(setup, other_era, &[], 80084)
+            .expect("the setup's body");
+        assert!(body.weenies.is_empty());
+        // A pack's body for a weenie, laid over a pack with the setup's body, leaves that body
+        // for every other object on the setup.
+        let head = "[pack]\nname = \"Bodies\"\nformat = 1\n";
+        let top = ArtPack::open(&format!("{head}{}", row("weenies = [80084]")), &mut read)
+            .expect("opens");
+        let base = ArtPack::open(&format!("{head}{}", row("")), &mut read).expect("opens");
+        let both = top.over_as_built_in(&base);
+        assert_eq!(both.skins.len(), 2);
+        assert!(both
+            .skin_for(setup, || None, &[], 25292)
+            .is_some_and(|k| k.weenies.is_empty()));
+        assert_eq!(
+            both.skin_for(setup, || None, &[], 80084)
+                .map(|k| k.weenies.clone()),
+            Some(vec![80084])
+        );
+    }
+
+    /// A matter naming weenies is for their objects alone, ahead of the setup's other matter;
+    /// a pack standing in for the built-in one has its matter stand over the base's for the same
+    /// setup and weenies, and any other pack gives none.
+    #[test]
+    fn a_matter_for_a_weenie_is_for_its_objects_alone() {
+        let open = |rows: &[(&str, f32)]| {
+            let mut text = "[pack]\nname = \"Gummy\"\nformat = 1\n".to_owned();
+            for (who, clear) in rows {
+                text += &format!(
+                    "[[variant.matter]]\nsetup = \"0x02000925\"\n{who}\nclear = {clear}\n\
+                     author = \"a\"\ntool = \"t\"\nlicense = \"CC0-1.0\"\n"
+                );
+            }
+            ArtPack::open(&text, &mut |p: &str| Err(format!("no {p}"))).expect("opens")
+        };
+        let setup = DataId(0x0200_0925);
+        let pack = open(&[("", 0.2), ("weenies = [80082]", 3.0)]);
+        let gummy = pack.matter_for(setup, 80082).expect("its matter");
+        assert_eq!(
+            pack.matters[gummy].matter.clear,
+            Some(1.0),
+            "kept in its range"
+        );
+        assert_eq!(pack.matter_for(setup, 1), Some(0));
+        assert_eq!(pack.matter_for(DataId(0x0200_0926), 80082), None);
+        let top = open(&[("weenies = [80082]", 0.6)]);
+        let clear = |p: &ArtPack| -> Vec<Option<f32>> {
+            p.matters.iter().map(|m| m.matter.clear).collect()
+        };
+        assert_eq!(clear(&top.over_as_built_in(&pack)), [Some(0.6), Some(0.2)]);
+        assert_eq!(
+            clear(&top.over(&pack)),
+            clear(&pack),
+            "a pack other than the built-in one gives creatures no matter"
+        );
+    }
+
+    /// A pack's ambiences come before its base's, and one of the same name stands in for the
+    /// base's.
+    #[test]
+    fn a_packs_ambiences_stand_over_its_bases() {
+        let manifest = |names: &[(&str, &str)]| {
+            let mut text = "[pack]\nname = \"Moods\"\nformat = 1\n".to_owned();
+            for (name, block) in names {
+                text += &format!(
+                    "[[variant.ambience]]\nname = \"{name}\"\nblocks = [\"{block}\"]\n\
+                     author = \"a\"\ntool = \"t\"\nlicense = \"CC0-1.0\"\n"
+                );
+            }
+            ArtPack::open(&text, &mut |p: &str| Err(format!("no {p}"))).expect("opens")
+        };
+        let top = manifest(&[("Gloom", "0x482E")]);
+        let base = manifest(&[("Gloom", "0x0101"), ("Haze", "0x0202")]);
+        let both = top.over(&base);
+        let listed: Vec<(&str, u16)> = both
+            .ambiences
+            .iter()
+            .map(|a| (a.name.as_str(), a.blocks[0]))
+            .collect();
+        assert_eq!(listed, [("Gloom", 0x482E), ("Haze", 0x0202)]);
     }
 }

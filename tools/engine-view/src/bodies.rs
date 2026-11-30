@@ -82,13 +82,22 @@ pub struct Pose {
     pub appear: Option<f64>,
     /// When the server deletes it, seconds into the clip: it stops and goes as a ghost.
     pub vanish: Option<f64>,
+    /// When its impact comes, seconds into the clip: it stops, is hidden as a spell's impact
+    /// hides it, and plays its Explode script.
+    pub hit: Option<f64>,
     /// Its model held that share dissolved (0 to 1) for the whole clip, for timing the dissolve.
     pub dissolve: Option<f32>,
+    /// Its weenie's class id, for the pack's bodies drawn for some weenies alone.
+    pub wcid: u32,
+    /// The server's id for it, which picks its look where the pack has several.
+    pub id: Option<u32>,
+    /// The placement its description names (103 for an item on a house hook), in place of resting.
+    pub placement: Option<u32>,
 }
 
 /// A body spec's `;KEY=VALUE` tail (`stance`, `motion`, `facing`, `time`, `stride`, `dress`,
 /// `wear`, `script=SCRIPT@SECONDS`, the last three repeated, `lift`, `translucency`, `fade`,
-/// `appear`, `vanish`, `dissolve`), split from the rest.
+/// `appear`, `vanish`, `hit`, `dissolve`, `id`, `placement`, `wcid`), split from the rest.
 fn pose(spec: &str) -> Result<(&str, Pose), String> {
     let mut it = spec.split(';');
     let head = it.next().unwrap_or_default();
@@ -108,7 +117,11 @@ fn pose(spec: &str) -> Result<(&str, Pose), String> {
             "fade" => p.fade = Some(n(v)?),
             "appear" => p.appear = Some(f64::from(n(v)?)),
             "vanish" => p.vanish = Some(f64::from(n(v)?)),
+            "hit" => p.hit = Some(f64::from(n(v)?)),
             "dissolve" => p.dissolve = Some(n(v)?.clamp(0.0, 1.0)),
+            "wcid" => p.wcid = v.trim().parse().map_err(|e| format!("{v}: {e}"))?,
+            "id" => p.id = Some(hex(v)?),
+            "placement" => p.placement = Some(v.trim().parse().map_err(|e| format!("{v}: {e}"))?),
             "stride" => {
                 let (x, y) = v.split_once(',').ok_or("stride takes VX,VY")?;
                 p.stride = Some((n(x)?, n(y)?));
@@ -507,10 +520,15 @@ pub fn make(
     let mut body = Body::new(Arc::clone(&assets), setup, od.as_ref(), frame).ok_or(format!(
         "{setup}: the setup or one of its parts will not load"
     ))?;
+    body.wcid = spec.pose.wcid;
     if let Some(t) = table.filter(|t| t.0 != 0) {
         if !body.driver.set_motion_table(t) {
             return Err(format!("{t}: the motion table will not load"));
         }
+    }
+    if let Some(p) = spec.pose.placement {
+        let d = &mut body.driver;
+        d.part_array.set_placement_frame(p, &mut d.sequence);
     }
     // The object's scale on the driver and its parts, as the client sets a described one, before
     // the script fills its emitters.
@@ -563,7 +581,8 @@ fn run_scripts(b: &mut Body) {
 /// How body `b` shows `t` seconds into the clip, as its `pose` has it come and go: unseen until
 /// it appears and eased in after; from its vanishing on, its emitters stopped and its model
 /// dissolving out. Not `eased`, it shows whole when it appears and its model and particles go
-/// at its vanishing, as retail shows a server object.
+/// at its vanishing, as retail shows a server object. Eased, a body hit with no impact of its
+/// own dissolves out before it is hidden.
 pub fn show(b: &mut Body, pose: &Pose, t: f64, eased: bool) {
     use pyreal_engine::appear::{Kind, Show, VANISH_SECONDS};
     #[allow(clippy::cast_possible_truncation)] // seconds of a clip
@@ -581,6 +600,16 @@ pub fn show(b: &mut Body, pose: &Pose, t: f64, eased: bool) {
         }
         b.show = Show::Going { age: hi };
         return;
+    }
+    if let Some(at) = pose.hit.filter(|&at| eased && t >= at) {
+        if !pyreal_engine::appear::hidden(&b.driver) {
+            if since(at) < VANISH_SECONDS {
+                b.show = Show::Going { age: since(at) };
+                return;
+            }
+            b.driver.part_array.set_no_draw_internal(true);
+            b.show = Show::Whole;
+        }
     }
     if !eased {
         if pose.vanish.is_some_and(|at| t >= at) {
@@ -610,6 +639,17 @@ pub fn show(b: &mut Body, pose: &Pose, t: f64, eased: bool) {
     }
 }
 
+/// Body `b`'s impact: hidden as a spell's impact hides its piece, and its Explode script played.
+/// `eased`, one with no Explode script of its own dissolves out first ([`show`]).
+pub fn hit(b: &mut Body, eased: bool) {
+    if !eased || pyreal_engine::appear::has_impact(&b.driver) {
+        b.driver.part_array.set_no_draw_internal(true);
+    }
+    let _ = b
+        .driver
+        .play_script_type(pyreal_engine::appear::EXPLODE, 1.0);
+}
+
 /// Hands the bodies' live particles to the next frame, their pictures made ready first, and
 /// places their lamps where they stand after the first `statics` of the engine's, as the client
 /// places a creature's: its setup's, less those its emitters carry. Seen from `eye`.
@@ -623,6 +663,13 @@ pub fn gather(
 ) {
     engine.lamps.truncate(statics);
     for b in bodies {
+        // A brew turning through the rainbow colours its smoke, fire and light with it, as the
+        // client's.
+        let colour = loader
+            .pack()
+            .filter(|_| b.skinned.is_none())
+            .and_then(|p| p.rainbow(b.setup))
+            .map(|p| pyreal_engine::pack::brew_colour(engine.renderer.clock, p));
         if !b.driver.particles.is_empty() {
             for g in engine.particles.missing_sprites(&b.driver) {
                 pyreal_engine::particles::prepare_sprite(engine, loader, store, g);
@@ -630,8 +677,14 @@ pub fn gather(
             if let Some(p) = engine.particles.missing_tint(&b.driver) {
                 pyreal_engine::particles::prepare_tint(engine, store, p);
             }
+            let own_lights = b.skinned.is_none()
+                && loader
+                    .pack()
+                    .is_some_and(|p| p.model(b.setup).is_some() && p.lights(b.setup));
             let pools = loader.pools_of(store, b.setup);
             engine.particles.show = b.show;
+            engine.particles.colour = colour;
+            engine.particles.own_lights = own_lights;
             engine.particles.gather(
                 &b.driver,
                 b.cell,
@@ -642,12 +695,35 @@ pub fn gather(
                 pools,
             );
             engine.particles.show = pyreal_engine::appear::Show::Whole;
+            engine.particles.colour = None;
+            engine.particles.own_lights = false;
         }
         if b.setup.0 != 0 {
-            let at = pyreal_engine::asset::object::frame_affine(&b.frame);
-            let lamps = loader.lamps_at(store, b.setup, &at, b.cell, b.object, true);
+            // A whole pack model that follows its part carries its lamps with it.
+            let follows = loader
+                .pack()
+                .and_then(|p| p.model(b.setup))
+                .and_then(|_| pyreal_engine::body::resting_part(store, b.setup))
+                .and_then(|r| pyreal_engine::body::whole_with_part(&b.driver, r, b.driver.scale));
+            let at =
+                follows.unwrap_or_else(|| pyreal_engine::asset::object::frame_affine(&b.frame));
+            let mut lamps = loader.lamps_at(store, b.setup, &at, b.cell, b.object, true);
+            if let Some(c) = colour {
+                for l in &mut lamps {
+                    l.colour = c;
+                }
+            }
             let shown = b.show.light();
-            let lamps = engine.particles.setup_lamps(&b.driver, lamps);
+            // The pack's own lights stand for its emitters' fire and glow.
+            let own_lights = b.skinned.is_none()
+                && loader
+                    .pack()
+                    .is_some_and(|p| p.model(b.setup).is_some() && p.lights(b.setup));
+            let lamps = if own_lights {
+                lamps
+            } else {
+                engine.particles.setup_lamps(&b.driver, lamps)
+            };
             engine.lamps.extend(lamps.into_iter().map(|mut l| {
                 pyreal_engine::appear::dim(&mut l, shown);
                 l
@@ -677,6 +753,7 @@ pub fn place_all(
     loader: &mut AssetLoader,
     store: &RetailDatStore,
     bodies: &mut [Body],
+    ids: &[Option<u32>],
     named: usize,
     block: u16,
 ) {
@@ -685,8 +762,14 @@ pub fn place_all(
         let o = b.frame.origin;
         let cell = cell_at(engine, glam::Vec3::new(o.x, o.y, o.z + 0.5), block);
         b.cell = cell;
-        let n = b.place(engine, loader, store);
+        let mut n = b.place(engine, loader, store);
         b.draw_skin(engine, loader);
+        let pick = ids.get(k).copied().flatten().unwrap_or(b.object);
+        let packed = whole(engine, loader, store, b, pick);
+        if packed && !pyreal_engine::pack::lays_over(b.setup) {
+            b.remove(&mut engine.scene);
+            n = 0;
+        }
         if k >= named {
             rest = (rest.0 + 1, rest.1 + n);
             continue;
@@ -699,7 +782,7 @@ pub fn place_all(
             .as_ref()
             .map_or(0, |s| s.parts.len());
         println!(
-            "body at [{:.1}, {:.1}, {:.1}]: {setup} parts, {n} drawn{}{}",
+            "body at [{:.1}, {:.1}, {:.1}]: {setup} parts, {n} drawn{}{}{}",
             o.x,
             o.y,
             o.z,
@@ -709,6 +792,7 @@ pub fn place_all(
             } else {
                 ""
             },
+            if packed { ", the art pack's model" } else { "" },
         );
     }
     if rest.0 > 0 {
@@ -717,6 +801,38 @@ pub fn place_all(
             rest.0, rest.1
         );
     }
+}
+
+/// Draws a body the pack has a model for whole as that model, at the body's scale, as the client
+/// draws a server's object, its look picked by `pick`; whether it did.
+fn whole(
+    engine: &mut Engine,
+    loader: &mut AssetLoader,
+    store: &RetailDatStore,
+    b: &Body,
+    pick: u32,
+) -> bool {
+    if b.skinned.is_some() {
+        return false;
+    }
+    let Some(mesh) = loader.pack_object(engine, store, b.setup, pick) else {
+        return false;
+    };
+    let scale = b.driver.scale.max(loader.pack_least_scale(b.setup, pick));
+    // A one-part body's model follows its part as its motion table turns it.
+    let frame = pyreal_engine::body::resting_part(store, b.setup)
+        .and_then(|rest| pyreal_engine::body::whole_with_part(&b.driver, rest, scale))
+        .unwrap_or_else(|| {
+            pyreal_engine::asset::object::frame_affine(&b.frame)
+                * glam::Affine3A::from_scale(glam::Vec3::splat(scale))
+        });
+    let word = pyreal_engine::scene::faded(b.cell, 0.0);
+    engine
+        .scene
+        .add_dynamic(pyreal_engine::scene::Instance::at(
+            mesh, frame, b.object, word,
+        ))
+        .is_ok()
 }
 
 /// Advances every body `seconds` and moves its parts, placing again a body whose hidden part

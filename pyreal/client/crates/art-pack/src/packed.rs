@@ -37,8 +37,9 @@
 //! - a ground's detail grain: `detail` and its path;
 //! - a moon's picture: `moon` and its path;
 //! - a model's card's two, colour and normal: `card`, the cards' make ([`super::cards::MAKE`]) and
-//!   the model's id (`card:1:0x02000001`). A pack holding no card of this make has its cards
-//!   drawn as it opens.
+//!   the model's id (`card:2:0x02000001`), and where the id has several models, its place among
+//!   them (`card:2:0x020012FB:1`), so each draws its own. A pack holding no card of this make, or
+//!   none for one of an id's several models, has those cards drawn as it opens.
 //!
 //! No path a manifest names holds a `:`. A pictures record holds a count, then each picture: its
 //! width and height, whether it holds color (1) or data (0), its blocks (0 for four bytes a
@@ -370,10 +371,14 @@ pub fn moon_key(path: &str) -> String {
     format!("moon:{path}")
 }
 
-/// What a packed pack keeps a model's card under: the cards' make and the model's id.
+/// What a packed pack keeps a model's card under: the cards' make, the model's id and its place
+/// among the id's models where it has several.
 #[must_use]
-pub fn card_key(id: DataId) -> String {
-    format!("card:{}:{:#010X}", super::cards::MAKE, id.raw())
+pub fn card_key((id, place): super::cards::CardOf) -> String {
+    match place {
+        None => format!("card:{}:{:#010X}", super::cards::MAKE, id.raw()),
+        Some(n) => format!("card:{}:{:#010X}:{n}", super::cards::MAKE, id.raw()),
+    }
 }
 
 /// The number a pictures record gives a picture's blocks.
@@ -1221,7 +1226,8 @@ license = "CC0-1.0"
     }
 
     /// A pack with variants opens to what the same entries listed in the main tables after the
-    /// others open to, its cards among them: an id's entries share the card of the last read.
+    /// others open to, its cards among them: each of an id's entries keeps its own card, the one the
+    /// folder draws for it.
     #[test]
     fn a_pack_with_variants_opens_to_what_its_main_tables_alone_open_to() {
         let entry = |table: &str, print: &str, file: &str| {
@@ -1244,16 +1250,24 @@ license = "CC0-1.0"
         assert_eq!(opened[0].models.len(), 2);
         assert_eq!(opened[0].models, opened[1].models);
         assert_eq!(opened[0].images, opened[1].images);
-        let card = |k: usize| {
-            let lod = opened[0].models[k].lods.last().expect("a level");
+        let folder = ArtPack::open(&moved, &mut reader(&files)).expect("the folder opens");
+        let card = |pack: &ArtPack, k: usize| {
+            let lod = pack.models[k].lods.last().expect("a level");
             assert_eq!(lod.views, Some(crate::cards::VIEWS), "a card");
             let at = lod.primitives[0]
                 .material
                 .base_color_image
                 .expect("a picture");
-            opened[0].images[at as usize].clone()
+            pack.images[at as usize].clone()
         };
-        assert_eq!(card(0), card(1), "one card for the id");
+        assert_ne!(card(&opened[0], 0), card(&opened[0], 1), "a card each");
+        for k in 0..2 {
+            assert_eq!(
+                card(&opened[0], k),
+                card(&folder, k),
+                "entry {k}'s own card"
+            );
+        }
     }
 
     /// A kind of ground cover packs the files and pictures its levels name, and opens from the

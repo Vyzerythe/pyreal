@@ -140,20 +140,44 @@ pub struct Part<'a> {
     pub roughness: f32,
 }
 
+/// Which model a card is drawn for: its id, and where the id has several models (era variants,
+/// looks, a dated stand-in, a bare-land look), its place among them in the pack's order.
+pub type CardOf = (DataId, Option<usize>);
+
+/// Each of `models`' [`CardOf`].
+#[must_use]
+pub fn cards_of(models: &[PackModel]) -> Vec<CardOf> {
+    let mut count: HashMap<DataId, usize> = HashMap::new();
+    for m in models {
+        *count.entry(m.id).or_default() += 1;
+    }
+    let mut seen: HashMap<DataId, usize> = HashMap::new();
+    models
+        .iter()
+        .map(|m| {
+            let n = seen.entry(m.id).or_default();
+            let place = (count[&m.id] > 1).then_some(*n);
+            *n += 1;
+            (m.id, place)
+        })
+        .collect()
+}
+
 /// Give each of `models` with no pictures of its own, but those `skip` names, a card, its
-/// pictures added to `images`: those `packed` holds by model read from it, the rest drawn. Each
-/// card's pictures by its model, colour first.
+/// pictures added to `images`: those `packed` holds for the model read from it, the rest drawn.
+/// Each card's pictures by its model, colour first.
 pub fn add_cards(
     models: &mut [PackModel],
     images: &mut Vec<Image>,
     skip: &HashSet<DataId>,
-    packed: &(dyn Fn(DataId) -> Option<[Image; 2]> + Sync),
-) -> Vec<(DataId, [Image; 2])> {
+    packed: &(dyn Fn(CardOf) -> Option<[Image; 2]> + Sync),
+) -> Vec<(CardOf, [Image; 2])> {
     let wanted: Vec<usize> = (0..models.len())
         .filter(|k| !skip.contains(&models[*k].id) && source(&models[*k]).is_some())
         .collect();
+    let of = cards_of(models);
     let shapes: &[PackModel] = models;
-    let found = images::par_map(wanted.clone(), &|k| packed(shapes[k].id));
+    let found = images::par_map(wanted.clone(), &|k| packed(of[k]));
     let mut used: Vec<u32> = wanted
         .iter()
         .zip(&found)
@@ -199,7 +223,7 @@ pub fn add_cards(
             p.material.base_color_image = Some(next);
             p.material.normal_image = Some(next + 1);
         }
-        made.push((models[k].id, [card.colour.clone(), card.normal.clone()]));
+        made.push((of[k], [card.colour.clone(), card.normal.clone()]));
         images.push(card.colour);
         images.push(card.normal);
         next += 2;
@@ -595,6 +619,8 @@ fn quad(half: f32, foot: f32, top: f32, roughness: f32) -> PackPrimitive {
             occlusion_strength: 0.0,
             alpha_cutoff: Some(OPAQUE_CUT),
             double_sided: true,
+            emissive: 0.0,
+            brew: None,
         },
     }
 }
@@ -672,6 +698,11 @@ mod tests {
             bounds: ([0.0, 0.0, 1.0], 1.5),
             fingerprint: None,
             draws_on: Default::default(),
+            alike: false,
+            least_scale: 0.0,
+            dated: None,
+            bare: false,
+            lights: Vec::new(),
             credit: pyreal_assets::art_pack::Credit::default(),
         }
     }
