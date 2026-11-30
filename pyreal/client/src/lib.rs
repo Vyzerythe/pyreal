@@ -30,6 +30,8 @@
 pub mod app;
 // The art packs: which one is drawn, chosen on the Display page.
 pub mod art_packs;
+// The art pack a world's server serves, drawn for that world alone.
+pub mod served_packs;
 
 // The HUD, with the desktop's platform answers.
 pub mod hud;

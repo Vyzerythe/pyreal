@@ -339,6 +339,8 @@ impl<S: Shell> App<S> {
             published_portals: std::sync::Arc::default(),
             published_places: std::sync::Arc::default(),
             weenie_lists: crate::weenie_list::WeenieLists::default(),
+            served_pack: std::sync::Arc::default(),
+            fetch_bytes: None,
             player_moves: 0,
             hook_player_moves: 0,
             travel_player_moves: 0,

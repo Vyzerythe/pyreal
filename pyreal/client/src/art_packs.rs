@@ -9,6 +9,10 @@
 //! its own, and drawn from the frame it is open: the engine is made again and the world loaded
 //! again round the eye. A pack added is refused past the most a packed pack can hold
 //! (`packed::LARGEST`); the base pack has no cap of its own.
+//!
+//! While [`USER_PACKS`] is off none of this is read or offered: the base pack is drawn alone, or
+//! the one `PYREAL_ART_PACK` names, or the one the world in play serves
+//! ([`crate::served_packs`]).
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
@@ -21,6 +25,9 @@ use pyreal_scene::art_pack::packed::{added_pack_problem, PackedFile};
 
 /// The file in the settings folder that keeps the library and the choice.
 pub const LIBRARY_FILE: &str = "art-packs.txt";
+
+/// User-selected art packs are off for now: the library is neither read nor offered.
+pub const USER_PACKS: bool = false;
 
 /// How often the library's files are looked at again for a change of size.
 const RESCAN: Duration = Duration::from_secs(4);
@@ -439,6 +446,10 @@ pub struct ArtPacks {
     scanned: Option<Instant>,
     /// The library file was there and could not be read: nothing is saved over it this session.
     keep_file: bool,
+    /// [`USER_PACKS`]'s: off, the library file is never read, saved or offered.
+    user_packs: bool,
+    /// The art pack the world in play serves.
+    served: crate::served_packs::ServedPacks,
 }
 
 impl std::fmt::Debug for ArtPacks {
@@ -451,18 +462,28 @@ impl std::fmt::Debug for ArtPacks {
 }
 
 impl ArtPacks {
-    /// The library kept in `settings`.
+    /// The library kept in `settings`, while [`USER_PACKS`] is on.
     #[must_use]
     pub fn open(settings: &Path) -> Self {
-        let (library, keep_file) = match Library::load(settings) {
-            Ok(library) => (library, false),
-            Err(e) => {
-                tracing::error!(
-                    "{LIBRARY_FILE} could not be read ({e}); it is left as it is and not saved over \
-                     this session"
-                );
-                (Library::default(), true)
+        Self::open_with(settings, USER_PACKS)
+    }
+
+    /// The library kept in `settings`, or none read and none kept when `user_packs` is off.
+    #[must_use]
+    pub fn open_with(settings: &Path, user_packs: bool) -> Self {
+        let (library, keep_file) = if user_packs {
+            match Library::load(settings) {
+                Ok(library) => (library, false),
+                Err(e) => {
+                    tracing::error!(
+                        "{LIBRARY_FILE} could not be read ({e}); it is left as it is and not saved \
+                         over this session"
+                    );
+                    (Library::default(), true)
+                }
             }
+        } else {
+            (Library::default(), true)
         };
         Self {
             settings: settings.to_path_buf(),
@@ -476,6 +497,8 @@ impl ArtPacks {
             rows: Vec::new(),
             scanned: None,
             keep_file,
+            user_packs,
+            served: crate::served_packs::ServedPacks::default(),
         }
     }
 
@@ -486,6 +509,9 @@ impl ArtPacks {
             self.forced = true;
             self.packs = PackOpening::drawing(forced.clone());
             return forced;
+        }
+        if !self.user_packs {
+            return None;
         }
         let legacy = prefs
             .iter()
@@ -532,6 +558,12 @@ impl ArtPacks {
         }
         self.rows = rows;
         self.scanned = Some(Instant::now());
+    }
+
+    /// What the interface is offered: nothing while user packs are off.
+    #[must_use]
+    pub fn offered(&self) -> Option<ArtPacksView> {
+        self.user_packs.then(|| self.view())
     }
 
     /// What the interface shows.
@@ -597,7 +629,9 @@ impl ArtPacks {
                 std::thread::spawn(move || {
                     let _ = tx.send(match added_pack_problem(&path) {
                         Some(e) => Err(e),
-                        None => pyreal_scene::gpu::EnginePack::open_over(&path, base.as_deref()),
+                        None => {
+                            pyreal_scene::gpu::EnginePack::open_over(&path, base.as_deref(), true)
+                        }
                     });
                 });
                 self.packs.started(at, rx);
@@ -614,20 +648,25 @@ impl ArtPacks {
         }
     }
 
-    /// One frame's part: a pack opened is drawn; the interface shown the library and what the
-    /// player asked of it carried out.
+    /// One frame's part: a pack opened is drawn, and the world's served pack drawn or dropped;
+    /// the interface shown the library and what the player asked of it carried out.
     pub fn step(&mut self, app: &mut crate::app::App) {
         let done = self.packs.poll();
         if done.is_some() {
             self.carry_out(app, done);
         }
+        // A pack forced or chosen is drawn in the place of one a world serves.
+        let other = self.forced || self.packs.wanted().is_some();
+        self.served.step(app, other);
         if app.shell_mut().horizon_mut().is_none() {
             return;
         }
-        if self.scanned.is_none_or(|t| t.elapsed() > RESCAN) {
+        if self.user_packs && self.scanned.is_none_or(|t| t.elapsed() > RESCAN) {
             self.scan();
         }
-        let view = self.view();
+        let Some(view) = self.offered() else {
+            return;
+        };
         let mut requests = Vec::new();
         if let Some(h) = app.shell_mut().horizon_mut() {
             h.ui.worlds.art_packs = Some(view.clone());
@@ -870,6 +909,64 @@ mod tests {
         packs.start_pack(None, &[prefs.as_path()]);
         std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o644)).unwrap();
         assert_eq!(std::fs::read_to_string(&file).unwrap(), theirs);
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    /// A settings folder whose library holds a pack, chosen, and an older profile naming another.
+    fn a_players_library(name: &str) -> (PathBuf, PathBuf, PathBuf, String) {
+        let d = tmp(name);
+        let mine = d.join("mine.dat");
+        std::fs::write(&mine, b"pack").unwrap();
+        let theirs = Library {
+            choice: Choice::Pack(mine.clone()),
+            packs: vec![mine.clone()],
+        }
+        .to_text();
+        std::fs::write(d.join(LIBRARY_FILE), &theirs).unwrap();
+        let prefs = d.join("UserPreferences.ini");
+        std::fs::write(&prefs, format!("[Fidelity]\nArtPack={}\n", mine.display())).unwrap();
+        (d, mine, prefs, theirs)
+    }
+
+    /// The player's library is passed over and left on disk as it was, and nothing is offered to
+    /// choose from. It fails, and goes, once [`USER_PACKS`] is on again.
+    #[test]
+    fn a_players_library_is_ignored_while_user_packs_are_off() {
+        let (d, _, prefs, theirs) = a_players_library("off");
+        let mut packs = ArtPacks::open(&d);
+        assert_eq!(packs.start_pack(None, &[prefs.as_path()]), None);
+        assert_eq!(packs.offered(), None);
+        packs.save();
+        assert_eq!(
+            std::fs::read_to_string(d.join(LIBRARY_FILE)).unwrap(),
+            theirs
+        );
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    /// A developer's `PYREAL_ART_PACK` is still drawn while user packs are off.
+    #[test]
+    fn a_forced_pack_is_drawn_while_user_packs_are_off() {
+        let (d, _, _, _) = a_players_library("forced");
+        let forced = d.join("forced.dat");
+        let mut packs = ArtPacks::open(&d);
+        assert_eq!(packs.start_pack(Some(forced.clone()), &[]), Some(forced));
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    /// On, the same library's pack is drawn and offered.
+    #[test]
+    fn a_players_library_is_drawn_while_user_packs_are_on() {
+        let (d, mine, prefs, _) = a_players_library("on");
+        let mut packs = ArtPacks::open_with(&d, true);
+        assert_eq!(
+            packs.start_pack(None, &[prefs.as_path()]),
+            Some(mine.clone())
+        );
+        packs.scan();
+        let offered = packs.offered().expect("offered");
+        assert_eq!(offered.chosen, Some(mine.display().to_string()));
+        assert!(offered.offers_choice());
         let _ = std::fs::remove_dir_all(&d);
     }
 }

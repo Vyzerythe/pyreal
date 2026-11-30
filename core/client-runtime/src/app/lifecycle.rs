@@ -230,14 +230,44 @@ impl<S: Shell> App<S> {
         Ok(())
     }
 
+    /// [`Self::fetch_map_places`] for a run that connects from its command line, once the host has
+    /// given its fetchers: the front door's sessions read it as they begin.
+    pub fn fetch_world_published(&mut self) {
+        self.fetch_map_places();
+    }
+
     /// What the world's server publishes, read from the documents its status names off the
     /// frame's thread ([`crate::published`]): its places for the map, handed to the interface when
-    /// they come, and its portal table for the travel when `--nav-published` gives none. A fetch
-    /// for an earlier world lands nowhere.
+    /// they come, its portal table for the travel when `--nav-published` gives none, and its art
+    /// pack for the host to draw ([`crate::served_pack`]). A fetch for an earlier world lands
+    /// nowhere, and the table and pack an earlier world published are forgotten.
     fn fetch_map_places(&mut self) {
+        use crate::served_pack::{PackState, WorldPack};
         self.host_state.map_places = None;
         self.published_places = std::sync::Arc::default();
+        if self.cfg.nav_published.is_none() {
+            self.published_portals = std::sync::Arc::default();
+            self.travel.forget_published();
+        }
         let cfg = &self.cfg;
+        let world = crate::world_overlay::address_key(cfg);
+        let pack_folder = crate::platform::files::cache_dir()
+            .map(|c| crate::served_pack::folder(&c, &cfg.host, cfg.port));
+        let served_pack = std::sync::Arc::clone(&self.served_pack);
+        let put = move |world: &str, state: PackState| {
+            if let Ok(mut slot) = served_pack.lock() {
+                // A later world's start has the slot.
+                if slot.world == world {
+                    slot.state = state;
+                }
+            }
+        };
+        if let Ok(mut slot) = self.served_pack.lock() {
+            *slot = WorldPack {
+                world: world.clone(),
+                state: PackState::Asking,
+            };
+        }
         let status = crate::weenie_list::beside_status(
             cfg.world_status.as_deref(),
             &cfg.host,
@@ -245,17 +275,62 @@ impl<S: Shell> App<S> {
             "status",
         );
         let (Ok(status), Some(fetch)) = (status, self.weenie_lists.fetch.clone()) else {
+            put(&world, PackState::None);
             return;
         };
+        let fetch_bytes = self.fetch_bytes.clone();
         let want_portals = cfg.nav_published.is_none();
         let places = std::sync::Arc::clone(&self.published_places);
         let portals = std::sync::Arc::clone(&self.published_portals);
         let spawned = std::thread::Builder::new()
             .name("World Published".to_owned())
             .spawn(move || {
-                let got = crate::published::read(&status, want_portals, &fetch, &mut |s| {
-                    std::thread::sleep(std::time::Duration::from_secs_f64(s));
-                });
+                let mut pack = Some(put);
+                let mut on_status = |text: &str| {
+                    let Some(put) = pack.take() else {
+                        return;
+                    };
+                    let offer = crate::served_pack::offer(&status, text);
+                    let (Some(offer), Some(folder), Some(fetch)) =
+                        (offer, pack_folder.clone(), fetch_bytes.clone())
+                    else {
+                        put(&world, PackState::None);
+                        return;
+                    };
+                    let world = world.clone();
+                    let spawned = std::thread::Builder::new()
+                        .name("World Art Pack".to_owned())
+                        .spawn(move || {
+                            let state = match crate::served_pack::obtain(&offer, &folder, &fetch) {
+                                Ok(path) => PackState::Ready {
+                                    path,
+                                    sha256: offer.sha256,
+                                },
+                                Err(e) => {
+                                    tracing::warn!(
+                                        "the art pack the world serves is refused: {e}; the \
+                                         world is drawn with the base pack alone"
+                                    );
+                                    PackState::Refused(e)
+                                }
+                            };
+                            put(&world, state);
+                        });
+                    if let Err(e) = spawned {
+                        tracing::warn!("the art pack the world serves is not fetched: {e}");
+                    }
+                };
+                let got = crate::published::read_with(
+                    &status,
+                    want_portals,
+                    &fetch,
+                    &mut |s| std::thread::sleep(std::time::Duration::from_secs_f64(s)),
+                    &mut on_status,
+                );
+                if let Some(put) = pack.take() {
+                    // No status was read.
+                    put(&world, PackState::None);
+                }
                 for (text, slot) in [(got.places, places), (got.portals, portals)] {
                     if let (Some(text), Ok(mut slot)) = (text, slot.lock()) {
                         *slot = Some(text);

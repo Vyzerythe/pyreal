@@ -122,6 +122,8 @@ pub mod pick;
 pub mod pick_geometry;
 /// Per-object selection geometry, client half.
 pub mod selection_geometry;
+/// The art pack a world's server serves: checked, kept for that world, fetched again when it changes.
+pub mod served_pack;
 /// The world's overlay folder: where it is, the blocklist, and laying it over the store.
 pub mod world_overlay;
 

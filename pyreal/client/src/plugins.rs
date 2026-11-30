@@ -611,6 +611,33 @@ pub fn fetch_text(source: &str) -> Result<String, String> {
     }
 }
 
+/// The bytes at an `http://` or `https://` URL, at most `most` of them: a world's art pack.
+///
+/// # Errors
+/// The fetch failed, the server answered other than 200, or it sent more than `most` bytes.
+pub fn fetch_bytes(url: &str, most: u64) -> Result<Vec<u8>, String> {
+    if !(url.starts_with("https://") || url.starts_with("http://")) {
+        return Err(format!("{url} is not a web address"));
+    }
+    let agent: ureq::Agent = ureq::Agent::config_builder()
+        .user_agent(concat!("pyreal/", env!("CARGO_PKG_VERSION")))
+        .timeout_global(Some(std::time::Duration::from_secs(600)))
+        .http_status_as_error(false)
+        .max_redirects(0)
+        .build()
+        .into();
+    let mut resp = agent.get(url).call().map_err(|e| format!("{url}: {e}"))?;
+    if resp.status() != 200 {
+        return Err(format!("{url} answered HTTP {}", resp.status()));
+    }
+    // ureq's limit refuses a body of exactly the limit.
+    resp.body_mut()
+        .with_config()
+        .limit(most.saturating_add(1))
+        .read_to_vec()
+        .map_err(|e| format!("{url}: {e}"))
+}
+
 /// What the desktop's plugin host is, and where it looks.
 #[derive(Debug, Clone, Default)]
 pub struct DesktopPlugins {

@@ -79,11 +79,12 @@ closes and says what happened.
 
 ## Art packs and graphics settings
 
-**Art packs.** The app carries the Enhanced Environment as its base pack. Add another pack's `.dat`
-on the world list's Data Files panel (Add Pack) and choose it in Settings, Display (Selected Art
-Pack), which switches at once; it is drawn over the base pack. A world's own served records (its
-data patch) are kept per world in the cache folder and lie under the packs: retail, then the
-world's records, then the base pack, then the one chosen.
+**Art packs.** The app carries the Enhanced Environment as its base pack. Packs a player chooses
+are off for now (`USER_PACKS` in `pyreal/client/src/art_packs.rs`): the Data Files panel's Add
+Pack and Settings, Display's Selected Art Pack are hidden, and `art-packs.txt` is neither read nor
+written. `PYREAL_ART_PACK` still names a pack drawn over the base pack for one run. A world's own
+served records (its data patch) are kept per world in the cache folder and lie under the packs:
+retail, then the world's records, then the base pack, then the one `PYREAL_ART_PACK` names.
 
 **Graphics settings.** Settings, Display: the quality preset (Very Low, Low, Medium, High or Ultra) sets the
 rows below it, each of which switches one part of the engine: sun shadows, bounce light, ambient

@@ -51,7 +51,7 @@ pub fn documents(status_url: &str, status: &str) -> (Option<String>, Option<Stri
 
 /// `http://host[:port]` or `https://host[:port]` of a URL of either scheme; `None` for any other,
 /// or one naming a user.
-fn origin(url: &str) -> Option<&str> {
+pub(crate) fn origin(url: &str) -> Option<&str> {
     let rest = url
         .strip_prefix("http://")
         .or_else(|| url.strip_prefix("https://"))?;
@@ -72,6 +72,17 @@ pub fn read(
     fetch: &FetchText,
     wait: &mut dyn FnMut(f64),
 ) -> Published {
+    read_with(status_url, portals, fetch, wait, &mut |_| {})
+}
+
+/// [`read`], handing `on_status` the status document as soon as it is read.
+pub fn read_with(
+    status_url: &str,
+    portals: bool,
+    fetch: &FetchText,
+    wait: &mut dyn FnMut(f64),
+    on_status: &mut dyn FnMut(&str),
+) -> Published {
     let mut get = |url: &str| {
         let mut tries = 1;
         loop {
@@ -91,6 +102,7 @@ pub fn read(
     let Some(status) = get(status_url) else {
         return Published::default();
     };
+    on_status(&status);
     let (portals_url, places_url) = documents(status_url, &status);
     Published {
         places: places_url.and_then(|u| get(&u)),

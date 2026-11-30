@@ -125,8 +125,8 @@ fn run_with(
             ),
         );
     }
-    // The art pack chosen over the base pack (none by default), or the one `PYREAL_ART_PACK`
-    // names.
+    // The art pack chosen over the base pack (none by default, and none while user packs are
+    // off), or the one `PYREAL_ART_PACK` names.
     let mut packs = pyreal_client::art_packs::ArtPacks::open(&settings);
     // Report a Bug, sent to the service a release build names.
     let mut reports = pyreal_client::bug_report::BugReports::open(
@@ -211,6 +211,13 @@ fn run_with(
     app.weenie_lists.fetch = Some(std::sync::Arc::new(|url: &str| {
         pyreal_client::plugins::fetch_text(url)
     }));
+    // The art pack a world serves, fetched once its status names it.
+    app.fetch_bytes = Some(std::sync::Arc::new(|url: &str, most: u64| {
+        pyreal_client::plugins::fetch_bytes(url, most)
+    }));
+    if cfg_connect {
+        app.fetch_world_published();
+    }
     // The server's published portal table, fetched off the frame's thread.
     if let Some(source) = nav_published {
         let inbox = std::sync::Arc::clone(&app.published_portals);
@@ -362,15 +369,17 @@ fn run_with(
         app.state = pyreal_client_runtime::app::AppState::ShuttingDown;
         app.frames_drawn()
     } else if let (Some(path), true) = (&capture, headless && linger > 0.0) {
-        app.run_with_moment((linger - 0.5).max(0.0), |app| {
-            match app.renderer_mut().capture_png(path) {
+        app.run_with_moment(
+            (linger - 0.5).max(0.0),
+            |app| packs.step(app),
+            |app| match app.renderer_mut().capture_png(path) {
                 Ok(()) => {
                     tracing::info!("wrote {} (in the world)", path.display());
                     captured = true;
                 }
                 Err(e) => tracing::warn!("capture in the world: {e}"),
-            }
-        })
+            },
+        )
     } else {
         // `PYREAL_CAPTURE_EVERY=N` with `--capture a.png` also writes a-FRAME.png every N frames.
         let every = std::env::var("PYREAL_CAPTURE_EVERY")

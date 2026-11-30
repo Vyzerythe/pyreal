@@ -64,6 +64,8 @@ pyreal-client-contract.workspace = true
 pyreal-audio.workspace = true
 # published.rs -- the world's status document names what its server publishes.
 serde_json.workspace = true
+# served_pack.rs -- a world's art pack is checked against the SHA-256 its status names.
+sha2.workspace = true
 thiserror.workspace = true
 # The runtime's progress lines, problems and frame-loop spans. A facade only: whoever runs the
 # runtime (the client, the headless binary) installs the subscriber that receives them.

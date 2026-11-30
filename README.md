@@ -105,8 +105,7 @@ graphics cards, and everything below comes from it.
 - **Sound.** An Enhanced sound style that plays many more sounds at once, places them all around
   you, echoes indoors and loops the background smoothly.
 - **Your choice of look.** Quality presets from Very Low to Ultra and a setting for each effect, so it
-  runs nicely on a laptop and looks its best on a desktop. You can add other art packs and switch
-  between them whenever you like.
+  runs nicely on a laptop and looks its best on a desktop.
 
 You'll find every change in each release in [CHANGELOG.md](CHANGELOG.md).
 

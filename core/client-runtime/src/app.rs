@@ -740,6 +740,10 @@ pub struct App<S: Shell> {
     pub published_places: std::sync::Arc<std::sync::Mutex<Option<String>>>,
     /// The world's weenie list, for the Admin window's Find and Spawn.
     pub weenie_lists: crate::weenie_list::WeenieLists,
+    /// The art pack the world last started serves ([`crate::served_pack`]), for the host to draw.
+    pub served_pack: std::sync::Arc<std::sync::Mutex<crate::served_pack::WorldPack>>,
+    /// The host's way to fetch a world's art pack; with none, no pack is fetched.
+    pub fetch_bytes: Option<crate::served_pack::FetchBytes>,
     /// How many times the movement stage has carried out the player's own movement of the
     /// character (a key, a stick or a mouse button, under any interface), and how many of those
     /// the frame hook and the travel had heard of when each last ran.

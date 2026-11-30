@@ -108,14 +108,15 @@ supported.
 `DERETH_TEST_DAT_DIR`, `DERETH_TEST_PRETOD_DAT_DIR`, `DERETH_SETTINGS_DIR` and `DERETH_ART_PACK`,
 the variables' Dereth names, are still read when the `PYREAL_*` name is unset.
 
-**The art packs.** The app carries a base pack, `base-pack.dat`, drawn under the pack the player
-chooses. `base-pack.toml` pins it to a commit of the pack repository
+**The art packs.** The app carries a base pack, `base-pack.dat`, drawn under any pack
+`PYREAL_ART_PACK` names. `base-pack.toml` pins it to a commit of the pack repository
 (`../dereth-enhanced-environment`); `cargo xtask base-pack build` packs that commit into `target/base-pack/base-pack.dat`, which a run
 from the checkout reads and `build.py` bundles (`cargo xtask package pyreal --base-pack <file>`).
 After a change to the pack repository is committed, `cargo xtask base-pack update` pins its
 `HEAD`; commit the new `base-pack.toml`. `PYREAL_BASE_PACK` names another
-base for a run, or `none`. The player's library is `art-packs.txt` in the settings folder (Data
-Files, Add Pack); `PYREAL_ART_PACK` names a pack for one run (a test, a run from the checkout).
+base for a run, or `none`. The player's library, `art-packs.txt` in the settings folder, is off for now
+(`USER_PACKS` in `pyreal/client/src/art_packs.rs`) and neither read nor offered;
+`PYREAL_ART_PACK` names a pack for one run (a test, a run from the checkout).
 `cargo run --release -p pyreal-art -- open <pack>` says what a pack holds and how long it takes to
 open.
 

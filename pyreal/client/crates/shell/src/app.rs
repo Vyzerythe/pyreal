@@ -176,13 +176,19 @@ impl<H: Host> App<H> {
         self.core.finish_run()
     }
 
-    /// The main loop as [`Self::run`] runs it, calling `at` once, after the frame in which the
-    /// character has been in the world `secs` seconds: a scripted run's moment to look at the
-    /// world before `--linger` logs it off.
-    pub fn run_with_moment(&mut self, secs: f64, mut at: impl FnMut(&mut Self)) -> u64 {
+    /// The main loop as [`Self::run`] runs it, calling `each` after every frame and `at` once,
+    /// after the frame in which the character has been in the world `secs` seconds: a scripted
+    /// run's moment to look at the world before `--linger` logs it off.
+    pub fn run_with_moment(
+        &mut self,
+        secs: f64,
+        mut each: impl FnMut(&mut Self),
+        mut at: impl FnMut(&mut Self),
+    ) -> u64 {
         self.core.state = pyreal_client_runtime::app::AppState::Running;
         let mut done = false;
         while self.core.frame(&mut self.shell) {
+            each(self);
             let in_world = self
                 .core
                 .playable_at
