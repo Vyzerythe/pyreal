@@ -18,6 +18,83 @@ impl HudView<'_> {
         self.hud.player_desc(self.world)
     }
 
+    /// The character's numbers `p`'s requirements are measured against.
+    fn wielder_for(
+        &self,
+        p: &pyreal_client_contract::AppraisalView,
+    ) -> Option<pyreal_client_contract::WielderView> {
+        let q = self.player_desc()?;
+        let table = self.hud.skill_table.as_ref();
+        let skills = pyreal_presentation::equip::skills_asked(p)
+            .into_iter()
+            .map(|id| {
+                let (base, buffed) = table.map_or((0, 0), |t| {
+                    let (base, buffed, _) = super::tables::skill_values(q, t, id);
+                    (base, buffed)
+                });
+                pyreal_client_contract::WielderSkill {
+                    id,
+                    sac: q.skill(id).map_or(0, |s| s.sac),
+                    base,
+                    buffed,
+                }
+            })
+            .collect();
+        let i32_of = |v: Option<u32>| v.and_then(|v| i32::try_from(v).ok()).unwrap_or(0);
+        let attributes = [1u32, 2, 3, 4, 5, 6].map(|id| {
+            (
+                i32_of(pyreal_rules::attributes::inq_attribute(q, id, true)),
+                i32_of(pyreal_rules::attributes::inq_attribute(q, id, false)),
+            )
+        });
+        let vitals = [1u32, 3, 5].map(|id| {
+            self.hud.vitals_table.as_ref().map_or((0, 0), |t| {
+                let inq = |raw| {
+                    i32_of(pyreal_rules::attributes::inq_attribute_2nd(
+                        q,
+                        t,
+                        id,
+                        raw,
+                        self.hud.quality_filter.as_ref(),
+                    ))
+                };
+                (inq(true), inq(false))
+            })
+        });
+        let mut ints = Vec::new();
+        let mut bools = Vec::new();
+        for r in &p.wield_requirements {
+            let key = r.skill as u32;
+            match r.requirement {
+                9 => ints.push((key, q.inq_int(key))),
+                10 => bools.push((key, q.inq_bool(key))),
+                _ => {}
+            }
+        }
+        // The rank the allegiance tree gives, or the rank quality when it is higher.
+        let allegiance_rank = if p.allegiance_rank_limit.is_some_and(|r| r > 0) {
+            let roster = self.allegiance_roster();
+            roster
+                .subject
+                .map_or(0, |s| i32::from(s.rank))
+                .max(roster.player_rank_quality)
+        } else {
+            0
+        };
+        Some(pyreal_client_contract::WielderView {
+            name: self.character_name().unwrap_or_default().to_owned(),
+            level: q.inq_int(0x19),
+            heritage: q.inq_int(0xBC),
+            creature_type: q.inq_int(2),
+            allegiance_rank,
+            skills,
+            attributes,
+            vitals,
+            ints,
+            bools,
+        })
+    }
+
     /// Resolve a character title id to its display string; shared by the header's display title
     /// and the Titles tab's list.
     ///
@@ -2086,6 +2163,7 @@ impl GameView for HudView<'_> {
             wield_requirements.push(pyreal_client_contract::WieldRequirementView {
                 requirement: req,
                 difficulty: diff,
+                skill,
                 subject: requirement_subject(req, skill, diff),
             });
         }
@@ -2202,7 +2280,7 @@ impl GameView for HudView<'_> {
         use pyreal_client_model::appraisal::hook_appraisal as hk;
         let origin = self.world.appraisal.origin(id).unwrap_or_default();
 
-        Some(pyreal_client_contract::AppraisalView {
+        let mut view = pyreal_client_contract::AppraisalView {
             launch_wording: self.hud.era.era == pyreal_primitives::EraId::Launch,
             obj_type: w.map_or(0, |w| w.pwd.obj_type),
             wielded: w.is_some_and(|w| w.pwd.wielder_id.is_some()),
@@ -2335,6 +2413,7 @@ impl GameView for HudView<'_> {
             craftsman_name: am::inq::string(p, 0x19),
             account_requirements: am::inq::int(p, 0x1A),
             heritage_specific_armor: am::inq::int(p, 0x144).and_then(heritage_name),
+            heritage_specific_armor_id: am::inq::int(p, 0x144),
             wield_requirements,
 
             use_requires_level: am::inq::int(p, 0x171),
@@ -2346,6 +2425,7 @@ impl GameView for HudView<'_> {
             use_requires_skill_spec: am::inq::int(p, 0x170)
                 .filter(|v| *v != 0)
                 .map(|s| u32::try_from(s).ok().and_then(skill_name)),
+            use_requires_skill_ids: (am::inq::int(p, 0x16E), am::inq::int(p, 0x170)),
 
             item_level,
             cloak_weave_proc: am::inq::int(p, 0x160),
@@ -2359,6 +2439,13 @@ impl GameView for HudView<'_> {
             activation_attribute,
             activation_attribute_2nd,
             has_allowed_activator: am::inq::boolean(p, 0x5E) == Some(true),
+            activation_ids: pyreal_client_contract::ActivationIds {
+                heritage: am::inq::int(p, 0xBC),
+                skill: am::inq::int(p, 0xB0),
+                attribute: am::inq::int(p, 0x101),
+                vital: am::inq::int(p, 0x103),
+            },
+            wielder: None,
 
             boost_value: am::inq::int(p, 0x5A),
             booster_enum: am::inq::int(p, 0x59),
@@ -2436,7 +2523,11 @@ impl GameView for HudView<'_> {
             num_character_titles: am::inq::int(p, 0x106),
             enlightenment: am::inq::int(p, 0x186),
             world_rules: self.hud.era.world_rules.clone(),
-        })
+        };
+        if !view.creature {
+            view.wielder = self.wielder_for(&view);
+        }
+        Some(view)
     }
 
     fn inscription_mouse_facts(&self, id: pyreal_primitives::ObjectId) -> Option<(bool, u32)> {

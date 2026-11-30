@@ -111,8 +111,7 @@ impl Hud {
         match what {
             // As the shortcut bar's tile shows it: its marks and its stack's size.
             Shown::Item(item) => {
-                crate::ui::panels::stack_count(p, r, item, ctx.colours.edge());
-                windows.tile_marks(p, state, r, item);
+                windows.tile_marks(p, state, r, item, ctx.colours.edge());
             }
             // An empty slot shows faintly what goes in it, as the Character window's does.
             Shown::Empty(_) => {

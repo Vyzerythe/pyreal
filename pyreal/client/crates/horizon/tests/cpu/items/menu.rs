@@ -234,9 +234,10 @@ fn a_plain_click_anywhere_else_closes_the_menu_even_on_another_item() {
         right_click(&mut h, &state, r);
         assert!(h.ui.windows.item_menu.is_some());
         let one = slot(&h, 1);
+        // The grid left of the menu, which hangs from the pointer on the first slot.
         let (x, y) = match what {
             "another item" => (one.x + 10.0, one.y + 10.0),
-            "the grid" => (one.x + 160.0, one.y + 160.0),
+            "the grid" => (r.x + 4.0, one.y + 160.0),
             "the world" => (200.0, 300.0),
             _ => (one.x + 60.0, one.y - 60.0),
         };
@@ -390,4 +391,130 @@ fn the_item_menu_s_split_row_opens_the_split_box_and_splits_what_is_chosen() {
         "{requests:?}"
     );
     assert!(h.ui.windows.split_box.is_none(), "the box closed");
+}
+
+/// The selection's bar at the top of the screen, at the default layout on the harness's screen.
+fn target_bar(h: &Harness) -> Rect {
+    let x = h.screen.0 / 2.0 - 220.0 + 60.0;
+    Rect::new(x - 52.0, 50.0, 440.0 + 52.0, 42.0)
+}
+
+fn on_the_ground(name: &str, pack: bool, stuck: bool) -> (ObjectId, GameState) {
+    let thing = ObjectId(0x8000_0410);
+    let mut state = carrying();
+    state.target = Some(pyreal_horizon::ui::game::Target {
+        id: thing,
+        name: name.into(),
+        relation: pyreal_horizon::ui::game::Relation::Object,
+        ..Default::default()
+    });
+    state.target_container = pack;
+    state.target_stuck = stuck;
+    state.target_pickable = !pack && !stuck;
+    (thing, state)
+}
+
+#[test]
+fn a_right_click_on_the_selection_s_bar_opens_open_and_pick_up_for_a_sack_on_the_ground() {
+    let (sack, state) = on_the_ground("Sack", true, false);
+    let mut h = Harness::with_built_in_art();
+    h.frame(&state);
+    let bar = target_bar(&h);
+    h.move_to(bar.x + bar.w / 2.0, bar.y + bar.h / 2.0);
+    h.frame(&state);
+    assert!(
+        h.ui.pointer_over_ui,
+        "a press on the bar is not the world's, which would examine what is behind it"
+    );
+    let requests = right_click(&mut h, &state, bar);
+    assert!(
+        !requests.iter().any(|q| matches!(q, UiRequest::Examine(_))),
+        "{requests:?}"
+    );
+    let menu = h.ui.windows.item_menu.as_ref().expect("the menu is open");
+    assert!(menu.world);
+    assert_eq!(menu.item.id, sack);
+    let rows = menu_rows(&h);
+    assert_eq!(rows.len(), 3, "Open, Pick Up and Examine");
+    let requests = choose(&mut h, &state, rows[1]);
+    assert!(
+        requests.contains(&UiRequest::DragDrop {
+            item: sack,
+            target: DropTarget::BackpackButton,
+        }),
+        "{requests:?}"
+    );
+}
+
+#[test]
+fn a_chest_s_bar_offers_open_and_a_thing_s_offers_pick_up() {
+    for (name, pack, stuck, rows, first) in [
+        ("Storage", true, true, 2, "Open"),
+        ("Gem", false, false, 2, "Pick Up"),
+    ] {
+        let (thing, state) = on_the_ground(name, pack, stuck);
+        let mut h = Harness::with_built_in_art();
+        h.frame(&state);
+        let bar = target_bar(&h);
+        right_click(&mut h, &state, bar);
+        assert_eq!(menu_rows(&h).len(), rows, "{name}: its act and Examine");
+        let row = menu_rows(&h)[0];
+        let requests = choose(&mut h, &state, row);
+        let opened = requests.contains(&UiRequest::Use(thing));
+        let picked = requests.contains(&UiRequest::DragDrop {
+            item: thing,
+            target: DropTarget::BackpackButton,
+        });
+        assert_eq!(
+            (opened, picked),
+            (first == "Open", first == "Pick Up"),
+            "{name}: {requests:?}"
+        );
+    }
+}
+
+#[test]
+fn a_right_click_in_the_world_opens_the_menu_once_its_thing_is_the_selection() {
+    let (sack, state) = on_the_ground("Sack", true, false);
+    let mut h = Harness::with_built_in_art();
+    // The game asks for it with the click; the selection follows a frame or so later.
+    h.ui.windows.ask_world_menu(sack);
+    let before = carrying();
+    h.frame(&before);
+    assert!(
+        h.ui.windows.item_menu.is_none(),
+        "not on what was selected before"
+    );
+    h.frame(&state);
+    let menu = h.ui.windows.item_menu.as_ref().expect("the menu is open");
+    assert!(menu.world);
+    assert_eq!(menu.item.id, sack);
+    assert_eq!(menu_rows(&h).len(), 3, "Open, Pick Up and Examine");
+}
+
+#[test]
+fn a_right_click_opens_the_menu_by_the_pointer() {
+    // On an item in the inventory.
+    let state = carrying();
+    let mut h = open(&state);
+    let r = slot(&h, 1);
+    right_click(&mut h, &state, r);
+    let at = (r.x + r.w / 2.0, r.y + r.h / 2.0);
+    let menu = h.ui.windows.pad_box.expect("the menu is drawn");
+    assert!(
+        (menu.x - at.0).abs() < 2.0 && (menu.y - at.1).abs() < 6.0,
+        "{menu:?} hangs from the pointer at {at:?}"
+    );
+    // On the selection's bar.
+    let (_, state) = on_the_ground("Sack", true, false);
+    let mut h = Harness::with_built_in_art();
+    h.frame(&state);
+    let bar = target_bar(&h);
+    right_click(&mut h, &state, bar);
+    let at = (bar.x + bar.w / 2.0, bar.y + bar.h / 2.0);
+    let menu = h.ui.windows.pad_box.expect("the menu is drawn");
+    assert!(
+        (menu.x - at.0).abs() < 2.0 && (menu.y - at.1).abs() < 6.0,
+        "{menu:?} hangs from the pointer at {at:?}"
+    );
 }

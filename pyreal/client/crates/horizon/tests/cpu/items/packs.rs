@@ -6,7 +6,7 @@ use pyreal_client_contract::view::DropTarget;
 use pyreal_client_contract::UiRequest;
 use pyreal_horizon::draw::Rect;
 use pyreal_horizon::ui::game::{GameState, Item, Target};
-use pyreal_horizon::ui::kit::{Drop, SELECTED_RIM};
+use pyreal_horizon::ui::kit::{Drop, SELECT_CORE};
 use pyreal_horizon::ui::panels::WindowId;
 use pyreal_primitives::ObjectId;
 
@@ -105,6 +105,17 @@ fn click(h: &mut Harness, state: &GameState, at: (f32, f32)) -> Vec<UiRequest> {
     requests
 }
 
+/// Whether the selection's glow lights the tile in `r`: its hot rim, at any breath.
+fn glows_in(h: &Harness, r: Rect) -> bool {
+    h.list.quads.iter().any(|q| {
+        q.colour & 0x00FF_FFFF == SELECT_CORE & 0x00FF_FFFF
+            && q.dst.x >= r.x - 0.5
+            && q.dst.y >= r.y - 0.5
+            && q.dst.right() <= r.right() + 0.5
+            && q.dst.bottom() <= r.bottom() + 0.5
+    })
+}
+
 /// Whether a quad of `colour` lies within `r`.
 fn drawn_in(h: &Harness, r: Rect, colour: u32) -> bool {
     h.list.quads.iter().any(|q| {
@@ -129,12 +140,12 @@ fn the_selected_item_s_tile_is_marked_in_a_corpse_and_in_a_pack() {
         &h,
         |t| matches!(t, DropTarget::ItemListSlot { container, index: 0, .. } if *container == ME),
     )[0];
-    assert!(!drawn_in(&h, in_corpse, SELECTED_RIM));
+    assert!(!glows_in(&h, in_corpse));
     for (id, tile) in [(GEM, in_corpse), (POTION, in_pack)] {
         selecting(&mut state, id, None);
         let mut h = open(&state, &[WindowId::Loot, WindowId::Inventory]);
         h.frame(&state);
-        assert!(drawn_in(&h, tile, SELECTED_RIM), "{id:?}");
+        assert!(glows_in(&h, tile), "{id:?}");
     }
 }
 

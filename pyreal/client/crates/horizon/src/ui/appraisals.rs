@@ -54,6 +54,8 @@ pub struct Appraised {
     pub ask_again: bool,
     /// For a spell scroll, whether the character knows its spell, as the details were built.
     pub spell_known: Option<bool>,
+    /// The requirement lines the character did not meet, as the details were built.
+    pub unmet: pyreal_presentation::equip::Unmet,
 }
 
 impl Appraised {
@@ -71,6 +73,7 @@ impl Appraised {
             changed: view.changed,
             ask_again: view.remembered && view.ask_again,
             spell_known: view.spell_known,
+            unmet: pyreal_presentation::equip::unmet(view),
         }
     }
 

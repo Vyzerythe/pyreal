@@ -708,14 +708,10 @@ impl Hud {
     /// else selected but a creature or a player is used; with nothing (or a creature or a player)
     /// selected, the nearest thing is selected instead.
     fn use_key(state: &GameState, out: &mut Outcome) {
-        let in_loot = |id| {
-            state
-                .loot
-                .as_ref()
-                .is_some_and(|(_, _, items)| items.iter().any(|i| i.id == id))
-        };
+        let in_loot = |id| state.loot_items().any(|i| i.id == id);
         match &state.target {
-            // Use first: a thing used where it stands, a person; then a thing to pick up.
+            // Use first: a thing used where it stands (a pack on the ground opens), a person; then
+            // a thing to pick up. The pick-up key picks up a pack.
             Some(t) if state.target_usable_here || t.relation == Relation::Npc => {
                 out.requests.push(UiRequest::Use(t.id));
             }
@@ -736,6 +732,7 @@ impl Hud {
         self.level_seen = 0;
         self.level_banner_at = None;
         self.low_health = crate::ui::low_health::LowHealth::default();
+        self.plates.left_world();
     }
 
     /// Whether the log-out question is up.
@@ -989,7 +986,7 @@ impl Hud {
         element!("ending", self.effects_ending(p, ctx, editing));
         element!("ownbars", self.own_bars(p, state));
         element!("status", self.status_row(p, ctx, state));
-        element!("target", self.target_bar(p, ctx, state));
+        element!("target", self.target_bar(p, ctx, state, windows));
         element!("party", self.party_list(p, ctx, state, out));
         let sent_from = out.requests.len();
         element!("chat", self.log.frame(p, ctx, state, out));
@@ -1956,8 +1953,7 @@ impl Hud {
                     .flatten()
                     .and_then(|s| s.look.as_ref());
                 if let Some(it) = look {
-                    crate::ui::panels::stack_count(p, r, it, ctx.colours.edge());
-                    windows.tile_marks(p, state, r, it);
+                    windows.tile_marks(p, state, r, it, ctx.colours.edge());
                 }
                 if bar == 1 {
                     self.drop_slots.push((r, u32::try_from(i).unwrap_or(0)));
@@ -2149,7 +2145,13 @@ impl Hud {
         }
     }
 
-    fn target_bar(&mut self, p: &mut Painter<'_>, _ctx: &mut Ctx<'_>, state: &GameState) {
+    fn target_bar(
+        &mut self,
+        p: &mut Painter<'_>,
+        ctx: &mut Ctx<'_>,
+        state: &GameState,
+        windows: &mut Windows,
+    ) {
         let Some(t) = self.target_shown(state) else {
             return;
         };
@@ -2201,6 +2203,16 @@ impl Hud {
         if let Some(icon) = icon {
             let ir = Rect::new(x - 52.0 * k, y - 28.0 * k, 40.0 * k, 40.0 * k);
             p.sprite(&icon, ir, WHITE);
+        }
+        // A right-click on the selection's bar opens what can be done with it, as the pad's
+        // options button does.
+        // The bar holds the pointer, so the press is not the world's as well.
+        let whole = Rect::new(x - 52.0 * k, y - 28.0 * k, w + 52.0 * k, 42.0 * k);
+        if ctx.input.hover(&whole) {
+            ctx.hot = true;
+        }
+        if self.alt.is_none() && ctx.input.right_clicked(&whole) {
+            windows.ask_world_menu(t.id);
         }
     }
 
@@ -2500,7 +2512,30 @@ impl Hud {
         // for each kind where the player chose that. The one under the pointer is named, and a
         // click selects it.
         let shapes = self.awareness.shapes(state);
-        let mut hovered: Option<(f32, &crate::ui::game::Blip)> = None;
+        // With a dungeon's floor under the radar, blips on other levels are dimmed with a sign
+        // of which way, as on the Map's Dungeon tab.
+        let levels = windows
+            .dungeon
+            .floors
+            .clone()
+            .filter(|f| {
+                self.awareness.dungeon_floor(state)
+                    && !state.teleporting
+                    && state.cell.is_some_and(|c| u32::from(f.block) == c >> 16)
+            })
+            .zip(state.local)
+            .map(|(f, (x, y, z))| {
+                let at = windows.dungeon.level_of_player(state.cell, z);
+                (f, (x, y, z), isize::try_from(at).unwrap_or(0))
+            });
+        let off_of = |b: &crate::ui::game::Blip| {
+            levels.as_ref().map_or(0, |(f, (x, y, z), at)| {
+                let dz = state.heights.get(&b.id).copied().unwrap_or(0.0);
+                let spot = crate::ui::dungeon::spot_of((*x, *y), state.heading, b.dx, b.dy);
+                isize::try_from(f.level_at(spot, z + dz)).unwrap_or(0) - at
+            })
+        };
+        let mut hovered: Option<(f32, &crate::ui::game::Blip, isize)> = None;
         for b in &state.blips {
             let (bx, by) = (b.dx / range * radius, -b.dy / range * radius);
             let (bx, by) = (bx * lag_cos - by * lag_sin, by * lag_cos + bx * lag_sin);
@@ -2524,6 +2559,13 @@ impl Hud {
             if b.kind != BlipKind::Selected && !self.awareness.shows(mark) {
                 continue;
             }
+            let off = off_of(b);
+            let Some(fade) =
+                crate::ui::dungeon::marker_opacity(off, false, b.kind == BlipKind::Selected)
+            else {
+                continue;
+            };
+            let from = p.list.mark();
             let colour = if b.colour != 0 {
                 b.colour
             } else {
@@ -2567,10 +2609,14 @@ impl Hud {
                     0xFFFF_E050,
                 );
             }
+            if off != 0 {
+                crate::ui::awareness::level_sign(p, (px, py), k, (off > 0, off.unsigned_abs() > 1));
+            }
+            crate::ui::awareness::fade_from(p, from, fade);
             let (mx, my) = ctx.input.mouse;
             let dist = (mx - px).powi(2) + (my - py).powi(2);
-            if dist <= (12.0 * k).powi(2) && hovered.is_none_or(|(d, _)| dist < d) {
-                hovered = Some((dist, b));
+            if dist <= (12.0 * k).powi(2) && hovered.is_none_or(|(d, ..)| dist < d) {
+                hovered = Some((dist, b, off));
             }
         }
         // The corpses of the player's kills, which the game's radar leaves out, as a grey cross.
@@ -2588,13 +2634,22 @@ impl Hud {
                 if bx * bx + by * by > radius * radius {
                     continue;
                 }
+                let off = off_of(b);
+                let Some(fade) = crate::ui::dungeon::marker_opacity(off, false, false) else {
+                    continue;
+                };
                 let (px, py) = (centre.0 + bx, centre.1 + by);
                 let colour = aw::mark_colour(aw::Mark::Corpse, 0);
+                let from = p.list.mark();
                 aw::draw_mark(p, aw::Mark::Corpse, (px, py), k, colour);
+                if off != 0 {
+                    aw::level_sign(p, (px, py), k, (off > 0, off.unsigned_abs() > 1));
+                }
+                aw::fade_from(p, from, fade);
                 let (mx, my) = ctx.input.mouse;
                 let dist = (mx - px).powi(2) + (my - py).powi(2);
-                if dist <= (12.0 * k).powi(2) && hovered.is_none_or(|(d, _)| dist < d) {
-                    hovered = Some((dist, b));
+                if dist <= (12.0 * k).powi(2) && hovered.is_none_or(|(d, ..)| dist < d) {
+                    hovered = Some((dist, b, off));
                 }
             }
         }
@@ -2705,8 +2760,11 @@ impl Hud {
             );
         }
         if ctx.over(&r) {
-            if let Some((_, b)) = hovered {
-                self.tip(b.name.clone(), vec![]);
+            if let Some((_, b, off)) = hovered {
+                let lines = crate::ui::dungeon::level_phrase(off)
+                    .map(|l| vec![format!("{l}.")])
+                    .unwrap_or_default();
+                self.tip(b.name.clone(), lines);
                 if ctx.input.clicked(&r) {
                     out.requests.push(UiRequest::Select(b.id));
                 }

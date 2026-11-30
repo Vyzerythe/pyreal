@@ -14,7 +14,7 @@
 //!   that function returns **0** for an item the shop refuses, because its first act is to
 //!   return 0 whenever `inq_acceptability(pwd)` is non-zero.
 
-use pyreal_client_contract::view::{ShopRow, ShopView};
+use pyreal_client_contract::view::{ShopCurrency, ShopRow, ShopView};
 
 /// The vendor panel's three lists and two totals, for one world.
 ///
@@ -127,6 +127,7 @@ pub fn shop(w: &pyreal_client_model::World) -> ShopView {
             ))
         })),
         total_value: s.total_value,
+        currency: currency(w),
         type_filters: type_filters(w),
         sell_rate_bits: s.profile.sell_price.to_bits(),
         notes_cash_anywhere: w.era_features.trade_notes_cash_anywhere,
@@ -134,6 +135,25 @@ pub fn shop(w: &pyreal_client_model::World) -> ShopView {
         sells_scrolls: false,
         new_spells: Vec::new(),
     }
+}
+
+/// The vendor's alternate currency, named by the server's trade name or a carried stack of it.
+fn currency(w: &pyreal_client_model::World) -> Option<ShopCurrency> {
+    let held = w.trade_currency_held()?;
+    let item = w.trade_currency_item();
+    let trade_name = w.shop.profile.trade_name.trim();
+    let plural_name = if trade_name.is_empty() {
+        item.map(pyreal_client_model::weenie::plural_name)
+            .unwrap_or_default()
+    } else {
+        trade_name.to_owned()
+    };
+    Some(ShopCurrency {
+        wcid: w.shop.profile.trade_id.0,
+        name: item.map(|p| p.name.clone()).filter(|n| !n.is_empty()),
+        plural_name,
+        held,
+    })
 }
 
 /// Count selected units for buying and live stack quantities for selling.

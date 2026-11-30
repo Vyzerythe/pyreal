@@ -696,6 +696,8 @@ pyreal_testkit::scenarios! {
     scenario_a_whole_stack_drop_is_a_move => a_whole_stack_drop_is_a_move ["inventory.split.dragging-a-whole-stack-is-a-move-and-not-a-split"],
     scenario_a_stale_or_oversized_stack_count_is_ignored => a_stale_or_oversized_stack_count_is_ignored ["inventory.stack-size.a-stale-or-oversized-update-is-ignored"],
     scenario_the_shards_message_opens_the_shop => the_shards_message_opens_the_shop ["vendor.shop.the-shards-own-message-opens-the-shop-and-replaces-it"],
+    scenario_a_pyreal_shop_counts_in_pyreals => a_pyreal_shop_counts_in_pyreals ["vendor.currency.a-pyreal-shop-prices-and-purse-are-in-pyreals"],
+    scenario_an_alternate_currency_shop_counts_in_its_currency => an_alternate_currency_shop_counts_in_its_currency ["vendor.currency.an-alternate-currency-shop-prices-its-buy-side-in-that-currency-and-follows-the-players-stack"],
     scenario_the_button_and_the_basket_each_buy_once => the_button_and_the_basket_each_buy_once ["vendor.buy.the-button-and-the-basket-each-send-one-purchase"],
     scenario_the_quantity_only_moves_a_stackable_row => the_quantity_only_moves_a_stackable_row ["vendor.buy.the-quantity-slider-only-moves-a-stackable-row"],
     scenario_a_broke_or_full_player_buys_nothing => a_broke_or_full_player_buys_nothing ["vendor.buy.a-player-with-no-money-or-no-room-is-refused-and-sends-nothing"],
@@ -1864,6 +1866,117 @@ pub fn the_shards_message_opens_the_shop() {
     c.assert_behaviour(
         "vendor.shop.the-shards-own-message-opens-the-shop-and-replaces-it",
         move |_| nothing_yet && opened && replaced,
+    );
+}
+
+const COINS: ObjectId = ObjectId(0x7000_004D);
+/// The class of the coin an alternate-currency shop takes.
+const COIN_CLASS: u32 = 23_400;
+
+/// A shop that takes coins instead of pyreals, as ACE describes one: the coin's class, how many the
+/// player holds and the coin's plural name.
+fn a_coin_shop(held: i32) -> pyreal_protocol::trade::VendorInfo {
+    let mut m = a_shop(MERCHANT, &[(OIL, "Oil of Rendering", 10)]);
+    m.profile.trade_id = COIN_CLASS;
+    m.profile.trade_num = held;
+    m.profile.trade_name = "Ancient Mhoire Coins".to_owned();
+    m
+}
+
+/// The lines the Shop window draws: its buy-side purse, the stock row's cost line, the buy-side
+/// basket line and the sell-side purse.
+fn shop_lines(w: &World) -> [String; 4] {
+    use pyreal_presentation::vendor as lines;
+    let shop = pyreal_client_runtime::vendor_view::shop(w);
+    let currency = shop.currency.as_ref();
+    let held = currency.map_or(shop.total_value, |c| c.held);
+    let price = shop.stock.first().map_or(0, |r| r.price);
+    [
+        lines::purse_line(held, currency),
+        lines::item_cost_line(price, held, 1, currency),
+        lines::transaction_line("Buying", 1, price, currency),
+        lines::purse_line(shop.total_value, None),
+    ]
+}
+
+/// A shop with no alternate currency prices and counts the purse in pyreals on both tabs.
+pub fn a_pyreal_shop_counts_in_pyreals() {
+    let c = at_a_shop(&[(OIL, "Oil of Rendering", 10)]);
+    let w = c.view().world();
+    let pyreals = pyreal_client_runtime::vendor_view::shop(w)
+        .currency
+        .is_none()
+        && shop_lines(w)
+            == [
+                "You have 1,000,000p",
+                "costs 10p (you have 1,000,000p)",
+                "Buying 1 item worth 10p",
+                "You have 1,000,000p",
+            ];
+    let mut c = c;
+    c.assert_behaviour(
+        "vendor.currency.a-pyreal-shop-prices-and-purse-are-in-pyreals",
+        move |_| pyreals,
+    );
+}
+
+/// A shop that takes coins prices its stock and counts the buy-side purse in coins, named as the
+/// shard names them; the sell side stays in pyreals; and the count follows the player's coins.
+pub fn an_alternate_currency_shop_counts_in_its_currency() {
+    let mut c = HeadlessClient::model();
+    a_solvent_player(&mut c);
+    {
+        let w = c.world_mut();
+        put(
+            w,
+            COINS,
+            "Ancient Mhoire Coin",
+            PublicWeenieDesc {
+                wcid: COIN_CLASS,
+                obj_type: item_type::MISC,
+                stack_size: Some(12),
+                max_stack_size: Some(100),
+                value: Some(12),
+                container_id: Some(PLAYER),
+                ..PublicWeenieDesc::default()
+            },
+        );
+        let held = [ContentProfile {
+            iid: COINS,
+            container_properties: 0,
+        }];
+        w.view_object_contents(PLAYER, &held, &mut RecordingSink::default());
+    }
+    c.when(Inbound::message(&a_coin_shop(12)));
+    let parsed = {
+        let w = c.view().world();
+        let shop = pyreal_client_runtime::vendor_view::shop(w);
+        shop.currency
+            == Some(pyreal_client_contract::view::ShopCurrency {
+                wcid: COIN_CLASS,
+                name: Some("Ancient Mhoire Coin".into()),
+                plural_name: "Ancient Mhoire Coins".into(),
+                held: 12,
+            })
+    };
+    let in_coins = shop_lines(c.view().world())
+        == [
+            "You have 12 Ancient Mhoire Coins",
+            "costs 10 Ancient Mhoire Coins (you have 12 Ancient Mhoire Coins)",
+            "Buying 1 item worth 10 Ancient Mhoire Coins",
+            "You have 1,000,000p",
+        ];
+
+    // Ten coins spent: the shard's new count for the stack is what the window shows.
+    c.when(Inbound::message(&new_count(1, COINS, 2, 2)));
+    let followed = shop_lines(c.view().world())[0] == "You have 2 Ancient Mhoire Coins";
+    // One left reads in the singular, from the coin's own name.
+    c.when(Inbound::message(&new_count(2, COINS, 1, 1)));
+    let one = shop_lines(c.view().world())[0] == "You have 1 Ancient Mhoire Coin";
+
+    c.assert_behaviour(
+        "vendor.currency.an-alternate-currency-shop-prices-its-buy-side-in-that-currency-and-follows-the-players-stack",
+        move |_| parsed && in_coins && followed && one,
     );
 }
 

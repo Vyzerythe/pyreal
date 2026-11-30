@@ -9,7 +9,7 @@
 //! and Close.
 
 use crate::art::AcArt as _;
-use pyreal_client_contract::view::{ShopRow, TradeButtonState, TradeRow};
+use pyreal_client_contract::view::{ShopCurrency, ShopRow, ShopView, TradeButtonState, TradeRow};
 use pyreal_client_contract::UiRequest;
 use pyreal_presentation::vendor as retail;
 use pyreal_primitives::ObjectId;
@@ -30,7 +30,8 @@ struct Row {
     right: String,
 }
 
-fn shop_row(r: &ShopRow) -> Row {
+/// `currency` is the vendor's for a row it sells, `None` for a row it buys in pyreals.
+fn shop_row(r: &ShopRow, currency: Option<&ShopCurrency>) -> Row {
     Row {
         item: r.item,
         icon: r.icon.map(|d| d.0),
@@ -39,8 +40,16 @@ fn shop_row(r: &ShopRow) -> Row {
         } else {
             r.name.clone()
         },
-        right: format!("{}p", retail_commas(r.price)),
+        right: retail::amount(r.price, currency),
     }
+}
+
+/// What the buy side counts in and how much of it the player has: the vendor's alternate currency,
+/// else pyreals. The sell side is always pyreals.
+fn buy_money(shop: &ShopView) -> (i32, Option<&ShopCurrency>) {
+    shop.currency
+        .as_ref()
+        .map_or((shop.total_value, None), |c| (c.held, Some(c)))
 }
 
 fn trade_row(r: &TradeRow) -> Row {
@@ -50,10 +59,6 @@ fn trade_row(r: &TradeRow) -> Row {
         name: r.name.clone(),
         right: String::new(),
     }
-}
-
-fn retail_commas(v: i32) -> String {
-    pyreal_presentation::appraisal::insert_commas(v)
 }
 
 /// What was done to a list's rows this frame: the row clicked, the row double-clicked and the
@@ -67,14 +72,15 @@ struct Pressed {
     hovered: Option<usize>,
 }
 
-/// A scrolling list of rows, and what was done to them.
+/// A scrolling list of rows, the chosen one lit at the selection glow's breath, and what was done
+/// to them.
 fn list(
     p: &mut Painter<'_>,
     ctx: &mut Ctx<'_>,
     area: Rect,
     rows: &[Row],
     looks: &[Item],
-    selected: Option<ObjectId>,
+    selected: Option<(ObjectId, f32)>,
     scroll: &mut f32,
 ) -> Pressed {
     let k = p.scale;
@@ -110,7 +116,7 @@ fn list(
             r.w,
             r.bottom().min(area.bottom()) - r.y.max(area.y),
         );
-        let on = selected == Some(row.item);
+        let on = selected.is_some_and(|(id, _)| id == row.item);
         // Each row is a stop for the pad.
         let over = ctx.over(&visible);
         if on || over {
@@ -126,11 +132,24 @@ fn list(
         if let Some(icon) = icon {
             p.sprite(&icon, icon_r, WHITE);
         }
+        // The chosen row's picture glows as a selected tile does.
+        if let Some((_, pulse)) = selected.filter(|_| on) {
+            kit::select_glow(p, icon_r, pulse, 1.0);
+        }
+        // The name stops short of the price, which a vendor's own currency makes long.
+        let name_x = icon_r.right() + 8.0 * k;
+        let price_w = if row.right.is_empty() {
+            0.0
+        } else {
+            p.measure(&price, &row.right) + 16.0 * k
+        };
+        let name_w = (r.right() - 8.0 * k - price_w - name_x).max(0.0);
+        let shown = p.fit(&name, &row.name, name_w);
         p.text_in(
             &name,
-            Rect::new(icon_r.right() + 8.0 * k, r.y, r.w * 0.62, r.h),
+            Rect::new(name_x, r.y, name_w, r.h),
             Align::Left,
-            &row.name,
+            &shown,
         );
         if !row.right.is_empty() {
             p.text_in(&price, r.offset(-8.0 * k, 0.0), Align::Right, &row.right);
@@ -207,6 +226,7 @@ impl Windows {
             return;
         };
         let k = p.scale;
+        let (held, currency) = buy_money(shop);
         let dim = TextStyle::new(Family::Body, 12.0, ctx.colours.dim()).edge(ctx.colours.edge());
         let text = TextStyle::new(Family::Body, 13.0, ctx.colours.text()).edge(ctx.colours.edge());
         // Something of the player's dragged over the window turns it to selling.
@@ -242,7 +262,11 @@ impl Windows {
             &dim,
             Rect::new(body.x, body.y, body.w - 6.0 * k, 26.0 * k),
             Align::Right,
-            &retail::purse_line(shop.total_value),
+            &if self.vendor_tab == 0 {
+                retail::purse_line(held, currency)
+            } else {
+                retail::purse_line(shop.total_value, None)
+            },
         );
         let top = body.y + 34.0 * k;
         let foot = body.bottom() - 34.0 * k;
@@ -328,7 +352,7 @@ impl Windows {
                 out.requests
                     .push(UiRequest::VendorSetObjectStackSize { item, size });
             }
-            let rows: Vec<Row> = stock.iter().map(|r| shop_row(r)).collect();
+            let rows: Vec<Row> = stock.iter().map(|r| shop_row(r, currency)).collect();
             let list_area = Rect::new(left.x, left.y + 30.0 * k, left.w, left.h - 30.0 * k);
             let Pressed {
                 clicked,
@@ -341,7 +365,7 @@ impl Windows {
                 list_area,
                 &rows,
                 &state.looks,
-                self.vendor_selected,
+                self.vendor_selected.map(|id| (id, self.select_pulse)),
                 &mut self.vendor_scroll,
             );
             // The stock's details as the pointer rests on a row.
@@ -410,7 +434,7 @@ impl Windows {
                     &dim,
                     left.x,
                     info_y + 18.0 * k,
-                    &retail::item_cost_line(row_cost(shop, r, q), shop.total_value, q),
+                    &retail::item_cost_line(row_cost(shop, r, q), held, q, currency),
                 );
                 if max > 1 {
                     let minus = Rect::new(left.right() - 120.0 * k, info_y, 26.0 * k, 22.0 * k);
@@ -471,14 +495,18 @@ impl Windows {
                     self.tip = Some((ADD_NEW_SPELLS.into(), vec![ADD_NEW_SPELLS_TIP.into()]));
                 }
             }
-            let basket: Vec<Row> = shop.buy_list.iter().map(shop_row).collect();
+            let basket: Vec<Row> = shop
+                .buy_list
+                .iter()
+                .map(|r| shop_row(r, currency))
+                .collect();
             let pressed = list(
                 p,
                 ctx,
                 right,
                 &basket,
                 &state.looks,
-                self.basket_selected,
+                self.basket_selected.map(|id| (id, self.select_pulse)),
                 &mut self.basket_scroll,
             );
             if let Some(i) = pressed.clicked {
@@ -495,7 +523,7 @@ impl Windows {
                 &text,
                 right.x,
                 right.bottom() + 8.0 * k,
-                &retail::transaction_line("Buying", shop.buy_items, shop.buy_transaction),
+                &retail::transaction_line("Buying", shop.buy_items, shop.buy_transaction, currency),
             );
             let rx = right.x;
             if kit::button(
@@ -544,14 +572,14 @@ impl Windows {
                 "Drag items here from your inventory to sell them.",
             );
             ctx.drops.push((area, Some(Drop::Sell)));
-            let rows: Vec<Row> = shop.sell_list.iter().map(shop_row).collect();
+            let rows: Vec<Row> = shop.sell_list.iter().map(|r| shop_row(r, None)).collect();
             let pressed = list(
                 p,
                 ctx,
                 area,
                 &rows,
                 &state.looks,
-                self.basket_selected,
+                self.basket_selected.map(|id| (id, self.select_pulse)),
                 &mut self.basket_scroll,
             );
             if let Some(i) = pressed.clicked {
@@ -568,7 +596,7 @@ impl Windows {
                 &text,
                 area.x,
                 area.bottom() + 8.0 * k,
-                &retail::transaction_line("Selling", shop.sell_items, shop.sell_transaction),
+                &retail::transaction_line("Selling", shop.sell_items, shop.sell_transaction, None),
             );
             let chosen = self
                 .basket_selected
@@ -798,7 +826,7 @@ fn row_name(r: &ShopRow, count: u32) -> String {
 
 /// What `count` of stock row `r` costs: the vendor's price for the whole count, as the basket and
 /// the charge price it.
-fn row_cost(shop: &pyreal_client_contract::view::ShopView, r: &ShopRow, count: u32) -> i32 {
+fn row_cost(shop: &ShopView, r: &ShopRow, count: u32) -> i32 {
     pyreal_rules::vendor::sell_price_on_world(
         shop.notes_cash_anywhere,
         r.unit_value,
@@ -811,7 +839,6 @@ fn row_cost(shop: &pyreal_client_contract::view::ShopView, r: &ShopRow, count: u
 #[cfg(test)]
 mod tests {
     use super::*;
-    use pyreal_client_contract::view::ShopView;
 
     /// A count of a stock row costs what the basket and the charge make it: the vendor's price
     /// of the whole count, not the one-unit price times the count.

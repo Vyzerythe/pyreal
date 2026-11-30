@@ -367,7 +367,7 @@ pub const ROWS: &[Row] = &[
     row(M::MAGIC, "CombatFirstSpellTab", G::Combat, "First Spell Tab"),
     row(M::MAGIC, "CombatLastSpellTab", G::Combat, "Last Spell Tab"),
     row(M::ITEM_SELECTION, "SelectionSelf", G::Selection, "Select Self"),
-    row(M::ITEM_SELECTION, "SelectionPickUp", G::Selection, "Move Selected to Backpack"),
+    row(M::ITEM_SELECTION, "SelectionPickUp", G::Selection, "Pick Up Selected"),
     row(M::OWN, "LootAll", G::Selection, "Loot All"),
     row(M::OWN, "MarkKeep", G::Selection, "Mark as Keep"),
     row(M::OWN, "MarkJunk", G::Selection, "Mark as Junk"),

@@ -829,6 +829,12 @@ impl HorizonFrontEnd {
         // is interrupted: no hold to charge, no advanced combat interface and no Repeat Attacks
         // option.
         cx.set_press_attacks(true);
+        // A right-click on something in the world other than a creature opens what can be done
+        // with it.
+        cx.set_right_click_menu(true);
+        if let Some(id) = cx.take_world_menu() {
+            self.ui.windows.ask_world_menu(id);
+        }
         self.deliver_power_bar_notices(std::mem::take(&mut notices.power_bar));
         let dt = self
             .last_time
@@ -1243,6 +1249,12 @@ impl HorizonFrontEnd {
             }
             if let Some(id) = self.ground {
                 state.loot = crate::state::loot(&view, id);
+                state.loot_packs = crate::state::loot_packs(&view, id);
+                state.loot_look = state
+                    .loot
+                    .is_some()
+                    .then(|| crate::state::item_of(&view, id));
+                state.loot_capacity = view.items_capacity(id).filter(|c| *c > 0);
             }
             state.looting_all = view.loot_all_running();
             state.item_run = view.item_run();
@@ -2177,8 +2189,9 @@ fn spell_tab_keys(keys: Option<&crate::ui::game::KeyBindingsView>) -> (String, S
     (first(COMBAT_PREV_SPELL_TAB), first(COMBAT_NEXT_SPELL_TAB))
 }
 
-/// The appraisals of the objects the interface watches, read again only when a new reply came
-/// or a scroll's spell was learned or forgotten.
+/// The appraisals of the objects the interface watches, read again only when a new reply came,
+/// a scroll's spell was learned or forgotten, or the character came to meet a requirement or
+/// stopped meeting it.
 fn watched_appraisals(
     view: &dyn pyreal_client_contract::view::GameView,
     watch: &[ObjectId],
@@ -2190,10 +2203,11 @@ fn watched_appraisals(
         .iter()
         .filter_map(|&id| {
             let p = view.appraisal(id)?;
-            if let Some(a) = last
-                .get(&id)
-                .filter(|a| a.delivery == p.delivery && a.spell_known == p.spell_known)
-            {
+            if let Some(a) = last.get(&id).filter(|a| {
+                a.delivery == p.delivery
+                    && a.spell_known == p.spell_known
+                    && a.unmet == pyreal_presentation::equip::unmet(&p)
+            }) {
                 return Some(a.clone());
             }
             let a = Appraised::of(id, &p, crate::state::examined(view, id)?);
@@ -2239,6 +2253,54 @@ mod tests {
             note(&View(Some(true)), &mut last),
             Some(("You already know this spell.".into(), 2))
         );
+    }
+
+    #[test]
+    fn an_item_s_watched_details_say_it_cannot_be_equipped_until_the_character_meets_it() {
+        use pyreal_client_contract::view::{
+            AppraisalView, GameView, WieldRequirementView, WielderSkill, WielderView,
+        };
+        #[derive(Debug)]
+        struct View(i32);
+        impl GameView for View {
+            fn name(&self, _: ObjectId) -> Option<&str> {
+                Some("Iron Mace")
+            }
+            fn appraisal(&self, _: ObjectId) -> Option<AppraisalView> {
+                Some(AppraisalView {
+                    success: true,
+                    delivery: 1,
+                    valid_locations: 0x0010_0000,
+                    wield_requirements: vec![WieldRequirementView {
+                        requirement: 1,
+                        difficulty: 200,
+                        skill: 44,
+                        subject: Some("Heavy Weapons".into()),
+                    }],
+                    wielder: Some(WielderView {
+                        skills: vec![WielderSkill {
+                            id: 44,
+                            sac: 2,
+                            base: self.0,
+                            buffed: self.0,
+                        }],
+                        ..WielderView::default()
+                    }),
+                    ..AppraisalView::default()
+                })
+            }
+        }
+        let id = ObjectId(3);
+        let mut last = BTreeMap::new();
+        let note = |v: &View, last: &mut BTreeMap<_, _>| {
+            watched_appraisals(v, &[id], last)[0].detail.note.clone()
+        };
+        assert_eq!(
+            note(&View(150), &mut last),
+            Some(("This item cannot be equipped.".into(), 2))
+        );
+        // The same reply, with the skill raised past the requirement.
+        assert_eq!(note(&View(200), &mut last), None);
     }
 
     #[test]

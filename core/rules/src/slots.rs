@@ -272,9 +272,184 @@ pub fn location_info_from_element_id(element: u32) -> Option<(u32, SlotSide)> {
         .map(|(_, m, s)| (*m, *s))
 }
 
+/// The body parts armour covers, in head-to-foot order, with the clothing bit that shares each.
+const BODY_PARTS: [(u32, &str); 9] = [
+    (loc::HEAD_WEAR, "Head"),
+    (loc::CHEST_ARMOR, "Chest"),
+    (loc::ABDOMEN_ARMOR, "Abdomen"),
+    (loc::UPPER_ARM_ARMOR, "Upper Arms"),
+    (loc::LOWER_ARM_ARMOR, "Lower Arms"),
+    (loc::HAND_WEAR, "Hands"),
+    (loc::UPPER_LEG_ARMOR, "Upper Legs"),
+    (loc::LOWER_LEG_ARMOR, "Lower Legs"),
+    (loc::FOOT_WEAR, "Feet"),
+];
+
+/// The shirt's and the pants' clothing bits, with the body part each covers.
+const SHIRT_PARTS: [(u32, &str); 3] = [
+    (loc::CHEST_WEAR, "Chest"),
+    (loc::UPPER_ARM_WEAR, "Upper Arms"),
+    (loc::LOWER_ARM_WEAR, "Lower Arms"),
+];
+const PANTS_PARTS: [(u32, &str); 3] = [
+    (loc::ABDOMEN_WEAR, "Abdomen"),
+    (loc::UPPER_LEG_WEAR, "Upper Legs"),
+    (loc::LOWER_LEG_WEAR, "Lower Legs"),
+];
+
+/// The single slots, in the paper doll's order.
+const SINGLE_SLOTS: [(u32, &str); 10] = [
+    (loc::NECK_WEAR, "Neck"),
+    (
+        loc::MELEE_WEAPON | loc::MISSILE_WEAPON | loc::HELD,
+        "Main Hand",
+    ),
+    (loc::TWO_HANDED, "Both Hands"),
+    (loc::SHIELD, "Shield"),
+    (loc::MISSILE_AMMO, "Ammunition"),
+    (loc::TRINKET_ONE, "Trinket"),
+    (loc::CLOAK, "Cloak"),
+    (loc::SIGIL_ONE, "Blue Aetheria"),
+    (loc::SIGIL_TWO, "Yellow Aetheria"),
+    (loc::SIGIL_THREE, "Red Aetheria"),
+];
+
+/// `a`, `a and b`, `a, b and c`.
+fn and_list(names: &[&str]) -> String {
+    match names {
+        [] => String::new(),
+        [one] => (*one).to_owned(),
+        [rest @ .., last] => format!("{} and {last}", rest.join(", ")),
+    }
+}
+
+/// Where an item with `valid_locations` goes, in plain words: `"Left or Right Finger"`,
+/// `"Chest, Abdomen and Upper Arms"`, `"Shirt (Chest and Upper Arms)"`, `"Main Hand"`.
+///
+/// A paired wrist or finger mask is either side; armour bits are all covered at once. `None`
+/// when the item goes in no slot.
+#[must_use]
+pub fn slot_name(valid_locations: u32) -> Option<String> {
+    let at = valid_locations;
+    let mut parts: Vec<String> = Vec::new();
+    let covered = |table: &[(u32, &'static str)]| -> Vec<&'static str> {
+        table
+            .iter()
+            .filter(|(bit, _)| at & bit != 0)
+            .map(|(_, name)| *name)
+            .collect()
+    };
+    let body = covered(&BODY_PARTS);
+    if !body.is_empty() {
+        parts.push(and_list(&body));
+    }
+    for (garment, table) in [("Shirt", &SHIRT_PARTS), ("Pants", &PANTS_PARTS)] {
+        let under = covered(table);
+        if !under.is_empty() {
+            parts.push(format!("{garment} ({})", and_list(&under)));
+        }
+    }
+    for (both, left, right, name) in [
+        (
+            loc::WRIST_WEAR,
+            loc::WRIST_WEAR_LEFT,
+            loc::WRIST_WEAR_RIGHT,
+            "Wrist",
+        ),
+        (
+            loc::FINGER_WEAR,
+            loc::FINGER_WEAR_LEFT,
+            loc::FINGER_WEAR_RIGHT,
+            "Finger",
+        ),
+    ] {
+        match at & both {
+            0 => {}
+            m if m == both => parts.push(format!("Left or Right {name}")),
+            m if m == left => parts.push(format!("Left {name}")),
+            m if m == right => parts.push(format!("Right {name}")),
+            _ => {}
+        }
+    }
+    for (bits, name) in SINGLE_SLOTS {
+        if at & bits != 0 {
+            parts.push(name.to_owned());
+        }
+    }
+    if parts.is_empty() {
+        None
+    } else {
+        Some(parts.join(" or "))
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn jewelry_names_its_paired_slots_as_either_side() {
+        assert_eq!(
+            slot_name(loc::FINGER_WEAR).as_deref(),
+            Some("Left or Right Finger")
+        );
+        assert_eq!(
+            slot_name(loc::WRIST_WEAR).as_deref(),
+            Some("Left or Right Wrist")
+        );
+        assert_eq!(
+            slot_name(loc::FINGER_WEAR_LEFT).as_deref(),
+            Some("Left Finger")
+        );
+        assert_eq!(
+            slot_name(loc::WRIST_WEAR_RIGHT).as_deref(),
+            Some("Right Wrist")
+        );
+        assert_eq!(slot_name(loc::NECK_WEAR).as_deref(), Some("Neck"));
+    }
+
+    #[test]
+    fn multi_slot_armor_names_every_part_it_covers() {
+        assert_eq!(
+            slot_name(loc::CHEST_ARMOR | loc::ABDOMEN_ARMOR | loc::UPPER_ARM_ARMOR).as_deref(),
+            Some("Chest, Abdomen and Upper Arms")
+        );
+        assert_eq!(slot_name(loc::CHEST_ARMOR).as_deref(), Some("Chest"));
+        assert_eq!(
+            slot_name(loc::UPPER_LEG_ARMOR | loc::LOWER_LEG_ARMOR).as_deref(),
+            Some("Upper Legs and Lower Legs")
+        );
+        assert_eq!(slot_name(loc::HEAD_WEAR).as_deref(), Some("Head"));
+        assert_eq!(slot_name(loc::FOOT_WEAR).as_deref(), Some("Feet"));
+    }
+
+    #[test]
+    fn clothing_names_the_shirt_or_pants_and_what_it_covers() {
+        assert_eq!(
+            slot_name(loc::CHEST_WEAR | loc::UPPER_ARM_WEAR | loc::LOWER_ARM_WEAR).as_deref(),
+            Some("Shirt (Chest, Upper Arms and Lower Arms)")
+        );
+        assert_eq!(
+            slot_name(loc::ABDOMEN_WEAR | loc::UPPER_LEG_WEAR | loc::LOWER_LEG_WEAR).as_deref(),
+            Some("Pants (Abdomen, Upper Legs and Lower Legs)")
+        );
+    }
+
+    #[test]
+    fn held_items_name_their_hand() {
+        assert_eq!(slot_name(loc::MELEE_WEAPON).as_deref(), Some("Main Hand"));
+        assert_eq!(slot_name(loc::MISSILE_WEAPON).as_deref(), Some("Main Hand"));
+        assert_eq!(slot_name(loc::HELD).as_deref(), Some("Main Hand"));
+        assert_eq!(slot_name(loc::TWO_HANDED).as_deref(), Some("Both Hands"));
+        assert_eq!(slot_name(loc::SHIELD).as_deref(), Some("Shield"));
+        assert_eq!(slot_name(loc::MISSILE_AMMO).as_deref(), Some("Ammunition"));
+        assert_eq!(slot_name(loc::CLOAK).as_deref(), Some("Cloak"));
+        assert_eq!(
+            slot_name(loc::SIGIL_TWO).as_deref(),
+            Some("Yellow Aetheria")
+        );
+        assert_eq!(slot_name(0), None);
+    }
 
     /// Oracle: the recovered inventory behavior §4's `INVENTORY_LOC` table.
     /// The composites are what a rebuild gets wrong.

@@ -11,6 +11,7 @@ use pyreal_horizon::ui::kit::Drop;
 use pyreal_horizon::ui::panels::WindowId;
 use pyreal_input::pad::{PadButton, PadState};
 use pyreal_primitives::ObjectId;
+use pyreal_rules::slots::loc;
 
 use crate::Harness;
 
@@ -361,20 +362,177 @@ fn the_burden_is_worded_as_a_percentage() {
 
 #[test]
 fn a_weapon_dropped_on_the_shield_slot_is_asked_for_there_for_the_other_hand() {
-    let shield = pyreal_rules::slots::loc::SHIELD;
-    let (mut h, state) = open(&[WindowId::Character, WindowId::Inventory]);
-    let from = centre(zone(&h, slot(0)));
-    let to = centre(zone(
-        &h,
+    let shield = loc::SHIELD;
+    let (mut h, state) = wearing(&[("Sword", loc::MELEE_WEAPON)]);
+    let requests = drag_onto(
+        &mut h,
+        &state,
+        0,
         |t| matches!(t, DropTarget::EquipLocation { mask, .. } if *mask == shield),
-    ));
-    let requests = drag(&mut h, &state, from, to);
+    );
     assert!(
         requests.iter().any(|r| matches!(
             r,
             UiRequest::DragDrop { item, target: DropTarget::EquipLocation { mask, .. } }
-                if *item == POTION && *mask == shield
+                if *item == worn_item(0) && *mask == shield
         )),
+        "{requests:?}"
+    );
+}
+
+/// The id of the `i`th thing [`wearing`] carries.
+fn worn_item(i: u32) -> ObjectId {
+    ObjectId(0x8000_0100 + i)
+}
+
+/// The character and inventory windows open, carrying one thing for each of `things`, each
+/// going in its places.
+fn wearing(things: &[(&str, u32)]) -> (Harness, GameState) {
+    let pack = things
+        .iter()
+        .zip(0..)
+        .map(|((name, places), i)| Item {
+            equip_locations: *places,
+            ..item(worn_item(i), name)
+        })
+        .collect();
+    let state = GameState { pack, ..carrying() };
+    let mut h = Harness::new(Default::default());
+    h.ui.windows.open(WindowId::Character, -1.0);
+    h.ui.windows.open(WindowId::Inventory, -1.0);
+    h.frame(&state);
+    h.frame(&state);
+    (h, state)
+}
+
+/// Pick up the thing in pack slot `from`, and answer with the zone asking for `target` while it
+/// is being dragged.
+fn zone_while_dragging(
+    h: &mut Harness,
+    state: &GameState,
+    from: u32,
+    target: impl Fn(&DropTarget) -> bool,
+) -> Rect {
+    let (x, y) = centre(zone(h, slot(from)));
+    h.move_to(x, y);
+    h.press();
+    h.frame(state);
+    h.move_to(x + 30.0, y + 30.0);
+    h.frame(state);
+    zone(h, target)
+}
+
+/// Drag the thing in pack slot `from` onto the zone asking for `target`, found while it is being
+/// dragged, and answer with what was asked for.
+fn drag_onto(
+    h: &mut Harness,
+    state: &GameState,
+    from: u32,
+    target: impl Fn(&DropTarget) -> bool,
+) -> Vec<UiRequest> {
+    let to = centre(zone_while_dragging(h, state, from, target));
+    h.move_to(to.0, to.1);
+    h.frame(state);
+    h.release();
+    h.frame(state).requests
+}
+
+/// The equipment slot drop for `mask` on `side`.
+fn at(mask: u32, side: u32) -> impl Fn(&DropTarget) -> bool {
+    move |t| *t == DropTarget::EquipLocation { mask, side }
+}
+
+#[test]
+fn jewellery_and_what_is_held_go_in_the_slot_they_are_dropped_on_and_on_its_side() {
+    use pyreal_horizon::ui::panels::slot_drop;
+    let slot_of = |mask, side| Some(DropTarget::EquipLocation { mask, side });
+    for (mask, side, places) in [
+        (loc::FINGER_WEAR_LEFT, 1, loc::FINGER_WEAR),
+        (loc::FINGER_WEAR_RIGHT, 2, loc::FINGER_WEAR),
+        (loc::WRIST_WEAR_LEFT, 1, loc::WRIST_WEAR),
+        (loc::WRIST_WEAR_RIGHT, 2, loc::WRIST_WEAR),
+        (loc::NECK_WEAR, 0, loc::NECK_WEAR),
+        (loc::TRINKET_ONE, 0, loc::TRINKET_ONE),
+        (loc::SIGIL_TWO, 0, loc::SIGIL),
+        (loc::WEAPON_READY_SLOT, 0, loc::MELEE_WEAPON),
+        (
+            loc::WEAPON_READY_SLOT,
+            0,
+            loc::MISSILE_WEAPON | loc::TWO_HANDED,
+        ),
+        (loc::MISSILE_AMMO, 0, loc::MISSILE_AMMO),
+        (loc::SHIELD, 0, loc::SHIELD),
+        (loc::SHIELD, 0, loc::MELEE_WEAPON),
+    ] {
+        assert_eq!(slot_drop(mask, places), slot_of(mask, side), "{mask:#010X}");
+    }
+    // What does not go there falls to the figure, and so do clothing and armour wherever dropped.
+    for (mask, places) in [
+        (loc::NECK_WEAR, loc::FINGER_WEAR),
+        (loc::FINGER_WEAR_LEFT, loc::WRIST_WEAR),
+        (loc::WRIST_WEAR_RIGHT, loc::NECK_WEAR),
+        (loc::SHIELD, loc::FINGER_WEAR),
+        (loc::WEAPON_READY_SLOT, loc::SHIELD),
+        (loc::FINGER_WEAR_RIGHT, 0),
+        (loc::HEAD_WEAR, loc::HEAD_WEAR),
+        (loc::CHEST_ARMOR, loc::CHEST_ARMOR | loc::UPPER_ARM_ARMOR),
+        (loc::CHEST_WEAR, loc::CHEST_WEAR),
+    ] {
+        assert_eq!(
+            slot_drop(mask, places),
+            None,
+            "{mask:#010X} for {places:#010X}"
+        );
+    }
+}
+
+#[test]
+fn a_ring_bracelet_necklace_and_trinket_dragged_onto_their_slots_go_on_there() {
+    let things = [
+        ("Ring", loc::FINGER_WEAR),
+        ("Bracelet", loc::WRIST_WEAR),
+        ("Necklace", loc::NECK_WEAR),
+        ("Trinket", loc::TRINKET_ONE),
+    ];
+    for (i, mask, side) in [
+        (0, loc::FINGER_WEAR_LEFT, 1),
+        (0, loc::FINGER_WEAR_RIGHT, 2),
+        (1, loc::WRIST_WEAR_LEFT, 1),
+        (1, loc::WRIST_WEAR_RIGHT, 2),
+        (2, loc::NECK_WEAR, 0),
+        (3, loc::TRINKET_ONE, 0),
+    ] {
+        let (mut h, state) = wearing(&things);
+        let requests = drag_onto(&mut h, &state, i, at(mask, side));
+        assert!(
+            requests.contains(&UiRequest::DragDrop {
+                item: worn_item(i),
+                target: DropTarget::EquipLocation { mask, side },
+            }),
+            "{mask:#010X}: {requests:?}"
+        );
+    }
+}
+
+#[test]
+fn a_ring_dragged_onto_the_necklace_slot_falls_to_the_figure_which_refuses_it() {
+    let things = [("Necklace", loc::NECK_WEAR), ("Ring", loc::FINGER_WEAR)];
+    // Where the necklace's slot is, found by dragging the necklace there.
+    let (mut h, state) = wearing(&things);
+    let neck = centre(zone_while_dragging(
+        &mut h,
+        &state,
+        0,
+        at(loc::NECK_WEAR, 0),
+    ));
+    let (mut h, state) = wearing(&things);
+    let from = centre(zone(&h, slot(1)));
+    let requests = drag(&mut h, &state, from, neck);
+    assert!(
+        requests.contains(&UiRequest::DragDrop {
+            item: worn_item(1),
+            target: DropTarget::EquipCanvas,
+        }),
         "{requests:?}"
     );
 }

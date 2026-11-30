@@ -1485,8 +1485,9 @@ pub struct ShopRow {
 /// `L"item"` / `L"items"` pair, chosen on `count == 1`. The **asymmetry
 /// is real and is transcribed**: only the buy sub-UI has an alternate-currency display, which is
 /// why a `trade_id != 0` shop shows the sell side in pyreals regardless. Both recorded vendors are
-/// pyreal shops (`trade_id == 0`), so the corpus cannot witness either currency fork, and this
-/// build implements the pyreal arm only.
+/// pyreal shops (`trade_id == 0`), so the corpus cannot witness either currency fork; this build
+/// draws the buy arm from [`Self::currency`] (ACE's alternate-currency vendors) and keeps the sell
+/// side in pyreals.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct ShopView {
     /// Whether the client has a nonzero vendor id.
@@ -1525,6 +1526,9 @@ pub struct ShopView {
     /// `CoinValue`, drawn into **both** `0x100000C8` and `0x100000D1` by the two
     /// total-value updates. See the type's own doc.
     pub total_value: i32,
+    /// The vendor's alternate currency, or `None` for a pyreal shop. The buy side's prices and
+    /// purse are counted in it; the sell side stays in pyreals.
+    pub currency: Option<ShopCurrency>,
     /// The client's type-filter menu (`0x100000BF`), in its own order:
     /// the subset of `pyreal_client_model::vendor::TYPE_FILTERS` whose masks match an item type in the
     /// displayed stock. The host resolves each live object's type before filtering.
@@ -1548,6 +1552,19 @@ pub struct ShopView {
     /// The scrolls in stock whose spell the character can learn now and neither knows nor carries
     /// an unread scroll of, less those on the buy list: one per spell, in stock order.
     pub new_spells: Vec<ObjectId>,
+}
+
+/// A vendor's alternate currency, from `ApproachVendor`'s trade fields.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct ShopCurrency {
+    /// The currency item's class.
+    pub wcid: u32,
+    /// What one of it is called, from a carried stack of it; `None` when the player has none.
+    pub name: Option<String>,
+    /// What more than one of it is called: the server's trade name, else the carried stack's.
+    pub plural_name: String,
+    /// How many of it the player has.
+    pub held: i32,
 }
 
 /// One row of either secure-trade item list.

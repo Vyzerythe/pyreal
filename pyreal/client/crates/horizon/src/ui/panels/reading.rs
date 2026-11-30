@@ -329,7 +329,11 @@ impl Windows {
             let item = items.get(i);
             // A slot half out of view answers only where it shows.
             let shown = ctx.input.hover(&area);
-            if self.item_slot(p, ctx, r, item) && shown {
+            let pressed = self.item_slot(p, ctx, r, item);
+            if let Some(it) = item {
+                super::stack_count(p, r, it, ctx.colours.edge());
+            }
+            if pressed && shown {
                 if let Some(it) = item {
                     out.requests
                         .push(UiRequest::SalvageList(SalvageAction::Remove(it.id)));

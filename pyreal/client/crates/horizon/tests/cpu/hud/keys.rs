@@ -168,6 +168,29 @@ fn the_use_key_uses_first_picks_up_a_loose_item_and_with_nothing_selected_finds_
 }
 
 #[test]
+fn the_use_key_opens_a_pack_on_the_ground_as_it_opens_a_chest() {
+    let use_key = |state: &GameState| {
+        let mut h = Harness::new(Default::default());
+        h.input.actions.push(ACTION_USE);
+        h.frame(state)
+    };
+    // A Sack, opened where it lies; the pick-up key picks it up.
+    for (id, stuck) in [
+        (ObjectId(0x8000_0070), false),
+        (ObjectId(0x7A9B_0020), true),
+    ] {
+        let mut state = world();
+        selecting(&mut state, id, Relation::Object);
+        state.target_container = true;
+        state.target_stuck = stuck;
+        state.target_usable_here = true;
+        let out = use_key(&state);
+        assert!(out.requests.contains(&UiRequest::Use(id)), "{out:?}");
+        assert!(!out.actions.contains(&ACTION_PICK_UP), "{out:?}");
+    }
+}
+
+#[test]
 fn the_function_keys_select_the_fellowship_s_members_within_reach() {
     use pyreal_client_contract::view::{FellowEntry, FellowshipView};
     let member = |id| FellowEntry {

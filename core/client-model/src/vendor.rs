@@ -930,6 +930,33 @@ impl crate::world::World {
         v
     }
 
+    /// How many of the vendor's alternate currency the player has; `None` at a pyreal shop.
+    ///
+    /// The carried stacks of it once the player's pack is known, so it follows every change to
+    /// them; before that, the server's count less this session's spend.
+    #[must_use]
+    pub fn trade_currency_held(&self) -> Option<i32> {
+        let wcid = self.shop.trade_currency()?.0;
+        if self.player.and_then(|p| self.inventory(p)).is_some() {
+            let by = pyreal_client_contract::view::CountBy::Class(wcid);
+            return Some(i32::try_from(self.carried_count(&by)).unwrap_or(i32::MAX));
+        }
+        #[allow(clippy::cast_possible_wrap)]
+        let sent = self.shop.profile.trade_num as i32;
+        Some(sent.saturating_sub(self.shop.last_sale).max(0))
+    }
+
+    /// A carried item of the vendor's alternate currency, for its names.
+    #[must_use]
+    pub fn trade_currency_item(&self) -> Option<&PublicWeenieDesc> {
+        let wcid = self.shop.trade_currency()?.0;
+        let player = self.player?;
+        self.carried_items(player)
+            .filter_map(|id| self.weenie(id))
+            .find(|w| w.pwd.wcid == wcid)
+            .map(|w| &w.pwd)
+    }
+
     // Public and private quality updates write the same player record, and its integer-quality
     // `0x14` subscription refreshes the purse; there is no second store to bridge.
 
@@ -2125,5 +2152,22 @@ mod tests {
         w.split.split_size = 5;
         assert!(w.set_object_stack_size(row, 100));
         assert_eq!((w.split.split_size, w.split.max_split_size), (5, 100));
+    }
+
+    #[test]
+    fn the_held_currency_is_the_shard_s_count_until_the_pack_is_known_then_the_carried_stacks() {
+        let mut w = crate::World::new();
+        assert_eq!(w.trade_currency_held(), None, "a pyreal shop has none");
+        w.shop.profile.trade_id = DataId(23_400);
+        w.shop.profile.trade_num = 7;
+        w.shop.last_sale = 2;
+        assert_eq!(w.trade_currency_held(), Some(5));
+        let player = ObjectId(1);
+        w.player = Some(player);
+        w.tables
+            .inventories
+            .insert(player, crate::objects::ObjectInventory::new(player));
+        assert_eq!(w.trade_currency_held(), Some(0), "the pack holds none");
+        assert!(w.trade_currency_item().is_none());
     }
 }

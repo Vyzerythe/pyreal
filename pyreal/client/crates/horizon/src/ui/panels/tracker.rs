@@ -560,7 +560,7 @@ impl Tracker {
 }
 
 /// `text` cut at the end with an ellipsis to fit `w`, so a name keeps its start.
-fn end_ellipsis(p: &Painter<'_>, style: &TextStyle, text: &str, w: f32) -> String {
+pub(super) fn end_ellipsis(p: &Painter<'_>, style: &TextStyle, text: &str, w: f32) -> String {
     if p.measure(style, text) <= w {
         return text.to_owned();
     }

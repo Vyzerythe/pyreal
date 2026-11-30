@@ -18,6 +18,7 @@
 pub mod appraisal;
 pub mod character;
 pub mod creation;
+pub mod equip;
 pub mod inforegion;
 pub mod journal;
 pub mod map;

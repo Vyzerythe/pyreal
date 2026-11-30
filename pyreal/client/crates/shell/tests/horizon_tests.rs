@@ -715,6 +715,18 @@ fn the_horizon_layout_turns_the_camera_with_the_arrows_and_uses_with_f_and_the_f
     assert!(key_does(&c, 0xD0, "CameraRotateDown"));
     assert!(key_does(&c, 0x21, "USE"));
     assert!(key_does(&c, 0x34, "USE"));
+    // F is only Use, and Shift+F picks up.
+    {
+        use crate::input::horizon_scheme::SHIFT;
+        let input = c.shell.shared.input.as_ref().expect("input");
+        let live = &input.manager.keymap;
+        assert_eq!(bindings_of(live, live, 0x21, 0), ["USE"], "F");
+        assert_eq!(
+            bindings_of(live, live, 0x21, SHIFT),
+            ["SelectionPickUp"],
+            "Shift+F"
+        );
+    }
     // T and F1 to F9 are the interface's own: the game's map gives them nothing.
     let input = c.shell.shared.input.as_ref().expect("input");
     for scan in [0x14, 0x3B, 0x43] {

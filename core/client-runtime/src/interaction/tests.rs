@@ -894,13 +894,16 @@ fn typed_moon_is_answered_by_this_client_and_nothing_reaches_the_server() {
 
 #[test]
 fn typed_report_and_perfcapture_are_answered_by_this_client_and_nothing_reaches_the_server() {
-    use pyreal_client_model::cmd::report::{CAPTURE_USAGE, REPORT_USAGE};
+    use pyreal_client_model::cmd::report::{CAPTURE_USAGE, MIN_REPORT_USAGE, REPORT_USAGE};
     let mut game = pyreal_client_model::World::new();
     let mut inter = Interaction::new();
     let typed = [
         (1, "/report"),
         (8, "@REPORT"),
         (1, "/report now"),
+        (8, "/minreport"),
+        (1, "@MINREPORT"),
+        (8, "/minreport now"),
         (1, "/perfcapture"),
         (8, "@perfcapture 30"),
         (8, "/perfcapture 0"),
@@ -929,14 +932,16 @@ fn typed_report_and_perfcapture_are_answered_by_this_client_and_nothing_reaches_
         vec![1, 8],
         "each report asked for is handed on with the window it was typed in"
     );
+    assert_eq!(inter.take_min_report_requests(), vec![8, 1]);
     assert_eq!(
         inter.take_perf_capture_requests(),
         vec![(10, 1), (30, 8)],
         "each capture that reads is handed on with its seconds and its window"
     );
     assert!(inter.take_report_requests().is_empty());
+    assert!(inter.take_min_report_requests().is_empty());
     assert!(inter.take_perf_capture_requests().is_empty());
-    // The three that do not read are refused, one line each, in their own window, and none is
+    // The four that do not read are refused, one line each, in their own window, and none is
     // the catch-all "not a valid command".
     let refusals: Vec<_> = game
         .scroll
@@ -944,12 +949,13 @@ fn typed_report_and_perfcapture_are_answered_by_this_client_and_nothing_reaches_
         .into_iter()
         .map(|line| (line.window, line.chat_type, line.body))
         .collect();
-    assert_eq!(refusals.len(), 3, "{refusals:?}");
-    for ((window, chat_type, body), (want_window, usage)) in
-        refusals
-            .iter()
-            .zip([(1, REPORT_USAGE), (8, CAPTURE_USAGE), (1, CAPTURE_USAGE)])
-    {
+    assert_eq!(refusals.len(), 4, "{refusals:?}");
+    for ((window, chat_type, body), (want_window, usage)) in refusals.iter().zip([
+        (1, REPORT_USAGE),
+        (8, MIN_REPORT_USAGE),
+        (8, CAPTURE_USAGE),
+        (1, CAPTURE_USAGE),
+    ]) {
         assert_eq!(*window, want_window, "{body}");
         assert_eq!(
             *chat_type,
@@ -962,7 +968,7 @@ fn typed_report_and_perfcapture_are_answered_by_this_client_and_nothing_reaches_
             "{body}"
         );
     }
-    assert_eq!(inter.stats.chat_commands_refused, 3);
+    assert_eq!(inter.stats.chat_commands_refused, 4);
 }
 
 #[test]
@@ -1055,6 +1061,108 @@ fn hover_cannot_replace_pending_click_and_hidden_or_absent_answers_complete_with
         Some(ObjectId(99)),
         "positive hover remains non-selecting"
     );
+}
+
+#[test]
+fn with_the_right_click_menu_a_right_click_asks_the_menu_for_a_thing_and_examines_a_creature() {
+    use pyreal_rules::weenie::item_type;
+    let mut game = pyreal_client_model::World::new();
+    let (sack, drudge) = (ObjectId(42), ObjectId(43));
+    for (id, kind) in [(sack, item_type::CONTAINER), (drudge, item_type::CREATURE)] {
+        let mut w = pyreal_client_model::weenie::Weenie::new(id);
+        w.pwd.obj_type = kind;
+        game.tables.weenies.insert(id, w);
+    }
+    let examined = |inter: &Interaction| {
+        inter
+            .pending_requests()
+            .iter()
+            .any(|r| matches!(r, Request::Appraise(_)))
+    };
+    let mut inter = Interaction::new();
+    inter.right_click_menu = true;
+    inter.reason = SearchReason::Examine;
+    inter.on_world_object_found(sack, &mut game, ServerTime(1.0));
+    assert_eq!(inter.world_menu, Some(sack));
+    assert_eq!(
+        game.selected,
+        Some(sack),
+        "the thing is selected for its menu"
+    );
+    assert!(!examined(&inter));
+    inter.world_menu = None;
+    inter.reason = SearchReason::Examine;
+    inter.on_world_object_found(drudge, &mut game, ServerTime(2.0));
+    assert_eq!(inter.world_menu, None);
+    assert!(examined(&inter), "a creature is examined");
+    // Without the switch, as in the other interfaces, a thing is examined too.
+    let mut inter = Interaction::new();
+    inter.reason = SearchReason::Examine;
+    inter.on_world_object_found(sack, &mut game, ServerTime(3.0));
+    assert_eq!(inter.world_menu, None);
+    assert!(examined(&inter));
+}
+
+/// The pick-up key (Shift+F in the Horizon layout) puts the selection in the backpack, a Sack on
+/// the ground as well as a loose thing.
+#[test]
+fn the_pick_up_key_puts_a_pack_or_a_thing_on_the_ground_in_the_backpack() {
+    use pyreal_client_contract::actions::Action;
+    use pyreal_protocol::types::PublicWeenieDesc;
+    use pyreal_rules::weenie::item_type;
+    let (me, sack, gem) = (ObjectId(1), ObjectId(42), ObjectId(43));
+    let phys = crate::selection_geometry::SceneSelectionPhysics::default();
+    for thing in [sack, gem] {
+        let mut game = pyreal_client_model::World::new();
+        for (id, pwd) in [
+            (
+                me,
+                PublicWeenieDesc {
+                    obj_type: item_type::CREATURE,
+                    items_capacity: Some(102),
+                    containers_capacity: Some(7),
+                    ..PublicWeenieDesc::default()
+                },
+            ),
+            (
+                sack,
+                PublicWeenieDesc {
+                    obj_type: item_type::CONTAINER,
+                    items_capacity: Some(24),
+                    ..PublicWeenieDesc::default()
+                },
+            ),
+            (gem, PublicWeenieDesc::default()),
+        ] {
+            let mut w = pyreal_client_model::weenie::Weenie::new(id);
+            w.pwd = pwd;
+            w.valid = true;
+            game.tables.weenies.insert(id, w);
+        }
+        game.player = Some(me);
+        game.view_object_contents(me, &[], &mut pyreal_client_model::RecordingSink::default());
+        game.selected = Some(thing);
+        let mut inter = Interaction::new();
+        inter.on_actions(
+            vec![Action::begin(
+                pyreal_client_contract::actions::mapped::SELECTION_PICK_UP,
+            )],
+            &mut game,
+            &phys,
+            0.0,
+            true,
+            pyreal_primitives::LocalTime(1.0),
+            None,
+        );
+        assert!(
+            inter.pending_requests().iter().any(|r| matches!(
+                r,
+                Request::PutItemInContainer(m) if m.item == thing && m.container == me
+            )),
+            "{thing:?}: {:?}",
+            inter.pending_requests()
+        );
+    }
 }
 
 /// Oracle: the `SearchReason` ordering and every threshold comparison in the smart-box

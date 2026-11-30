@@ -470,18 +470,51 @@ impl Windows {
     /// Open the item menu on the selection in the world, hanging from `at` (where it stands on
     /// screen), or a little right of the middle of the screen where that is not known.
     pub fn open_world_menu(&mut self, target: &crate::ui::game::Target, at: Option<(f32, f32)>) {
+        let at = at.map_or_else(Rect::default, |(x, y)| {
+            Rect::new(x - 20.0, y - 20.0, 40.0, 40.0)
+        });
+        self.open_world_menu_on(target, at);
+    }
+
+    fn open_world_menu_on(&mut self, target: &crate::ui::game::Target, at: Rect) {
         let mut item = target.look.clone().unwrap_or_default();
         item.id = target.id;
         item.name.clone_from(&target.name);
         self.item_menu = Some(ItemMenu {
             item,
-            at: at.map_or_else(Rect::default, |(x, y)| {
-                Rect::new(x - 20.0, y - 20.0, 40.0, 40.0)
-            }),
+            at,
             world: true,
             window: None,
         });
         self.press_at = None;
+    }
+
+    /// Where a menu opened on `r` hangs from: the pointer, for the mouse; `r`, for the pad.
+    pub(super) fn menu_anchor(ctx: &Ctx<'_>, r: Rect) -> Rect {
+        if ctx.input.pad.mode.is_some() {
+            r
+        } else {
+            let (x, y) = ctx.input.mouse;
+            Rect::new(x, y, 1.0, 1.0)
+        }
+    }
+
+    /// A right-click in the world or on the selection's bar asked for the menu on `id`: it opens
+    /// by the pointer once `id` is the selection.
+    pub fn ask_world_menu(&mut self, id: pyreal_primitives::ObjectId) {
+        self.world_menu_asked = Some((id, 30));
+    }
+
+    /// The menu a right-click in the world asked for, once its thing is the selection.
+    fn follow_world_menu_ask(&mut self, ctx: &Ctx<'_>, state: &GameState) {
+        let Some((id, frames)) = self.world_menu_asked.take() else {
+            return;
+        };
+        match state.target.as_ref().filter(|t| t.id == id) {
+            Some(t) => self.open_world_menu_on(t, Self::menu_anchor(ctx, Rect::default())),
+            None if frames > 0 => self.world_menu_asked = Some((id, frames - 1)),
+            None => {}
+        }
     }
 
     /// The item menu and the split box, over every window, while one is open; and a salvage
@@ -494,6 +527,7 @@ impl Windows {
         out: &mut Outcome,
     ) {
         self.pad_box = None;
+        self.follow_world_menu_ask(ctx, state);
         if let Some(waiting) = self.equip_waiting.take() {
             let (request, wait) = equip_step(state, &waiting, ctx.time);
             out.requests.extend(request);

@@ -518,6 +518,8 @@ impl HorizonUi {
             airborne: self.airborne,
             pad_family: self.pad_family,
         };
+        // The selection glow breathes once a frame for every tile that shows it.
+        self.windows.select_pulse = kit::select_pulse(self.time, false);
         // The plugin host's own windows (the plugin panel) and its dialog for a file take the
         // presses on them: nothing under them takes one first. While the dialog is up, Escape is
         // its own: it refuses it.
@@ -975,7 +977,21 @@ impl HorizonUi {
                 self.windows.keep_question(&mut p, &mut ctx);
                 self.windows.group_question(&mut p, &mut ctx, &mut out);
                 let part = self.windows.part_of_stack();
-                drag_step(&mut p, &mut ctx, &self.hud.drop_slots, part, &mut out);
+                // A picked item of a group carries the whole group.
+                let group = ctx
+                    .drag
+                    .as_ref()
+                    .filter(|d| self.windows.in_group(d.item))
+                    .map(|_| self.windows.picked_items(state))
+                    .unwrap_or_default();
+                drag_step(
+                    &mut p,
+                    &mut ctx,
+                    &self.hud.drop_slots,
+                    part,
+                    &group,
+                    &mut out,
+                );
                 // A drag of a picked item onto a pack moves the whole group.
                 self.windows.group_requests(state, &mut out.requests);
                 // What would sell, salvage, trade, give or drop a Keep item waits for a yes.
@@ -1133,17 +1149,63 @@ pub(crate) fn place_spell(rows: &[u32], spell_id: u32, index: usize, tab: usize)
         .map_or_else(Vec::new, |plan| plan.requests(spell_id, tab))
 }
 
+/// The ground of the badge that counts a carried group.
+pub const GROUP_BADGE: u32 = 0xD018_1008;
+
+/// How strongly a carried thing shows, so what lies under it shows through.
+pub const CARRIED_ALPHA: f32 = 0.65;
+
 /// A thing carried, drawn at `(x, y)`: its own picture alone, with no slot under it, lifted a
-/// little off where it is held.
+/// little off where it is held, faint enough to see through.
 pub(crate) fn draw_lifted(
     p: &mut paint::Painter<'_>,
     icon: &crate::art::Sprite,
     (x, y): (f32, f32),
 ) {
-    let k = p.scale;
+    p.sprite(
+        icon,
+        lifted_rect(p.scale, (x, y)),
+        crate::draw::with_alpha(crate::draw::WHITE, CARRIED_ALPHA),
+    );
+}
+
+/// Where a thing carried at `(x, y)` is drawn.
+fn lifted_rect(k: f32, (x, y): (f32, f32)) -> crate::draw::Rect {
     let s = 40.0 * k;
-    let r = crate::draw::Rect::new(x - s / 2.0 - 4.0 * k, y - s / 2.0 - 6.0 * k, s, s);
-    p.sprite(icon, r, crate::draw::WHITE);
+    crate::draw::Rect::new(x - s / 2.0 - 4.0 * k, y - s / 2.0 - 6.0 * k, s, s)
+}
+
+/// A group carried at `(x, y)`: up to two of the others' pictures fanned behind the one held,
+/// each fainter, and how many there are in a badge at its corner.
+fn draw_group_lifted(
+    p: &mut paint::Painter<'_>,
+    held: Option<&crate::art::Sprite>,
+    behind: &[crate::art::Sprite],
+    count: usize,
+    (x, y): (f32, f32),
+) {
+    let k = p.scale;
+    let r = lifted_rect(k, (x, y));
+    for (i, s) in behind.iter().enumerate().take(2).rev() {
+        #[allow(clippy::cast_precision_loss)]
+        let step = (i + 1) as f32 * 6.0 * k;
+        #[allow(clippy::cast_precision_loss)]
+        let alpha = CARRIED_ALPHA * (0.85 - 0.25 * i as f32);
+        let at = crate::draw::Rect::new(r.x + step, r.y - step, r.w, r.h);
+        p.sprite(s, at, crate::draw::with_alpha(crate::draw::WHITE, alpha));
+    }
+    if let Some(held) = held {
+        draw_lifted(p, held, (x, y));
+    }
+    let style = paint::TextStyle::new(crate::art::Family::Numerals, 11.0, kit::SELECT_CORE)
+        .edge(0xFF00_0000);
+    let text = count.to_string();
+    let w = p.measure(&style, &text).max(8.0 * k) + 8.0 * k;
+    let h = 16.0 * k;
+    let badge = crate::draw::Rect::new(r.right() - w / 2.0, r.y - h / 2.0, w, h);
+    p.fill_as_is(badge, GROUP_BADGE);
+    p.outline(badge, k, kit::SELECT_GLOW);
+    p.text_in(&style, badge, paint::Align::Centre, &text);
 }
 
 /// The drag's frame: it becomes a drag once the pointer moves; while it is one its icon follows
@@ -1153,6 +1215,7 @@ fn drag_step(
     ctx: &mut kit::Ctx<'_>,
     drop_slots: &[(crate::draw::Rect, u32)],
     part: Option<(pyreal_primitives::ObjectId, u32, u32)>,
+    group: &[&game::Item],
     out: &mut Outcome,
 ) {
     let Some(drag) = ctx.drag.as_mut() else {
@@ -1174,8 +1237,19 @@ fn drag_step(
     }
     if drag.active {
         ctx.kit.input.captured = true;
-        if let Some(icon) = drag_picture(p, drag) {
-            draw_lifted(p, &icon, (mx, my));
+        let icon = drag_picture(p, drag);
+        if group.is_empty() {
+            if let Some(icon) = icon {
+                draw_lifted(p, &icon, (mx, my));
+            }
+        } else {
+            let behind: Vec<_> = group
+                .iter()
+                .filter(|i| i.id != drag.item)
+                .take(2)
+                .filter_map(|i| p.art.ac_item_drag(i))
+                .collect();
+            draw_group_lifted(p, icon.as_ref(), &behind, group.len(), (mx, my));
         }
     }
     if ctx.input.down[0] {
@@ -1315,5 +1389,50 @@ mod tests {
         draw_lifted(&mut p, &icon, (400.0, 300.0));
         let drawn: Vec<_> = list.quads.iter().map(|q| q.tex).collect();
         assert_eq!(drawn, [Some(7_777)], "the picture and nothing else");
+        let alpha = list.quads[0].colour >> 24;
+        assert!(
+            (100..220).contains(&alpha),
+            "what is under it shows through: {alpha}"
+        );
+    }
+
+    /// A carried group fans two of the others behind the one held, each fainter, and counts
+    /// them all in a badge.
+    #[test]
+    fn a_carried_group_fans_two_more_behind_the_one_held_and_counts_them() {
+        let art = crate::art::Art::new(std::sync::Arc::new(crate::pieces::Pieces::built_in()));
+        let mut list = crate::draw::DrawList::default();
+        let mut p = paint::Painter {
+            list: &mut list,
+            art: &art,
+            scale: 1.0,
+            screen: (800.0, 600.0),
+            fade: 1.0,
+        };
+        let sprite = |tex| crate::art::Sprite {
+            tex,
+            src: crate::draw::Rect::new(0.0, 0.0, 32.0, 32.0),
+            w: 32.0,
+            h: 32.0,
+            scale: 1.0,
+        };
+        let behind = [sprite(9_002), sprite(9_003), sprite(9_004)];
+        draw_group_lifted(&mut p, Some(&sprite(9_001)), &behind, 5, (400.0, 300.0));
+        let pictures: Vec<_> = list
+            .quads
+            .iter()
+            .filter(|q| matches!(q.tex, Some(9_001..=9_004)))
+            .map(|q| (q.tex.unwrap_or(0), q.colour >> 24))
+            .collect();
+        assert_eq!(
+            pictures.iter().map(|(t, _)| *t).collect::<Vec<_>>(),
+            [9_003, 9_002, 9_001],
+            "two behind, the farthest first, then the one held"
+        );
+        assert!(pictures[0].1 < pictures[1].1 && pictures[1].1 < pictures[2].1);
+        assert!(
+            list.quads.iter().any(|q| q.colour == GROUP_BADGE),
+            "the count's badge"
+        );
     }
 }

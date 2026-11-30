@@ -24,8 +24,8 @@ pub fn allowed(state: &GameState) -> bool {
     state.allows_feature(FEATURE)
 }
 
-/// The colour of a picked item's rim.
-pub const PICKED_RIM: u32 = 0xFFF0_C860;
+/// The colour of a group's item run gauge.
+pub const RUN_FILL: u32 = 0xFFF0_C860;
 
 /// How many kinds of item the question names before it says how many more.
 const NAMED_KINDS: usize = 8;
@@ -437,7 +437,7 @@ impl Windows {
                         10.0 * k,
                     ),
                     share,
-                    PICKED_RIM,
+                    RUN_FILL,
                 );
             }
             if kit::button(p, ctx, stop, "Stop", true) {

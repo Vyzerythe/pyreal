@@ -381,6 +381,11 @@ pub fn snapshot<S: Shell>(
             .filter(|r| !r.is_self)
             .map(|r| (r.id, r.bitfield))
             .collect();
+        g.heights = objects
+            .iter()
+            .filter(|r| !r.is_self)
+            .map(|r| (r.id, r.player_space.2))
+            .collect();
         g.targets = targets_of(
             objects,
             |r| blip_kind(&v, r),
@@ -777,7 +782,7 @@ pub fn in_a_container(state: &GameState, id: pyreal_primitives::ObjectId) -> boo
                 .iter()
                 .flat_map(|(pack, items)| std::iter::once(pack).chain(items.iter())),
         )
-        .chain(state.loot.iter().flat_map(|(_, _, items)| items.iter()))
+        .chain(state.loot_items())
         .any(|i| i.id == id)
 }
 
@@ -937,13 +942,19 @@ pub fn examined(
             .is_some_and(|f| f.is_player)
             .then(|| name.clone())
             .filter(|_| view.player() != Some(id)),
-        // A known spell in red, so a scroll not worth buying stands out.
-        note: ex::scroll_spell_line(&p).map(|t| {
-            (
-                t.to_owned(),
-                if p.spell_known == Some(true) { 2 } else { 0 },
-            )
-        }),
+        // A known spell in red, so a scroll not worth buying stands out; likewise an item the
+        // character cannot equip or activate.
+        note: ex::scroll_spell_line(&p)
+            .map(|t| {
+                (
+                    t.to_owned(),
+                    if p.spell_known == Some(true) { 2 } else { 0 },
+                )
+            })
+            .or_else(|| {
+                pyreal_presentation::equip::blocked_line(&p)
+                    .map(|t| (t.to_owned(), ex::MOD_LOW_FONT))
+            }),
     };
     match pane {
         ExaminePane::Item => {
@@ -1027,6 +1038,25 @@ pub fn loot(
         .map(|i| item_of(view, *i))
         .collect();
     Some((id, name, items))
+}
+
+/// The packs in the open chest or corpse, each with what it holds: the server sends a pack's
+/// contents with the chest's own when the chest is opened.
+pub fn loot_packs(
+    view: &dyn pyreal_client_contract::view::GameView,
+    id: pyreal_primitives::ObjectId,
+) -> Vec<(Item, Vec<Item>)> {
+    view.contained_containers(id)
+        .iter()
+        .map(|pack| {
+            let contents = view
+                .container_contents(*pack)
+                .iter()
+                .map(|i| item_of(view, *i))
+                .collect();
+            (item_of(view, *pack), contents)
+        })
+        .collect()
 }
 
 /// The character's own options as the shared options sheet lists them for this interface: each
@@ -1221,6 +1251,58 @@ mod tests {
         }
         let e = examined(&View, ObjectId(0x5000_0002)).unwrap();
         assert_eq!(e.pk.as_deref(), Some("Free Player Killer"));
+    }
+
+    #[test]
+    fn a_chest_s_packs_are_read_with_what_each_holds_apart_from_its_own_items() {
+        use pyreal_primitives::ObjectId;
+        const CHEST: ObjectId = ObjectId(0x7000_0001);
+        const SACK: ObjectId = ObjectId(0x8000_0040);
+        const POUCH: ObjectId = ObjectId(0x8000_0041);
+        const COIN: ObjectId = ObjectId(0x8000_0050);
+        const GEM: ObjectId = ObjectId(0x8000_0051);
+        #[derive(Debug)]
+        struct View;
+        impl GameView for View {
+            fn name(&self, id: ObjectId) -> Option<&str> {
+                Some(match id {
+                    CHEST => "Chest",
+                    SACK => "Sack",
+                    POUCH => "Pouch",
+                    COIN => "Coin",
+                    _ => "Gem",
+                })
+            }
+            fn container_contents(&self, id: ObjectId) -> &[ObjectId] {
+                match id {
+                    CHEST => &[COIN],
+                    SACK => &[GEM],
+                    _ => &[],
+                }
+            }
+            fn contained_containers(&self, id: ObjectId) -> &[ObjectId] {
+                if id == CHEST {
+                    &[SACK, POUCH]
+                } else {
+                    &[]
+                }
+            }
+        }
+        let (id, name, items) = loot(&View, CHEST).unwrap();
+        assert_eq!((id, name.as_str()), (CHEST, "Chest"));
+        assert_eq!(items.iter().map(|i| i.id).collect::<Vec<_>>(), [COIN]);
+        let packs = loot_packs(&View, CHEST);
+        let read: Vec<_> = packs
+            .iter()
+            .map(|(p, held)| {
+                (
+                    p.name.as_str(),
+                    held.iter().map(|i| i.id).collect::<Vec<_>>(),
+                )
+            })
+            .collect();
+        assert_eq!(read, [("Sack", vec![GEM]), ("Pouch", vec![])]);
+        assert!(loot_packs(&View, SACK).is_empty(), "a pack holds no packs");
     }
 
     #[test]

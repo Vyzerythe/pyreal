@@ -561,6 +561,8 @@ pub struct GameState {
     /// Each blip's description bits, which tell a vendor, a door, a corpse or a life stone apart
     /// for the radar's shapes.
     pub blip_bits: std::collections::HashMap<ObjectId, u32>,
+    /// Each object's height over the player's, in metres, for the dungeon map's levels.
+    pub heights: std::collections::HashMap<ObjectId, f32>,
     /// What the game's assess told of the creatures with a name over them.
     pub assessed: std::collections::HashMap<ObjectId, crate::ui::plates::Assessed>,
     /// Everything about the player the pad can select, radar or not: doors, corpses, chests,
@@ -574,6 +576,13 @@ pub struct GameState {
     pub main_pack: Option<Item>,
     /// The chest or corpse open on the ground: its id, its name and its contents.
     pub loot: Option<(ObjectId, String, Vec<Item>)>,
+    /// The open chest or corpse as its tile in the loot window's pack column shows it.
+    pub loot_look: Option<Item>,
+    /// The packs in the open chest or corpse, each with what it holds.
+    pub loot_packs: Vec<(Item, Vec<Item>)>,
+    /// How many items the open chest or corpse holds, its slot count: `None` when it has no
+    /// limit or does not say.
+    pub loot_capacity: Option<i32>,
     /// A Loot All run is moving the loot's items to the pack.
     pub looting_all: bool,
     /// How far the item run (a group moved, given or dropped, or loot sorted) has got.
@@ -1104,6 +1113,34 @@ impl GameState {
     #[must_use]
     pub fn option(&self, o: pyreal_client_contract::view::PlayerOption) -> bool {
         self.options.iter().any(|(p, on)| *p == o && *on)
+    }
+
+    /// Everything in the open chest or corpse: its items, its packs and what each pack holds.
+    pub fn loot_items(&self) -> impl Iterator<Item = &Item> {
+        self.loot
+            .iter()
+            .flat_map(|(_, _, items)| items.iter())
+            .chain(
+                self.loot_packs
+                    .iter()
+                    .flat_map(|(pack, items)| std::iter::once(pack).chain(items.iter())),
+            )
+    }
+
+    /// The pack places the open chest has, when it has a number of them: a corpse holds any
+    /// number and says none.
+    #[must_use]
+    pub fn loot_pack_slots(&self) -> Option<usize> {
+        let d = self.loot_look.as_ref()?.decoration.as_ref()?;
+        usize::try_from(d.containers_capacity)
+            .ok()
+            .filter(|c| *c > 0)
+    }
+
+    /// Whether the loot window lists packs: the chest holds some, or has places for them.
+    #[must_use]
+    pub fn loot_shows_packs(&self) -> bool {
+        !self.loot_packs.is_empty() || self.loot_pack_slots().is_some()
     }
 }
 

@@ -36,6 +36,7 @@ mod items;
 pub use items::loot_all_request;
 mod journal;
 pub use journal::{timer_rows, timer_rows_with, JournalTab, TimerAction, TimerRow};
+pub use spells::{spell_level_row, spell_list_rect};
 pub mod map;
 mod map_spawns;
 pub mod marks;
@@ -345,6 +346,28 @@ fn placeholder(mask: u32) -> Option<(&'static str, u32)> {
     })
 }
 
+/// The drop a character window slot of `mask` takes for an item that goes in `places`: the slot
+/// itself, on its own side, for jewellery, sigils and what is held when the item goes there. A
+/// shield's slot also takes a weapon for the other hand. Anything else falls to the figure, which
+/// wears clothing and armour where they go and refuses the rest.
+#[must_use]
+pub fn slot_drop(mask: u32, places: u32) -> Option<pyreal_client_contract::view::DropTarget> {
+    use pyreal_rules::slots::{loc, PAPERDOLL_REGIONS};
+    let takes = if mask == loc::SHIELD {
+        loc::SHIELD | loc::MELEE_WEAPON
+    } else {
+        mask
+    };
+    if mask & loc::WEARABLE != 0 || places & takes == 0 {
+        return None;
+    }
+    let side = PAPERDOLL_REGIONS
+        .iter()
+        .find(|(_, m, _)| *m == mask)
+        .map_or(0, |(_, _, s)| *s as u32);
+    Some(pyreal_client_contract::view::DropTarget::EquipLocation { mask, side })
+}
+
 /// The width of the Character window's column for the figure and its slots, which stand centred
 /// in it, the sheet beside it.
 const DOLL_COLUMN: f32 = 384.0;
@@ -487,6 +510,8 @@ pub struct Windows {
     /// Shift click picks the run from; the open pack's items in grid order; whether the Move to
     /// Pack list is open; and the question before the group is given or dropped.
     pub picked: Vec<pyreal_primitives::ObjectId>,
+    /// The selection glow's breath this frame ([`kit::select_pulse`]).
+    pub select_pulse: f32,
     pick_anchor: Option<pyreal_primitives::ObjectId>,
     shown_order: Vec<pyreal_primitives::ObjectId>,
     group_menu: bool,
@@ -563,9 +588,9 @@ pub struct Windows {
     pub title_dates: titles::TitleDates,
     /// The Experience Tracker.
     pub xp_tracker: xp_tracker::XpTracker,
-    /// The observed monsters, and the Monsters tab's own state.
+    /// The observed monsters, and the Spawns tab's own state.
     pub monsters: crate::ui::monsters::Monsters,
-    /// The world allows the Monsters tab.
+    /// The world allows the Spawns tab.
     pub monsters_allowed: bool,
     monsters_view: monsters_tab::View,
     /// The row whose raise is waiting for the game's answer: its key, what it showed, and when.
@@ -578,6 +603,15 @@ pub struct Windows {
     loot_open: Option<pyreal_primitives::ObjectId>,
     /// The chest the player closed the loot window on, until the game closes it.
     loot_closed: Option<pyreal_primitives::ObjectId>,
+    /// The loot window's size while the open container holds too few items to fill it, or packs.
+    loot_size: Option<(f32, f32)>,
+    /// The pack in the chest whose contents the loot window shows, and how far its pack column
+    /// is scrolled.
+    loot_bag: Option<pyreal_primitives::ObjectId>,
+    loot_packs_scroll: f32,
+    /// The thing a right-click in the world asked the menu for, and the frames it waits to be
+    /// the selection.
+    world_menu_asked: Option<(pyreal_primitives::ObjectId, u8)>,
     /// What the inventory and the loot window held last frame, while each was open: a
     /// selection among them is let go when its window closes.
     shown_items: [Option<Vec<pyreal_primitives::ObjectId>>; 2],
@@ -755,6 +789,7 @@ impl Windows {
         let (size, pos) = id.geometry();
         match id {
             WindowId::Plugin(n) => (self.plugin_sizes.get(&n).copied().unwrap_or(size), pos),
+            WindowId::Loot => (self.loot_size.unwrap_or(size), pos),
             _ => (size, pos),
         }
     }
@@ -920,10 +955,9 @@ impl Windows {
     ) {
         let shown = self.is_open(WindowId::Inventory)
             || (self.is_open(WindowId::Loot)
-                && state
-                    .loot
-                    .as_ref()
-                    .is_some_and(|(_, _, items)| self.splitting_one_of(items)));
+                && self
+                    .loot_shown(state)
+                    .is_some_and(|(_, items, _)| self.splitting_one_of(items)));
         let r = Self::ground_split_rect(p.scale, p.screen);
         let k = p.scale;
         if self.part_of_stack().is_none() || shown {
@@ -977,13 +1011,7 @@ impl Windows {
                     .map(|i| i.id)
                     .collect()
             }),
-            open[1].then(|| {
-                state
-                    .loot
-                    .iter()
-                    .flat_map(|(_, _, items)| items.iter().map(|i| i.id))
-                    .collect()
-            }),
+            open[1].then(|| state.loot_items().map(|i| i.id).collect()),
         ];
     }
 
@@ -1292,7 +1320,6 @@ impl Windows {
             } else {
                 self.item_cooldowns.remove(&i.id);
             }
-            stack_count(p, r, i, ctx.colours.edge());
             if ctx.input.hover(&r) {
                 // The whole count, where the tile shows it short.
                 let lines = i
@@ -1435,22 +1462,18 @@ impl Windows {
             out,
             &mut self.tip,
         );
+        // Where the item being dragged goes, for the slots that take it themselves.
+        let dragged = ctx
+            .drag
+            .as_ref()
+            .and_then(|d| d.look.as_ref())
+            .map_or(0, |i| i.equip_locations);
         for (r, (name, mask)) in tiles {
             let worn = state.equipped.iter().find(|e| e.worn & mask != 0);
-            // The shield's slot takes what is dropped on it there: a shield, or with Dual Wield
-            // a second weapon for the other hand, as the game's rules allow. Elsewhere the figure
-            // takes the drop and the item goes where it is worn.
-            if *mask == pyreal_rules::slots::loc::SHIELD {
-                ctx.drops.push((
-                    r,
-                    Some(
-                        pyreal_client_contract::view::DropTarget::EquipLocation {
-                            mask: *mask,
-                            side: 0,
-                        }
-                        .into(),
-                    ),
-                ));
+            // A ring, bracelet, necklace, trinket, sigil or what is held goes in the slot it is
+            // dropped on, as the game's rules allow there. Elsewhere the figure takes the drop.
+            if let Some(target) = slot_drop(*mask, dragged) {
+                ctx.drops.push((r, Some(target.into())));
             }
             self.item_tile(p, ctx, state, r, worn, out);
             // With the pad, what is worn is not picked up: confirming on it selects it, and its
@@ -2054,7 +2077,7 @@ impl Windows {
         }
         if let Some(it) = pack {
             if state.target.as_ref().is_some_and(|t| t.id == it.id) {
-                kit::selected_tile(p, r);
+                kit::select_glow(p, r, self.select_pulse, 1.0);
             }
             if ctx.input.double_clicked(&r) {
                 *ctx.drag = None;
@@ -2064,7 +2087,7 @@ impl Windows {
                 }
             } else if ctx.input.right_clicked(&r) {
                 // A right-click on a pack, or X in gamepad mode, opens what can be done with it.
-                self.open_item_menu(it, r);
+                self.open_item_menu(it, Self::menu_anchor(ctx, r));
             }
         }
         // A pack being moved is put down at the place pressed, as a drop on the row of packs.

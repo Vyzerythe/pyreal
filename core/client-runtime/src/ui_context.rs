@@ -691,6 +691,17 @@ impl<'a, S: Shell> UiContext<'a, S> {
         self.app.press_attacks = on;
     }
 
+    /// Whether a right-click on something in the world other than a creature asks for this
+    /// interface's menu ([`Self::take_world_menu`]) instead of examining it.
+    pub fn set_right_click_menu(&mut self, on: bool) {
+        self.app.interaction.right_click_menu = on;
+    }
+
+    /// What a right-click in the world asked this interface's menu for, once.
+    pub fn take_world_menu(&mut self) -> Option<ObjectId> {
+        self.app.interaction.world_menu.take()
+    }
+
     /// The orbit camera as the body's camera has it, when there is a body.
     #[must_use]
     pub fn orbit_camera(&self) -> Option<crate::orbit::OrbitCamera> {

@@ -667,6 +667,12 @@ impl Interaction {
                 // file. Its zero arm is unreachable from here: this arm is inside `if found`, which
                 // requires `id.0 != 0` — exactly as it
                 // is in retail, whose object-found handler puts the entire block behind a non-zero id.
+                SearchReason::Examine
+                    if self.right_click_menu
+                        && game.weenie(id).is_some_and(|w| !w.is_creature()) =>
+                {
+                    self.world_menu = Some(id);
+                }
                 SearchReason::Examine => self.examine_object(game, &mut req, id),
                 SearchReason::TargetedUse => {
                     self.execute_target_mode_for_item(id, game, &mut req, &mut out, now)

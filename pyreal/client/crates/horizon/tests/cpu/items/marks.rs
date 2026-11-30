@@ -335,7 +335,7 @@ fn ctrl_and_right_click_opens_the_item_menu_to_mark_an_item() {
             .as_ref()
             .expect("the item menu is open")
             .at;
-    assert_eq!((menu.x, menu.y), (zone(&h, slot(1)).x, zone(&h, slot(1)).y));
+    assert_eq!((menu.x, menu.y), (x, y), "it hangs from the pointer");
     // The menu's rows are nav stops 26 high; an unmarked item's last two are Mark as Keep
     // and Mark as Junk.
     let mut rows: Vec<Rect> = h

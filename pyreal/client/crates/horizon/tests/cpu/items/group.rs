@@ -349,3 +349,86 @@ fn a_world_that_turns_it_off_leaves_ctrl_clicks_selecting_one_item() {
     assert!(asked.contains(&UiRequest::Select(BOOTS)), "{asked:?}");
     assert!(h.ui.windows.picked.is_empty());
 }
+
+/// The main pack's grid tile `index`.
+fn tile(h: &Harness, index: u32) -> Rect {
+    let (x, y) = slot(h, index);
+    let r =
+        h.ui.drops
+            .iter()
+            .rev()
+            .find(|(r, t)| r.contains(x, y) && matches!(t, Some(Drop::Target(_))))
+            .map(|(r, _)| *r)
+            .expect("the slot is on screen");
+    Rect::new(r.x, r.y, r.w, r.w)
+}
+
+/// The brightest of the selection glow's light inside `r` this frame, `0` where it is unlit.
+fn glow_in(h: &Harness, r: Rect) -> u32 {
+    use pyreal_horizon::ui::kit::SELECT_GLOW;
+    h.list
+        .quads
+        .iter()
+        .filter(|q| {
+            q.colour & 0x00FF_FFFF == SELECT_GLOW & 0x00FF_FFFF
+                && q.dst.x >= r.x - 0.5
+                && q.dst.y >= r.y - 0.5
+                && q.dst.right() <= r.right() + 0.5
+                && q.dst.bottom() <= r.bottom() + 0.5
+        })
+        .map(|q| q.colour >> 24)
+        .max()
+        .unwrap_or(0)
+}
+
+#[test]
+fn the_selection_and_a_group_s_picked_items_glow_and_the_rest_do_not() {
+    let mut state = carrying();
+    state.target = Some(Target {
+        id: SWORD,
+        name: "Long Sword".into(),
+        ..Target::default()
+    });
+    let mut h = open(&state);
+    h.ui.windows.picked = vec![HELM, BOOTS];
+    h.frame(&state);
+    let (sword, helm, boots, ring) = (
+        glow_in(&h, tile(&h, 0)),
+        glow_in(&h, tile(&h, 1)),
+        glow_in(&h, tile(&h, 2)),
+        glow_in(&h, tile(&h, 3)),
+    );
+    assert!(sword > 0, "the selection glows");
+    assert!(helm > 0 && boots > 0, "the group glows: {helm} {boots}");
+    assert_eq!(ring, 0, "an unpicked, unselected item does not");
+    assert!(sword > helm, "the selection a little more: {sword} {helm}");
+    // A lone pick is no group, and nothing glows once the selection goes.
+    h.ui.windows.picked = vec![HELM];
+    state.target = None;
+    h.frame(&state);
+    for i in 0..4 {
+        assert_eq!(glow_in(&h, tile(&h, i)), 0, "slot {i}");
+    }
+}
+
+#[test]
+fn a_drag_of_a_picked_item_carries_the_group_s_count_and_a_lone_drag_none() {
+    use pyreal_horizon::ui::GROUP_BADGE;
+    let state = carrying();
+    let badge = |h: &Harness| h.list.quads.iter().any(|q| q.colour == GROUP_BADGE);
+    for (picked, counted) in [(vec![HELM, BOOTS, RING], true), (Vec::new(), false)] {
+        let mut h = open(&state);
+        h.ui.windows.picked = picked;
+        let from = slot(&h, 1);
+        h.move_to(from.0, from.1);
+        h.press();
+        h.frame(&state);
+        h.move_to(from.0 + 200.0, from.1 + 40.0);
+        h.frame(&state);
+        assert_eq!(badge(&h), counted);
+        h.release();
+        h.frame(&state);
+        h.frame(&state);
+        assert!(!badge(&h), "the badge goes with the drag");
+    }
+}

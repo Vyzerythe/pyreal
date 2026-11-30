@@ -24,7 +24,7 @@ impl World {
     }
 
     /// Every item `player` carries: the main pack, each side pack's items, and what is worn.
-    pub(super) fn carried_items(&self, player: ObjectId) -> impl Iterator<Item = ObjectId> + '_ {
+    pub(crate) fn carried_items(&self, player: ObjectId) -> impl Iterator<Item = ObjectId> + '_ {
         let main = self.inventory(player);
         let loose = main.into_iter().flat_map(|i| i.items.iter().copied());
         let packed = main

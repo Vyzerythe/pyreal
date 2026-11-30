@@ -53,11 +53,13 @@ fn variants_keep_ordered_runs_and_later_world_facts() {
             requirement: 7,
             difficulty: 100,
             subject: Some("level".into()),
+            ..WieldRequirementView::default()
         },
         WieldRequirementView {
             requirement: 1,
             difficulty: 200,
             subject: Some("Heavy Weapons".into()),
+            ..WieldRequirementView::default()
         },
     ];
     p.item_level = Some(ItemLevelView {

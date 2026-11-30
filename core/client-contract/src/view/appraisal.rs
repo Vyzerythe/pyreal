@@ -231,6 +231,8 @@ pub struct AppraisalView {
     /// `InqInt(0x144)` `HeritageSpecificArmor`, resolved through the appraisal system's
     /// heritage-group display name.
     pub heritage_specific_armor: Option<String>,
+    /// `InqInt(0x144)` itself, for the check against the character's heritage.
+    pub heritage_specific_armor_id: Option<i32>,
     /// The three `(requirement, skill-or-attribute id, difficulty)` triples —
     /// `0x9E/0x9F/0xA0`, `0x10E/0x10F/0x110`, `0x111/0x112/0x113`. All three of a triple must be
     /// present or the triple draws nothing.
@@ -244,6 +246,8 @@ pub struct AppraisalView {
     pub use_requires_skill: Option<(Option<String>, i32)>,
     /// `InqInt(0x170)` `UseRequiresSkillSpec` resolved to a name — *"Use requires specialized %s."*
     pub use_requires_skill_spec: Option<Option<String>>,
+    /// The skill ids behind [`Self::use_requires_skill`] and [`Self::use_requires_skill_spec`].
+    pub use_requires_skill_ids: (Option<i32>, Option<i32>),
 
     // ---- the item-level block ------------------------------------------------------------------
     /// Int64 property `5` `ItemBaseXp`, `InqInt(0x13F)` `ItemMaxLevel`, `InqInt(0x140)`
@@ -270,6 +274,12 @@ pub struct AppraisalView {
     pub activation_attribute_2nd: Option<(String, i32)>,
     /// `InqBool(0x5E)` `AppraisalHasAllowedActivator`, tested `== 1`.
     pub has_allowed_activator: bool,
+    /// `InqInt(0xBC)`, `InqInt(0xB0)`, `InqInt(0x101)` and `InqInt(0x103)`: the heritage, skill,
+    /// attribute and vital ids behind the activation terms.
+    pub activation_ids: ActivationIds,
+    /// The character's own numbers the requirements are measured against; `None` before the
+    /// character is known.
+    pub wielder: Option<WielderView>,
 
     // ---- the boost-value block / the heal-kit block --------------------------------------------
     /// `InqInt(0x5A)` `BoostValue` — the `%d` of both blocks' first line.
@@ -465,8 +475,50 @@ pub struct WieldRequirementView {
     /// `InqInt(0xA0)` `WieldDifficulty` and its two continuations — the `%d`, and for
     /// `requirement == 8` the trained/specialized fork (`!= 3` is *"trained"*).
     pub difficulty: i32,
+    /// `InqInt(0x9F)` `WieldSkillType` and its two continuations: the skill, attribute, vital or
+    /// property the requirement names.
+    pub skill: i32,
     /// What the appraisal requirement-string lookup answers for `(requirement, skill)`.
     pub subject: Option<String>,
+}
+
+/// The raw ids behind the activation-requirements block's terms.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct ActivationIds {
+    pub heritage: Option<i32>,
+    pub skill: Option<i32>,
+    pub attribute: Option<i32>,
+    pub vital: Option<i32>,
+}
+
+/// The character's numbers an item's requirements are measured against.
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct WielderView {
+    pub name: String,
+    pub level: i32,
+    /// `HeritageGroup`: 1 Aluvian, 6 Gear Knight, 12 Olthoi and so on.
+    pub heritage: i32,
+    pub creature_type: i32,
+    pub allegiance_rank: i32,
+    /// The skills the item asks about, and the four that replaced the retired weapon skills.
+    pub skills: Vec<WielderSkill>,
+    /// The six primary attributes, `(base, buffed)`.
+    pub attributes: [(i32, i32); 6],
+    /// Maximum health, stamina and mana, `(base, buffed)`.
+    pub vitals: [(i32, i32); 3],
+    /// The character's own int and bool properties the item's requirements ask about.
+    pub ints: Vec<(u32, i32)>,
+    pub bools: Vec<(u32, bool)>,
+}
+
+/// One of the character's skills, as [`WielderView`] carries it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct WielderSkill {
+    pub id: u32,
+    /// 0 unusable, 1 untrained, 2 trained, 3 specialized.
+    pub sac: u32,
+    pub base: i32,
+    pub buffed: i32,
 }
 
 /// The four values the item-level block needs before it can draw a level.

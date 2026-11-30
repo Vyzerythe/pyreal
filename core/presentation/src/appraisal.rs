@@ -2094,9 +2094,16 @@ pub fn wield_requirement_lines(p: &AppraisalView) -> Vec<ItemInfo> {
     if p.launch_wording {
         return out;
     }
+    let unmet = crate::equip::unmet(p);
+    let red = |blocked: bool| if blocked { MOD_LOW_FONT } else { 0 };
     if p.has_allowed_wielder {
         let who = p.craftsman_name.as_deref().unwrap_or("the original owner");
-        push_item_info(&mut out, format!("Wield requires {who}"), true, 0);
+        push_item_info(
+            &mut out,
+            format!("Wield requires {who}"),
+            true,
+            red(unmet.allowed_wielder),
+        );
     }
     if let Some(v) = p.account_requirements {
         if v != 0 {
@@ -2109,9 +2116,22 @@ pub fn wield_requirement_lines(p: &AppraisalView) -> Vec<ItemInfo> {
         }
     }
     if let Some(h) = p.heritage_specific_armor.as_deref() {
-        push_item_info(&mut out, format!("Wield requires {h}"), true, 0);
+        push_item_info(
+            &mut out,
+            format!("Wield requires {h}"),
+            true,
+            red(unmet.heritage_armor),
+        );
     }
-    for r in &p.wield_requirements {
+    if unmet.own_armor_only {
+        push_item_info(
+            &mut out,
+            crate::equip::HERITAGE_CANNOT_WEAR.to_owned(),
+            true,
+            MOD_LOW_FONT,
+        );
+    }
+    for (i, r) in p.wield_requirements.iter().enumerate() {
         let subject = r.subject.clone().unwrap_or_default();
         let text = match r.requirement {
             1..=7 | 9 | 10 => format!("Wield requires {subject} {}", r.difficulty),
@@ -2128,7 +2148,12 @@ pub fn wield_requirement_lines(p: &AppraisalView) -> Vec<ItemInfo> {
             // The switch default returns from the function, not merely from this arm.
             _ => break,
         };
-        push_item_info(&mut out, text, true, 0);
+        push_item_info(
+            &mut out,
+            text,
+            true,
+            red(unmet.wield.get(i).copied().unwrap_or(false)),
+        );
     }
     out
 }
@@ -2155,10 +2180,17 @@ pub fn usage_limit_lines(p: &AppraisalView) -> Vec<ItemInfo> {
             *drew = true;
         }
     }
+    let unmet = crate::equip::unmet(p);
+    let red = |blocked: bool| if blocked { MOD_LOW_FONT } else { 0 };
     if let Some(l) = p.use_requires_level {
         if l > 0 {
             blank(&mut out, &mut drew);
-            push_item_info(&mut out, format!("Use requires level {l}."), true, 0);
+            push_item_info(
+                &mut out,
+                format!("Use requires level {l}."),
+                true,
+                red(unmet.use_level),
+            );
         }
     }
     if let Some((name, level)) = p.use_requires_skill.as_ref() {
@@ -2172,7 +2204,7 @@ pub fn usage_limit_lines(p: &AppraisalView) -> Vec<ItemInfo> {
                 format!("Use requires {name} of at least {level}.")
             },
             true,
-            0,
+            red(unmet.use_skill),
         );
     }
     if let Some(name) = p.use_requires_skill_spec.as_ref() {
@@ -2182,7 +2214,7 @@ pub fn usage_limit_lines(p: &AppraisalView) -> Vec<ItemInfo> {
             &mut out,
             format!("Use requires specialized {name}."),
             true,
-            0,
+            red(unmet.use_skill_spec),
         );
     }
     out
@@ -2337,15 +2369,17 @@ pub fn launch_use_hints(p: &AppraisalView) -> Vec<&'static str> {
 /// An item's activation requirements as they read at Launch: a sentence each.
 fn launch_activation_lines(p: &AppraisalView) -> Vec<ItemInfo> {
     let mut out = Vec::new();
+    let unmet = crate::equip::unmet(p).activation;
+    let red = |i: usize| if unmet[i] { MOD_LOW_FONT } else { 0 };
     if let Some(v) = p.item_difficulty.filter(|v| *v > 0) {
-        push_item_info(&mut out, format!("Difficulty: {v}."), true, 0);
+        push_item_info(&mut out, format!("Difficulty: {v}."), true, red(0));
     }
     if let Some(v) = p.allegiance_rank_limit.filter(|v| *v > 0) {
         push_item_info(
             &mut out,
             format!("You must be of Allegiance Rank {v} or greater to use this item."),
             true,
-            0,
+            red(1),
         );
     }
     if let Some(h) = p.heritage_group.as_deref() {
@@ -2353,7 +2387,7 @@ fn launch_activation_lines(p: &AppraisalView) -> Vec<ItemInfo> {
             &mut out,
             format!("You must be {h} to use this item's magic."),
             true,
-            0,
+            red(2),
         );
     }
     if let Some((name, level)) = &p.activation_skill {
@@ -2361,7 +2395,7 @@ fn launch_activation_lines(p: &AppraisalView) -> Vec<ItemInfo> {
             &mut out,
             format!("Your {name} skill must be {level} or greater to use this item."),
             true,
-            0,
+            red(3),
         );
     }
     out
@@ -2408,6 +2442,7 @@ fn activation_requirement_lines_for(
     {
         terms.push(format!("{name}: {level}"));
     }
+    let unmet = crate::equip::unmet(p);
     if !terms.is_empty() || variant == crate::DisplayVariant::Classic {
         push_item_info(
             &mut out,
@@ -2421,7 +2456,11 @@ fn activation_requirement_lines_for(
                 terms.join(", ")
             ),
             variant == crate::DisplayVariant::Modern,
-            0,
+            if unmet.activation_line() {
+                MOD_LOW_FONT
+            } else {
+                0
+            },
         );
     }
     if p.has_allowed_activator {
@@ -2430,7 +2469,11 @@ fn activation_requirement_lines_for(
             &mut out,
             format!("This item can only be activated by {who}."),
             variant == crate::DisplayVariant::Modern,
-            0,
+            if unmet.allowed_activator {
+                MOD_LOW_FONT
+            } else {
+                0
+            },
         );
     }
     out
@@ -2923,6 +2966,7 @@ pub fn item_description_runs(p: &AppraisalView) -> Vec<ItemInfo> {
 enum ItemBlock {
     Value,
     Burden,
+    Slot,
     Description,
     Portal,
     Tinkering,
@@ -2962,6 +3006,7 @@ pub fn item_description_runs_for(
     const MODERN: &[ItemBlock] = &[
         Value,
         Burden,
+        Slot,
         Tinkering,
         SetRatings,
         Weapon,
@@ -3001,6 +3046,7 @@ pub fn item_description_runs_for(
         Weapon,
         Defense,
         Caster,
+        Slot,
         LevelLimit,
         Wield,
         UsageLimit,
@@ -3038,6 +3084,11 @@ pub fn item_description_runs_for(
                 true,
                 0,
             ),
+            Slot => {
+                if let Some(text) = crate::equip::slot_line(p) {
+                    push_item_info(&mut out, text, true, 0);
+                }
+            }
             Description => {
                 if let Some(text) = decorated_description_for(p, variant) {
                     push_item_info(&mut out, text, false, 0);
@@ -4236,6 +4287,7 @@ mod tests {
                 requirement: 7,
                 difficulty: 150,
                 subject: Some("level".to_string()),
+                ..WieldRequirementView::default()
             }],
             use_requires_level: Some(30),
             item_level: Some(ItemLevelView {
