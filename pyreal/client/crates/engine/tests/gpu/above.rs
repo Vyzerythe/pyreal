@@ -95,9 +95,16 @@ fn holtburg_from_above_shows_the_town_and_leaves_out_a_drudge() {
     colours.dedup();
     assert!(colours.len() > 200, "{} colours", colours.len());
 
-    // The pictures the radar asks for at its full reach and zoomed out twice, to look at.
+    // The pictures the radar asks for at its full reach and zoomed out twice, to look at;
+    // `PYREAL_ABOVE_SIZE` sets both sides in pixels.
     if std::env::var("PYREAL_ABOVE_OUT").is_ok() {
-        for (across, size) in [(225.0, 384), (875.0, 512)] {
+        let side = |d: u32| {
+            std::env::var("PYREAL_ABOVE_SIZE")
+                .ok()
+                .and_then(|s| s.parse().ok())
+                .unwrap_or(d)
+        };
+        for (across, size) in [(225.0, side(384)), (875.0, side(512))] {
             let view = AboveView {
                 across,
                 size,

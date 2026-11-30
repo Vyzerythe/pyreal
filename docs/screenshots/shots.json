@@ -42,9 +42,9 @@
       "weather": "clear",
       "exposure": 0.64,
       "captured": {
-        "date": "2026-11-24",
-        "commit": "b09ed8ed",
-        "base_pack": "0.5.4.0"
+        "date": "2026-11-28",
+        "commit": "1a615869",
+        "base_pack": "0.5.5.41"
       }
     },
     {
@@ -127,9 +127,9 @@
         ]
       },
       "captured": {
-        "date": "2026-11-24",
-        "commit": "b09ed8ed",
-        "base_pack": "0.5.4.0"
+        "date": "2026-11-28",
+        "commit": "1a615869",
+        "base_pack": "0.5.5.41"
       }
     },
     {
@@ -169,9 +169,9 @@
       "weather": "clear",
       "exposure": 0.86,
       "captured": {
-        "date": "2026-11-24",
-        "commit": "b09ed8ed",
-        "base_pack": "0.5.4.0"
+        "date": "2026-11-28",
+        "commit": "1a615869",
+        "base_pack": "0.5.5.41"
       }
     },
     {
@@ -211,9 +211,9 @@
       "weather": "clear",
       "exposure": 0.4,
       "captured": {
-        "date": "2026-11-24",
-        "commit": "b09ed8ed",
-        "base_pack": "0.5.4.0"
+        "date": "2026-11-28",
+        "commit": "1a615869",
+        "base_pack": "0.5.5.41"
       }
     },
     {
@@ -253,9 +253,9 @@
         ]
       },
       "captured": {
-        "date": "2026-11-24",
-        "commit": "b09ed8ed",
-        "base_pack": "0.5.4.0"
+        "date": "2026-11-28",
+        "commit": "1a615869",
+        "base_pack": "0.5.5.41"
       }
     },
     {
@@ -295,9 +295,9 @@
       "weather": "clear",
       "exposure": 0.165,
       "captured": {
-        "date": "2026-11-24",
-        "commit": "b09ed8ed",
-        "base_pack": "0.5.4.0"
+        "date": "2026-11-28",
+        "commit": "1a615869",
+        "base_pack": "0.5.5.41"
       }
     },
     {
@@ -374,9 +374,9 @@
         ]
       },
       "captured": {
-        "date": "2026-11-24",
-        "commit": "b09ed8ed",
-        "base_pack": "0.5.4.0"
+        "date": "2026-11-28",
+        "commit": "1a615869",
+        "base_pack": "0.5.5.41"
       }
     },
     {
@@ -430,9 +430,9 @@
         ]
       },
       "captured": {
-        "date": "2026-11-24",
-        "commit": "b09ed8ed",
-        "base_pack": "0.5.4.0"
+        "date": "2026-11-28",
+        "commit": "1a615869",
+        "base_pack": "0.5.5.41"
       }
     },
     {
@@ -450,7 +450,7 @@
         "cell": "0x322E0003",
         "x": 19.666872,
         "y": 61.950695,
-        "z": 44.04447,
+        "z": 45.54447,
         "yaw": -4.8016887,
         "pitch": -0.23500009,
         "fov": 90.0
@@ -521,9 +521,9 @@
         ]
       },
       "captured": {
-        "date": "2026-11-24",
-        "commit": "b09ed8ed",
-        "base_pack": "0.5.4.0"
+        "date": "2026-11-28",
+        "commit": "1a615869",
+        "base_pack": "0.5.5.41"
       }
     },
     {
@@ -625,9 +625,9 @@
         ]
       },
       "captured": {
-        "date": "2026-11-24",
-        "commit": "b09ed8ed",
-        "base_pack": "0.5.4.0"
+        "date": "2026-11-28",
+        "commit": "1a615869",
+        "base_pack": "0.5.5.41"
       }
     },
     {
@@ -655,9 +655,125 @@
       "weather": "clear",
       "exposure": 0.28,
       "captured": {
-        "date": "2026-11-27",
-        "commit": "23f0bf3e",
-        "base_pack": "0.5.4.0 + pack main e49d025c"
+        "date": "2026-11-28",
+        "commit": "1a615869",
+        "base_pack": "0.5.5.41"
+      }
+    },
+    {
+      "slug": "graveyard-candles",
+      "name": "The Graveyard",
+      "caption": "Pyre Minions and a Pyre Champion among the Graveyard's purple candles in the afternoon, Grave Rats behind them",
+      "alt": "The Graveyard under its swirling sky, two Pyre Minions and a Pyre Champion among gravestones and candles with Grave Rats behind them, retail on the left and Pyreal on the right",
+      "order": 11,
+      "site": true,
+      "site_top": false,
+      "readme": null,
+      "world": "eor",
+      "camera": {
+        "block": "0x482F",
+        "cell": "0x482F0009",
+        "x": 44.668446,
+        "y": 12.59064,
+        "z": 4.3346543,
+        "yaw": -2.940961,
+        "pitch": -0.044999857,
+        "fov": 90.0
+      },
+      "time": 0.7,
+      "clock": 310109373.909304,
+      "weather": "clear",
+      "player": {
+        "cell": "0x482F0009",
+        "x": 45.86298,
+        "y": 6.716944,
+        "z": 2.564745,
+        "rotation": [
+          0.100148,
+          0.0,
+          0.0,
+          -0.994973
+        ]
+      },
+      "exposure": 1.24,
+      "scene": {
+        "frames": 30,
+        "bodies": [
+          {
+            "setup": "0x020016A5",
+            "motion_table": "0x09000025",
+            "stance": "HandCombat",
+            "dress": [
+              "0x10000610,39,0,0x04001DEA"
+            ],
+            "name": "champion",
+            "ahead": 6.2,
+            "right": 0.4
+          },
+          {
+            "setup": "0x02000059",
+            "motion_table": "0x09000025",
+            "stance": "HandCombat",
+            "dress": [
+              "0x100000BE,39,0,0x04001DEA"
+            ],
+            "name": "minion-left",
+            "ahead": 4.8,
+            "right": -2.1
+          },
+          {
+            "setup": "0x02000059",
+            "motion_table": "0x09000025",
+            "stance": "HandCombat",
+            "dress": [
+              "0x100000BE,39,0,0x04001DEA"
+            ],
+            "name": "minion-right",
+            "ahead": 5.3,
+            "right": 2.4
+          },
+          {
+            "setup": "0x0200003D",
+            "motion_table": "0x0900000E",
+            "scale": 3,
+            "stance": "HandCombat",
+            "dress": [
+              "0x100004FA,61,0,0x040001B4"
+            ],
+            "name": "rat-left",
+            "ahead": 9.6,
+            "right": -2.8
+          },
+          {
+            "setup": "0x0200003D",
+            "motion_table": "0x0900000E",
+            "scale": 3,
+            "stance": "HandCombat",
+            "dress": [
+              "0x100004FA,61,0,0x040001B4"
+            ],
+            "name": "rat-right",
+            "ahead": 10.2,
+            "right": 3.0
+          },
+          {
+            "setup": "0x0200003D",
+            "motion_table": "0x0900000E",
+            "scale": 3,
+            "stance": "HandCombat",
+            "dress": [
+              "0x100004FA,61,0,0x040001B4"
+            ],
+            "name": "rat-far",
+            "ahead": 12.5,
+            "right": -5.5
+          }
+        ]
+      },
+      "captured": {
+        "date": "2026-11-28",
+        "commit": "1a615869",
+        "base_pack": "0.5.5.41"
       }
     }
   ]
