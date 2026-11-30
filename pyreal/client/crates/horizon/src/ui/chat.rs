@@ -2138,7 +2138,13 @@ impl ChatLog {
                     .iter()
                     .find(|(_, r)| at.0 < r.x + r.w / 2.0)
                     .map(|(id, _)| *id);
-                self.tabs.place_before(d.tab, before, w);
+                // Where the world keeps every tab docked, a tab keeps the window it has elsewhere.
+                let into = if self.windows_on {
+                    w
+                } else {
+                    self.tabs.tab(d.tab).map_or(w, |t| t.window)
+                };
+                self.tabs.place_before(d.tab, before, into);
                 self.shown.insert(w, d.tab);
                 self.save(out);
             }
@@ -3945,6 +3951,28 @@ pub fn is_chat_action(action: u32) -> bool {
 mod tests {
     use super::*;
     use pyreal_client_contract::chat::mainchat::ChatFocusView;
+
+    #[test]
+    fn a_tab_put_in_order_where_every_tab_is_docked_keeps_its_window() {
+        let mut log = ChatLog::default();
+        assert!(log.tabs.move_to(2, Some(1)).is_some());
+        log.windows_on = false;
+        let r = |x: f32| Rect::new(x, 0.0, 40.0, 20.0);
+        log.bars = vec![(
+            0,
+            Rect::new(0.0, 0.0, 400.0, 20.0),
+            vec![(1, r(0.0)), (2, r(40.0))],
+        )];
+        let drag = TabDrag {
+            tab: 2,
+            from: 0,
+            press: (60.0, 10.0),
+            started: true,
+            moves_window: false,
+        };
+        log.drop_tab(drag, (5.0, 10.0), 1.0, &mut Outcome::default());
+        assert_eq!(log.tabs.tab(2).map(|t| t.window), Some(1));
+    }
 
     fn view(focus: u32, usable: &[u32]) -> ChatFocusView {
         let mut v = ChatFocusView {

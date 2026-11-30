@@ -1,14 +1,15 @@
-//! The Journal's Monsters tab: the observed monsters on the left, searched and sorted, those on
-//! the radar marked and first; on the right one monster's Summary (kills, a loot summary, where it
-//! was seen, and the damage both ways by type) or its Loot (every item found on its corpses, the
-//! chance of each, pyreals a corpse and the last corpse). Its On the Ground list holds the things
-//! found lying in the world, and either page puts its spawn regions on the map.
+//! The Journal's Spawns tab: the observed creatures on the left, searched and sorted, those on
+//! the radar marked and first; on the right one creature's Information (kills, a loot summary,
+//! where it was seen, and the damage both ways by type) or its Loot Drops (every item found on its
+//! corpses, the chance of each, pyreals a corpse and the last corpse), each behind an icon tab. Its
+//! Items list holds the things found lying in the world, and either page puts its spawn regions on
+//! the map.
 
 use super::Windows;
 use crate::art::Family;
 use crate::draw::Rect;
 use crate::ui::game::GameState;
-use crate::ui::hud::grouped;
+use crate::ui::hud::{glyphs, grouped};
 use crate::ui::kit::{self, Ctx};
 use crate::ui::monsters::{Monster, Place, Tally};
 use crate::ui::paint::{Align, Painter, TextStyle};
@@ -22,8 +23,11 @@ pub const REFUSED: &str = "The map shows five already. Clear one from its list f
 /// How long, in seconds, that is shown.
 const REFUSED_SECONDS: f64 = 6.0;
 /// The list's two halves.
-pub const MONSTERS: &str = "Monsters";
-pub const ON_THE_GROUND: &str = "On the Ground";
+pub const CREATURES: &str = "Creatures";
+pub const ITEMS: &str = "Items";
+/// The icon tabs' tooltips, and their labels among the page's buttons.
+pub const INFORMATION: &str = "Information";
+pub const LOOT_DROPS: &str = "Loot Drops";
 
 /// The search box's keyboard id.
 const SEARCH_FIELD: u32 = 1210;
@@ -130,24 +134,30 @@ fn misses(evaded: Option<u32>, resisted: u32, yours: bool) -> Option<String> {
 }
 
 impl Windows {
-    /// Show the chosen monster's Loot, or its Summary.
+    /// Show the chosen creature's Loot Drops, or its Information.
     pub fn show_monster_loot(&mut self, loot: bool) {
         self.monsters_view.loot = loot;
     }
 
-    /// The Monsters tab's page buttons drawn this frame, by label.
+    /// Whether the chosen creature's Loot Drops are shown, not its Information.
+    #[must_use]
+    pub fn monster_loot_shown(&self) -> bool {
+        self.monsters_view.loot
+    }
+
+    /// The Spawns tab's page buttons and icon tabs drawn this frame, by label.
     #[must_use]
     pub fn monster_buttons(&self) -> &[(&'static str, Rect)] {
         &self.monsters_view.buttons
     }
 
-    /// Whether the refusal of a sixth pick is on the Monsters tab now.
+    /// Whether the refusal of a sixth pick is on the Spawns tab now.
     #[must_use]
     pub fn monster_pick_refused(&self) -> bool {
         self.monsters_view.refused.is_some()
     }
 
-    /// Show the monsters on the tab's list, or the things on the ground.
+    /// Show the creatures on the tab's list, or the items on the ground.
     pub fn show_ground_items(&mut self, ground: bool) {
         self.monsters_view.ground = ground;
     }
@@ -226,38 +236,92 @@ impl Windows {
         foot
     }
 
-    /// The switch at the list's top between the monsters and the things on the ground; what is
-    /// left of the list under it.
+    /// The tabs at the list's top between the creatures and the items on the ground; what is left
+    /// of the list under them.
     fn list_switch(&mut self, p: &mut Painter<'_>, ctx: &mut Ctx<'_>, list: Rect) -> Rect {
         let k = p.scale;
-        let dim = TextStyle::new(Family::Body, 12.0, ctx.colours.dim()).edge(ctx.colours.edge());
-        let w = (list.w - 16.0 * k) / 2.0;
-        for (i, (caption, ground)) in [(MONSTERS, false), (ON_THE_GROUND, true)]
-            .into_iter()
-            .enumerate()
-        {
-            #[allow(clippy::cast_precision_loss)] // LINT-OK: two chips.
-            let chip = Rect::new(
-                list.x + 6.0 * k + i as f32 * (w + 4.0 * k),
-                list.y + 6.0 * k,
-                w,
-                22.0 * k,
-            );
-            let on = self.monsters_view.ground == ground;
-            p.fill(chip, if on { 0xFF8A_7440 } else { 0xFF5A_5040 });
-            if !on && ctx.input.hover(&chip) {
-                p.fill(chip, 0x30FF_FFFF);
-            }
-            p.text_in(&dim, chip, Align::Centre, caption);
-            if ctx.over(&chip) && ctx.input.clicked(&chip) && !on {
-                self.monsters_view.ground = ground;
-                self.monsters_view.list_scroll = 0.0;
-            }
+        let strip = Rect::new(
+            list.x + 6.0 * k,
+            list.y + 6.0 * k,
+            list.w - 8.0 * k,
+            26.0 * k,
+        );
+        let mut at = usize::from(self.monsters_view.ground);
+        if kit::inner_tabs(p, ctx, strip, &[CREATURES, ITEMS], &mut at) {
+            self.monsters_view.ground = at == 1;
+            self.monsters_view.list_scroll = 0.0;
         }
-        Rect::new(list.x, list.y + 28.0 * k, list.w, list.h - 28.0 * k)
+        Rect::new(list.x, list.y + 32.0 * k, list.w, list.h - 32.0 * k)
     }
 
-    /// The Monsters tab.
+    /// The sort buttons in a row from `(x, y)`, the one `lit` lit as the chosen of several.
+    fn sort_buttons(
+        &mut self,
+        p: &mut Painter<'_>,
+        ctx: &mut Ctx<'_>,
+        x: f32,
+        y: f32,
+        sorts: &[(&'static str, Sort)],
+        lit: impl Fn(Sort) -> bool,
+    ) {
+        let k = p.scale;
+        let mut cx = x;
+        for &(caption, sort) in sorts {
+            let w = kit::button_label_width(p, caption) + 24.0 * k;
+            let r = Rect::new(cx, y, w, 24.0 * k);
+            self.monsters_view.buttons.push((caption, r));
+            let on = lit(sort);
+            if kit::button_lit(p, ctx, r, caption, true, on) && !on {
+                self.monsters_view.sort = sort;
+                self.monsters_view.list_scroll = 0.0;
+            }
+            cx += w + 4.0 * k;
+        }
+    }
+
+    /// The Information and Loot Drops icon tabs at the right of the page's head; where they start.
+    fn page_tabs(&mut self, p: &mut Painter<'_>, ctx: &mut Ctx<'_>, pane: Rect) -> f32 {
+        let k = p.scale;
+        let (w, h, side) = (44.0 * k, 26.0 * k, 18.0 * k);
+        let x0 = pane.right() - 14.0 * k - 2.0 * w + 4.0 * k;
+        let pages = [
+            (INFORMATION, glyphs::INFO, false),
+            (LOOT_DROPS, glyphs::TREASURE_CHEST, true),
+        ];
+        for (i, (tip, glyph, loot)) in pages.into_iter().enumerate() {
+            #[allow(clippy::cast_precision_loss)] // LINT-OK: two tabs.
+            let r = Rect::new(x0 + i as f32 * (w - 4.0 * k), pane.y + 10.0 * k, w, h);
+            let on = self.monsters_view.loot == loot;
+            let over = ctx.over(&r);
+            let colour = kit::tab_face(p, r, on, over);
+            let mark = Rect::new(
+                r.x + (r.w - side) / 2.0,
+                r.y + (r.h - side) / 2.0,
+                side,
+                side,
+            );
+            glyphs::draw_edged(
+                p,
+                glyph,
+                mark,
+                colour,
+                0xFF00_0000,
+                k.round().max(1.0),
+                true,
+            );
+            self.monsters_view.buttons.push((tip, r));
+            if over {
+                self.tip = Some((tip.to_owned(), Vec::new()));
+                if ctx.input.clicked(&r) && !on {
+                    self.monsters_view.loot = loot;
+                    self.monsters_view.loot_scroll = 0.0;
+                }
+            }
+        }
+        x0
+    }
+
+    /// The Spawns tab.
     pub(super) fn journal_monsters(
         &mut self,
         p: &mut Painter<'_>,
@@ -294,9 +358,9 @@ impl Windows {
             let dim =
                 TextStyle::new(Family::Body, 12.0, ctx.colours.dim()).edge(ctx.colours.edge());
             let words = if self.monsters.by_name.is_empty() {
-                "Monsters you meet are listed here when they come within range of your radar."
+                "Creatures you meet are listed here when they come within range of your radar."
             } else {
-                "Choose a monster to see what you know of it."
+                "Choose a creature to see what you know of it."
             };
             p.text_in(&dim, pane, Align::Centre, words);
             return;
@@ -317,8 +381,8 @@ impl Windows {
         let rr = Self::regions_button_rect(p, pane);
         let most = m.regions.iter().max_by_key(|a| a.seen).map(Area::centre);
         self.spawn_button(p, ctx, rr, &m.name, false, most);
-        // Show on Map and Forget This Monster.
-        let forget = "Forget This Monster";
+        // Show on Map and Forget This Creature.
+        let forget = "Forget This Creature";
         let fw = kit::button_label_width(p, forget) + 24.0 * k;
         let fr = Rect::new(
             foot.right() - 12.0 * k - fw,
@@ -358,7 +422,7 @@ impl Windows {
         );
     }
 
-    /// The observed monsters: the search, the sorts, and a row each.
+    /// The observed creatures: the search, the sorts, and a row each.
     fn monster_list(
         &mut self,
         p: &mut Painter<'_>,
@@ -388,36 +452,23 @@ impl Windows {
                 &dim,
                 search.offset(8.0 * k, 0.0),
                 Align::Left,
-                "Search monsters",
+                "Search creatures",
             );
         }
-        let mut cx = list.x + 6.0 * k;
         let cy = search.bottom() + 6.0 * k;
-        for (caption, sort) in [
+        let sorts = [
             ("Recent", Sort::Recent),
             ("Kills", Sort::Kills),
             ("Name", Sort::Name),
-        ] {
-            let w = p.measure(&dim, caption) + 16.0 * k;
-            let chip = Rect::new(cx, cy, w, 20.0 * k);
-            let on = self.monsters_view.sort == sort;
-            p.fill(chip, if on { 0xFF8A_7440 } else { 0xFF5A_5040 });
-            if !on && ctx.input.hover(&chip) {
-                p.fill(chip, 0x30FF_FFFF);
-            }
-            p.text_in(&dim, chip, Align::Centre, caption);
-            if ctx.over(&chip) && ctx.input.clicked(&chip) {
-                self.monsters_view.sort = sort;
-                self.monsters_view.list_scroll = 0.0;
-            }
-            cx += w + 4.0 * k;
-        }
+        ];
+        let current = self.monsters_view.sort;
+        self.sort_buttons(p, ctx, list.x + 6.0 * k, cy, &sorts, |s| s == current);
         let foot = 22.0 * k;
         let rows_r = Rect::new(
             list.x,
-            cy + 26.0 * k,
+            cy + 30.0 * k,
             list.w,
-            list.bottom() - cy - 26.0 * k - foot,
+            list.bottom() - cy - 30.0 * k - foot,
         );
         let near: Vec<String> = self
             .monsters
@@ -489,8 +540,8 @@ impl Windows {
         }
         rows.end(p, ctx);
         let count = match self.monsters.by_name.len() {
-            1 => "1 monster observed".to_owned(),
-            n => format!("{n} monsters observed"),
+            1 => "1 creature observed".to_owned(),
+            n => format!("{n} creatures observed"),
         };
         p.text_in(
             &dim,
@@ -505,8 +556,8 @@ impl Windows {
         );
     }
 
-    /// The monster's name, when it was seen, and the Summary and Loot switch; where the rest
-    /// starts.
+    /// The creature's name, when it was seen, and the Information and Loot Drops tabs; where the
+    /// rest starts.
     fn monster_head(
         &mut self,
         p: &mut Painter<'_>,
@@ -521,23 +572,7 @@ impl Windows {
             TextStyle::new(Family::Heading, 24.0, ctx.colours.heading()).edge(ctx.colours.edge());
         let dim = TextStyle::new(Family::Body, 12.0, ctx.colours.dim()).edge(ctx.colours.edge());
         let x = pane.x + 14.0 * k;
-        // The switch at the right.
-        let mut cx = pane.right() - 14.0 * k;
-        for (caption, loot) in [("Loot", true), ("Summary", false)] {
-            let w = p.measure(&dim, caption) + 16.0 * k;
-            cx -= w;
-            let chip = Rect::new(cx, pane.y + 12.0 * k, w, 20.0 * k);
-            let on = self.monsters_view.loot == loot;
-            p.fill(chip, if on { 0xFF8A_7440 } else { 0xFF5A_5040 });
-            if !on && ctx.input.hover(&chip) {
-                p.fill(chip, 0x30FF_FFFF);
-            }
-            p.text_in(&dim, chip, Align::Centre, caption);
-            if ctx.over(&chip) && ctx.input.clicked(&chip) {
-                self.monsters_view.loot = loot;
-            }
-            cx -= 4.0 * k;
-        }
+        let cx = self.page_tabs(p, ctx, pane);
         p.text(
             &big,
             x,
@@ -560,7 +595,7 @@ impl Windows {
         pane.y + 66.0 * k
     }
 
-    /// The Summary: kills and a loot summary, the places, and the hits both ways.
+    /// The Information: kills and a loot summary, the places, and the hits both ways.
     fn monster_summary(&mut self, p: &mut Painter<'_>, ctx: &mut Ctx<'_>, area: Rect, m: &Monster) {
         let k = p.scale;
         let section =
@@ -883,7 +918,7 @@ pub fn things_listed<'a>(
 }
 
 impl Windows {
-    /// The things found lying on the ground: the search, the sorts, and a row each.
+    /// The Items list: the things found lying on the ground, the search, the sorts, and a row each.
     fn thing_list(
         &mut self,
         p: &mut Painter<'_>,
@@ -916,30 +951,19 @@ impl Windows {
                 "Search items",
             );
         }
-        let mut cx = list.x + 6.0 * k;
         let cy = search.bottom() + 6.0 * k;
-        for (caption, sort) in [("Recent", Sort::Recent), ("Name", Sort::Name)] {
-            let w = p.measure(&dim, caption) + 16.0 * k;
-            let chip = Rect::new(cx, cy, w, 20.0 * k);
-            let on = self.monsters_view.sort == sort
-                || (sort == Sort::Recent && self.monsters_view.sort == Sort::Kills);
-            p.fill(chip, if on { 0xFF8A_7440 } else { 0xFF5A_5040 });
-            if !on && ctx.input.hover(&chip) {
-                p.fill(chip, 0x30FF_FFFF);
-            }
-            p.text_in(&dim, chip, Align::Centre, caption);
-            if ctx.over(&chip) && ctx.input.clicked(&chip) {
-                self.monsters_view.sort = sort;
-                self.monsters_view.list_scroll = 0.0;
-            }
-            cx += w + 4.0 * k;
-        }
+        let sorts = [("Recent", Sort::Recent), ("Name", Sort::Name)];
+        let current = self.monsters_view.sort;
+        // The list has no kills, so Kills shows as Recent.
+        self.sort_buttons(p, ctx, list.x + 6.0 * k, cy, &sorts, |s| {
+            s == current || (s == Sort::Recent && current == Sort::Kills)
+        });
         let foot = 22.0 * k;
         let rows_r = Rect::new(
             list.x,
-            cy + 26.0 * k,
+            cy + 30.0 * k,
             list.w,
-            list.bottom() - cy - 26.0 * k - foot,
+            list.bottom() - cy - 30.0 * k - foot,
         );
         let shown: Vec<Thing> = things_listed(
             self.monsters.ground.by_name.values(),
@@ -1036,7 +1060,7 @@ impl Windows {
             let words = if things_listed(self.monsters.ground.by_name.values(), "", Sort::Name)
                 .is_empty()
             {
-                "Things lying on the ground are listed here once a second one turns up in the same place."
+                "Items lying on the ground are listed here once a second one turns up in the same place."
             } else {
                 "Choose an item to see where it was found."
             };

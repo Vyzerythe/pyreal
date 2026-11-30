@@ -207,6 +207,14 @@ fn when_of(raw: &str) -> When {
     When::Any
 }
 
+/// The caption of the channel group that is exactly `types`.
+fn caption_of(types: u64) -> Option<&'static str> {
+    crate::chat_rules::group_captions()
+        .into_iter()
+        .find(|(_, m)| *m == types)
+        .map(|(c, _)| c)
+}
+
 /// The rules, the tab names and the whole object a text holds.
 type Found<'a> = (
     &'a [Value],
@@ -274,7 +282,9 @@ pub fn import(text: &str, tabs: &ChatTabs) -> Result<Import, String> {
             list.len() - MAX_RULES
         ));
     }
-    let (mut snapped, mut by_type, mut by_channel, mut cut_spaces) = (0, 0, 0, 0);
+    let (mut snapped, mut by_channel, mut cut_spaces) = (0, 0, 0);
+    // Whether each kept rule was read from `type:` entries, whose types are settled at the end.
+    let mut typed: Vec<bool> = Vec::new();
     let mut routed = false;
     let mut colour_after_route = 0;
     for (i, e) in list.iter().take(MAX_RULES).enumerate() {
@@ -295,6 +305,12 @@ pub fn import(text: &str, tabs: &ChatTabs) -> Result<Import, String> {
             out.report
                 .skipped
                 .push(format!("{shown} looks for nothing."));
+            continue;
+        }
+        if wanted.chars().any(char::is_control) {
+            out.report
+                .skipped
+                .push(format!("{shown} runs over more than one line."));
             continue;
         }
         if wanted.chars().count() > TEXT_MAX {
@@ -363,6 +379,7 @@ pub fn import(text: &str, tabs: &ChatTabs) -> Result<Import, String> {
                 snapped += 1;
             }
         }
+        let mut from_types = false;
         match when_of(text_of(o, "when")) {
             When::Any => {}
             When::Unreadable => {
@@ -372,20 +389,33 @@ pub fn import(text: &str, tabs: &ChatTabs) -> Result<Import, String> {
                 ));
                 continue;
             }
-            When::Types(types, channel) => {
-                if let Some((caption, _)) = crate::chat_rules::group_captions()
-                    .into_iter()
-                    .find(|(_, m)| *m == types)
+            When::Types(types, false) => {
+                // An export splits a rule by chat type in rising order, so a higher type of the
+                // same rule next joins it.
+                let same = |a: &Rule| {
+                    Rule {
+                        types: 0,
+                        ..a.clone()
+                    } == rule
+                };
+                if let Some(last) = out
+                    .rules
+                    .last_mut()
+                    .filter(|l| typed.last() == Some(&true) && types > l.types && same(l))
                 {
+                    last.types |= types;
+                    continue;
+                }
+                rule.types = types;
+                from_types = true;
+            }
+            When::Types(types, true) => {
+                if let Some(caption) = caption_of(types) {
                     rule.within = Some(caption.to_owned());
                 } else {
                     rule.types = types;
                     rule.within = nearest_group(types).map(str::to_owned);
-                    if channel {
-                        by_channel += 1;
-                    } else {
-                        by_type += 1;
-                    }
+                    by_channel += 1;
                 }
             }
         }
@@ -398,7 +428,18 @@ pub fn import(text: &str, tabs: &ChatTabs) -> Result<Import, String> {
         if matches!(rule.then, Then::MoveTo | Then::Hide) {
             routed = true;
         }
+        typed.push(from_types);
         out.rules.push(rule);
+    }
+    let mut by_type = 0;
+    for (rule, _) in out.rules.iter_mut().zip(&typed).filter(|(_, t)| **t) {
+        if let Some(caption) = caption_of(rule.types) {
+            rule.types = 0;
+            rule.within = Some(caption.to_owned());
+        } else {
+            rule.within = nearest_group(rule.types).map(str::to_owned);
+            by_type += 1;
+        }
     }
     let kept = out.rules.len();
     out.report.kept = kept;
@@ -695,6 +736,26 @@ mod tests {
     }
 
     #[test]
+    fn a_line_break_in_a_file_stays_out_of_the_settings_file() {
+        let text = json!({"version": 2, "customTabs": ["Loot\nscale=300%"],
+        "mentionWords": "bob\nchat-tab-1=x", "filters": [
+            {"pattern": "first\nsecond", "mode": "regex", "action": "hide"},
+            {"pattern": "ok", "action": "move", "tab": "Loot\nscale=300%"},
+        ]})
+        .to_string();
+        let got = import(&text, &tabs()).unwrap();
+        assert_eq!(got.rules.len(), 1);
+        assert!(got
+            .report
+            .skipped
+            .iter()
+            .any(|s| s.contains("more than one line")));
+        assert!(got.tabs.tabs.iter().all(|t| !t.title().contains('\n')));
+        let look = got.small.applied(&ChatSettings::default());
+        assert!(!look.also_highlight.contains('\n'));
+    }
+
+    #[test]
     fn a_version_one_rule_hides_with_no_tab_and_moves_with_one() {
         let text = json!({"filters": [
             {"pattern": "junk", "tab": ""},
@@ -856,6 +917,39 @@ mod tests {
         assert_eq!(strip(&first.rules), strip(&third.rules));
         assert_eq!(third.small.show_timestamps, Some(true));
         assert_eq!(third.small.mention_words.as_deref(), Some("bob"));
+    }
+
+    #[test]
+    fn a_rule_split_by_chat_type_comes_back_as_one_rule() {
+        let t = tabs();
+        let mut rules = ChatRules::default();
+        let rule = |text: &str, within: Option<&str>, types: u64| Rule {
+            text: text.into(),
+            within: within.map(str::to_owned),
+            types,
+            then: Then::Hide,
+            ..Rule::new(0)
+        };
+        rules.add(rule("fizzle", Some("Magic"), 0));
+        rules.add(rule("fizzle", Some("Allegiance"), 0));
+        rules.add(rule("bob", Some("Tells"), 1 << 3 | 1 << 25));
+        let exported = export_rules(&rules, &t);
+        let v: Value = serde_json::from_str(&exported.text).unwrap();
+        assert_eq!(v["rules"].as_array().unwrap().len(), 7);
+        let back = import(&exported.text, &t).unwrap();
+        let strip = |v: &[Rule]| {
+            v.iter()
+                .map(|r| Rule { id: 0, ..r.clone() })
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(strip(&back.rules), strip(&rules.rules));
+        // Only the same rule joins: other text, or a type no higher than its last, stays apart.
+        let text = file(&json!([
+            {"pattern": "a", "action": "hide", "when": "type:3"},
+            {"pattern": "b", "action": "hide", "when": "type:4"},
+            {"pattern": "b", "action": "hide", "when": "type:4"},
+        ]));
+        assert_eq!(import(&text, &t).unwrap().rules.len(), 3);
     }
 
     #[test]

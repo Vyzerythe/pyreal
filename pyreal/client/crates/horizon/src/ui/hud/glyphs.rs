@@ -3,7 +3,8 @@
 //! missile, and wand and star for magic; the AI fellow modes' sword, shield, target and cross
 //! (and the dove for passive); the Keep mark's check and the Junk mark's trash can; loot
 //! sorting's arrow into a tray and an up arrow; Tidy Pack's broom and stop square and the
-//! filter's funnel; and a Mac's modifier signs, drawn as strokes.
+//! filter's funnel; the Journal's information ring and treasure chest; and a Mac's modifier
+//! signs, drawn as strokes.
 
 use crate::draw::{Argb, Rect};
 use crate::ui::paint::Painter;
@@ -517,6 +518,9 @@ pub const STOP: Glyph = &[(
 /// Move up: a triangle pointing up.
 pub const UP_ARROW: Glyph = &[(&[(0.50, 0.16), (0.92, 0.84), (0.08, 0.84)], Tone::Light)];
 
+/// Move down: a triangle pointing down.
+pub const DOWN_ARROW: Glyph = &[(&[(0.50, 0.84), (0.92, 0.16), (0.08, 0.16)], Tone::Light)];
+
 /// Loot Sorting: a backpack, its handle and flap on top and a pocket at each side, an arrow
 /// down into it.
 pub const SORT_INTO_PACKS: Glyph = &[
@@ -563,6 +567,116 @@ pub const SORT_INTO_PACKS: Glyph = &[
             (0.29, 0.66),
             (0.43, 0.66),
         ],
+        Tone::Dark,
+    ),
+];
+
+/// Information: a ring round a lower-case "i", as the tooltip mark.
+pub const INFO: Glyph = &[
+    (
+        &[
+            (0.98, 0.50),
+            (0.94, 0.68),
+            (0.84, 0.84),
+            (0.68, 0.94),
+            (0.50, 0.98),
+            (0.32, 0.94),
+            (0.16, 0.84),
+            (0.06, 0.68),
+            (0.02, 0.50),
+            (0.06, 0.32),
+            (0.16, 0.16),
+            (0.32, 0.06),
+            (0.50, 0.02),
+            (0.68, 0.06),
+            (0.84, 0.16),
+            (0.94, 0.32),
+        ],
+        Tone::Light,
+    ),
+    (
+        &[
+            (0.86, 0.50),
+            (0.83, 0.64),
+            (0.75, 0.75),
+            (0.64, 0.83),
+            (0.50, 0.86),
+            (0.36, 0.83),
+            (0.25, 0.75),
+            (0.17, 0.64),
+            (0.14, 0.50),
+            (0.17, 0.36),
+            (0.25, 0.25),
+            (0.36, 0.17),
+            (0.50, 0.14),
+            (0.64, 0.17),
+            (0.75, 0.25),
+            (0.83, 0.36),
+        ],
+        Tone::Dark,
+    ),
+    // The dot and the stem with its foot.
+    (
+        &[(0.43, 0.20), (0.57, 0.20), (0.57, 0.33), (0.43, 0.33)],
+        Tone::Light,
+    ),
+    (
+        &[
+            (0.36, 0.40),
+            (0.57, 0.40),
+            (0.57, 0.71),
+            (0.64, 0.71),
+            (0.64, 0.80),
+            (0.36, 0.80),
+            (0.36, 0.71),
+            (0.43, 0.71),
+            (0.43, 0.49),
+            (0.36, 0.49),
+        ],
+        Tone::Light,
+    ),
+];
+
+/// Loot: a treasure chest, its lid domed, iron straps over it when there is room, and a lock.
+pub const TREASURE_CHEST: Glyph = &[
+    (
+        &[
+            (0.04, 0.90),
+            (0.04, 0.34),
+            (0.10, 0.22),
+            (0.22, 0.14),
+            (0.78, 0.14),
+            (0.90, 0.22),
+            (0.96, 0.34),
+            (0.96, 0.90),
+        ],
+        Tone::Light,
+    ),
+    // The seam under the lid.
+    (
+        &[(0.04, 0.40), (0.96, 0.40), (0.96, 0.50), (0.04, 0.50)],
+        Tone::Dark,
+    ),
+    // The straps' edges.
+    (
+        &[(0.18, 0.17), (0.21, 0.16), (0.21, 0.90), (0.18, 0.90)],
+        Tone::Fine(false),
+    ),
+    (
+        &[(0.79, 0.16), (0.82, 0.17), (0.82, 0.90), (0.79, 0.90)],
+        Tone::Fine(false),
+    ),
+    // The lock: a dark plate, its hasp and keyhole.
+    (
+        &[(0.38, 0.34), (0.62, 0.34), (0.62, 0.68), (0.38, 0.68)],
+        Tone::Dark,
+    ),
+    (
+        &[(0.43, 0.39), (0.57, 0.39), (0.57, 0.63), (0.43, 0.63)],
+        Tone::Light,
+    ),
+    (
+        &[(0.48, 0.47), (0.52, 0.47), (0.52, 0.58), (0.48, 0.58)],
         Tone::Dark,
     ),
 ];

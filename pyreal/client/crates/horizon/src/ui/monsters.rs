@@ -1,4 +1,4 @@
-//! The observed monsters, for the Journal's Monsters tab: every creature the player can attack
+//! The observed monsters, for the Journal's Spawns tab: every creature the player can attack
 //! that comes within radar range, with where it was seen, the kills and the experience they gave,
 //! the loot on its corpses, and the damage both ways by type.
 //!
@@ -41,7 +41,7 @@ const SAVE_SECONDS: f64 = 30.0;
 /// How often, in seconds, a monster in sight is placed in its spawn regions.
 const SAMPLE_SECONDS: f64 = 5.0;
 
-/// A damage type as the Monsters tab counts it.
+/// A damage type as the Spawns tab counts it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
 pub enum Kind {
     Slash,

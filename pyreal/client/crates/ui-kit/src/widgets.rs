@@ -891,7 +891,7 @@ pub fn tabs(
     labels: &[&str],
     selected: &mut usize,
 ) -> bool {
-    tabs_sized(p, ctx, r, labels, selected, false)
+    tabs_sized(p, ctx, r, labels, selected, false, true)
 }
 
 /// A row of tabs sharing the whole of `r` between them.
@@ -902,7 +902,50 @@ pub fn tabs_filling(
     labels: &[&str],
     selected: &mut usize,
 ) -> bool {
-    tabs_sized(p, ctx, r, labels, selected, true)
+    tabs_sized(p, ctx, r, labels, selected, true, true)
+}
+
+/// A row of tabs sharing `r` inside a page that has tabs of its own: the shoulder buttons leave
+/// it to the outer row.
+pub fn inner_tabs(
+    p: &mut Painter<'_>,
+    ctx: &mut Ctx<'_>,
+    r: Rect,
+    labels: &[&str],
+    selected: &mut usize,
+) -> bool {
+    tabs_sized(p, ctx, r, labels, selected, true, false)
+}
+
+/// One tab's face over `r`, shown or under the pointer; the colour its label takes.
+pub fn tab_face(p: &mut Painter<'_>, r: Rect, on: bool, over: bool) -> Argb {
+    let pal = *p.art.palette();
+    let state = if on {
+        "selected"
+    } else if over {
+        "hover"
+    } else {
+        "unselected"
+    };
+    // The own tab's states carry their own light.
+    if !p.halves(&format!("tab.{state}"), r, WHITE) {
+        let face = if on {
+            pal.tab_face_on
+        } else {
+            pal.tab_face_off
+        };
+        if face >> 24 != 0 {
+            p.fill(r, face);
+            if pal.button_border >> 24 != 0 {
+                p.outline(r, 1.0_f32.max(p.scale.floor()), pal.button_border);
+            }
+        }
+    }
+    if on {
+        pal.tab_on
+    } else {
+        pal.tab_off
+    }
 }
 
 fn tabs_sized(
@@ -912,13 +955,14 @@ fn tabs_sized(
     labels: &[&str],
     selected: &mut usize,
     fill: bool,
+    stepped: bool,
 ) -> bool {
     if labels.is_empty() {
         return false;
     }
     let mut changed = false;
     let k = p.scale;
-    {
+    if stepped {
         let input = &mut *ctx.input;
         input.nav.tabs(r, &input.occluders);
     }
@@ -939,30 +983,13 @@ fn tabs_sized(
     for (i, label) in labels.iter().enumerate() {
         let tr = Rect::new(x, r.y, widths[i], r.h);
         let on = i == *selected;
-        // Not a place for the pad's focus to rest: the shoulder buttons turn the tabs.
-        let over = ctx.over_quiet(&tr);
-        let state = if on {
-            "selected"
-        } else if over {
-            "hover"
+        // Not a place for the pad's focus to rest where the shoulder buttons turn the tabs.
+        let over = if stepped {
+            ctx.over_quiet(&tr)
         } else {
-            "unselected"
+            ctx.over(&tr)
         };
-        // The own tab's states carry their own light.
-        if !p.halves(&format!("tab.{state}"), tr, WHITE) {
-            let face = if on {
-                pal.tab_face_on
-            } else {
-                pal.tab_face_off
-            };
-            if face >> 24 != 0 {
-                p.fill(tr, face);
-                if pal.button_border >> 24 != 0 {
-                    p.outline(tr, 1.0_f32.max(k.floor()), pal.button_border);
-                }
-            }
-        }
-        let c = if on { pal.tab_on } else { pal.tab_off };
+        let c = tab_face(p, tr, on, over);
         let shown = p.fit(&style, label, tr.w - 16.0 * k);
         p.text_in(&style.colour(c), tr, Align::Centre, &shown);
         if over && ctx.input.clicked(&tr) && !on {
@@ -1059,19 +1086,56 @@ fn own_slot(p: &mut Painter<'_>, r: Rect, icon: Option<&Sprite>, tint: Argb, sta
     true
 }
 
-/// The mark of the selected object's tile: the slot's highlight, lit, under a gold rim.
-pub fn selected_tile(p: &mut Painter<'_>, r: Rect) {
-    let k = r.w / 44.0;
-    if let Some(lit) = p.piece("slot.drag") {
-        let fr = own_slot_rect(p, r, &lit);
-        p.sprite(&lit, fr, WHITE);
-        return;
+/// The selection's glow, in Sense's amber.
+pub const SELECT_GLOW: Argb = 0xFFFF_A030;
+/// The glow's hot rim, as the light at the heart of Sense's ring.
+pub const SELECT_CORE: Argb = 0xFFFF_E070;
+/// A picked item of a group glows this much of the selection's light.
+pub const GROUP_GLOW: f32 = 0.7;
+
+/// The selection glow's breath at `time`, from `0` to `1` once in about 1.8 seconds; a steady
+/// middle where `still`.
+#[must_use]
+pub fn select_pulse(time: f64, still: bool) -> f32 {
+    if still {
+        0.5
+    } else {
+        crate::wave(time, 3.5)
     }
-    p.outline(r, 2.0 * k, SELECTED_RIM);
 }
 
-/// The colour of the rim [`selected_tile`] draws.
-pub const SELECTED_RIM: Argb = 0xFFFF_D860;
+/// The selection's glow on the square tile `r` at the breath `pulse`: a halo around it, a hot
+/// rim, light fading in from its edge and a faint wash, all at `strength` (1 for the selection).
+pub fn select_glow(p: &mut Painter<'_>, r: Rect, pulse: f32, strength: f32) {
+    let k = r.w / 44.0;
+    // The breath only dims the light a little: it never goes out or flashes.
+    let a = strength * (0.75 + 0.25 * pulse.clamp(0.0, 1.0));
+    let glow = |alpha: f32| crate::draw::with_alpha(SELECT_GLOW, alpha * a);
+    glow_frame(p, r.inset(-2.0 * k), 2.0 * k, glow(0.55));
+    glow_frame(
+        p,
+        r,
+        2.0 * k,
+        crate::draw::with_alpha(SELECT_CORE, 0.6 + 0.4 * a),
+    );
+    glow_frame(p, r.inset(2.0 * k), 2.0 * k, glow(0.9));
+    glow_frame(p, r.inset(4.0 * k), 2.0 * k, glow(0.62));
+    glow_frame(p, r.inset(6.0 * k), 3.0 * k, glow(0.38));
+    glow_frame(p, r.inset(9.0 * k), 3.0 * k, glow(0.2));
+    p.fill_as_is(r.inset(12.0 * k), glow(0.13));
+}
+
+/// A frame of `width` inside `dst` in `colour` as it is, its sides meeting without overlap.
+fn glow_frame(p: &mut Painter<'_>, dst: Rect, width: f32, colour: Argb) {
+    let side = dst.h - 2.0 * width;
+    p.fill_as_is(Rect::new(dst.x, dst.y, dst.w, width), colour);
+    p.fill_as_is(Rect::new(dst.x, dst.bottom() - width, dst.w, width), colour);
+    p.fill_as_is(Rect::new(dst.x, dst.y + width, width, side), colour);
+    p.fill_as_is(
+        Rect::new(dst.right() - width, dst.y + width, width, side),
+        colour,
+    );
+}
 
 /// What starts a tooltip line that is an entry of a list: its wrapped lines hang under its text.
 pub const TOOLTIP_BULLET: &str = "\u{2022} ";
@@ -2737,5 +2801,59 @@ mod tests {
         slider_frame(&mut input, 0.0);
         input.mouse = (150.0, 112.0);
         assert_eq!(slider_frame(&mut input, 0.0), None);
+    }
+
+    /// The selection's glow breathes once in about 1.8 seconds and holds still when asked.
+    #[test]
+    fn the_selection_glow_breathes_slowly_and_holds_still_when_asked() {
+        let period = std::f64::consts::TAU / 3.5;
+        assert!((1.5..=2.0).contains(&period), "a calm breath: {period}");
+        for t in [0.0, 0.3, 1.1, 7.25] {
+            let now = select_pulse(t, false);
+            assert!((0.0..=1.0).contains(&now));
+            assert!((now - select_pulse(t + period, false)).abs() < 1e-4);
+            assert!((select_pulse(t, true) - 0.5).abs() < f32::EPSILON);
+        }
+        let low = select_pulse(-period / 4.0, false);
+        let high = select_pulse(period / 4.0, false);
+        assert!(low < 0.01 && high > 0.99, "{low} {high}");
+    }
+
+    /// The glow's rim and light never go out at the low of its breath, and a group's picked
+    /// item glows less than the selection.
+    #[test]
+    fn the_selection_glow_never_goes_out_and_a_group_s_glows_less() {
+        let lit = |pulse: f32, strength: f32| {
+            let art = Art::empty();
+            let mut list = DrawList::default();
+            let mut p = Painter {
+                list: &mut list,
+                art: &art,
+                scale: 1.0,
+                screen: (800.0, 600.0),
+                fade: 1.0,
+            };
+            select_glow(&mut p, Rect::new(100.0, 100.0, 44.0, 44.0), pulse, strength);
+            let most = |rgb: Argb| {
+                list.quads
+                    .iter()
+                    .filter(|q| q.colour & 0x00FF_FFFF == rgb & 0x00FF_FFFF)
+                    .map(|q| q.colour >> 24)
+                    .max()
+                    .unwrap_or(0)
+            };
+            (most(SELECT_CORE), most(SELECT_GLOW))
+        };
+        let (rim_low, glow_low) = lit(0.0, 1.0);
+        let (rim_high, glow_high) = lit(1.0, 1.0);
+        assert!(rim_low >= 200 && glow_low >= 100, "{rim_low} {glow_low}");
+        assert!(rim_high > rim_low && glow_high > glow_low);
+        assert!(glow_high - glow_low < 60, "a gentle breath, never a flash");
+        let (rim_group, glow_group) = lit(1.0, GROUP_GLOW);
+        assert!(rim_group < rim_high && glow_group < glow_high);
+        assert!(
+            rim_group >= 180,
+            "a group's rim still stands out: {rim_group}"
+        );
     }
 }

@@ -1064,13 +1064,13 @@ fn region_fill_at(h: &Harness, at: (f32, f32)) -> bool {
         .any(|q| q.tex.is_none() && q.colour >> 24 == 0x4C && q.dst.contains(at.0, at.1))
 }
 
-/// Press the Monsters tab's button `label` on the page of `name`, with the Journal open on it and
+/// Press the Spawns tab's button `label` on the page of `name`, with the Journal open on it and
 /// the map closed; whether the press opened the map.
 fn journal_press(h: &mut Harness, state: &GameState, name: &str, label: &str) -> bool {
     use pyreal_horizon::ui::panels::JournalTab;
     h.ui.windows.close(WindowId::Map);
     h.ui.windows.open(WindowId::Journal, 0.0);
-    h.ui.windows.show_journal_tab(JournalTab::Monsters);
+    h.ui.windows.show_journal_tab(JournalTab::Spawns);
     h.ui.windows.choose_monster(name);
     h.frame(state);
     let r =

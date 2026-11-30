@@ -342,7 +342,7 @@ impl HorizonOptions {
                 "chat-left" => o.chat_left = crate::ui::channels::parse(value),
                 // Bodies are always drawn smoothly: an older file's switches are read as nothing.
                 "smooth-animation" | "smooth-movement" => {}
-                // The Monsters tab is always kept.
+                // The Spawns tab is always kept.
                 "monsters-journal" => {}
                 // The chat no longer flashes the taskbar or bounces the Dock icon.
                 "chat-alert-window" => {}

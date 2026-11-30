@@ -219,16 +219,11 @@ impl Windows {
         let sorts = [("A to Z", TitleSort::Name), ("Newest", TitleSort::Newest)];
         let mut cx = right;
         for (caption, sort) in sorts.iter().rev() {
-            let w = p.measure(&label, caption) + 16.0 * k;
+            let w = kit::button_label_width(p, caption) + 24.0 * k;
             cx -= w;
-            let chip = Rect::new(cx, y + 2.0 * k, w, 20.0 * k);
+            let r = Rect::new(cx, y, w, 24.0 * k);
             let on = self.title_sort == *sort;
-            p.fill(chip, if on { 0xFF8A_7440 } else { 0xFF5A_5040 });
-            if !on && ctx.input.hover(&chip) {
-                p.fill(chip, 0x30FF_FFFF);
-            }
-            p.text_in(&label, chip, Align::Centre, caption);
-            if ctx.over(&chip) && ctx.input.clicked(&chip) {
+            if kit::button_lit(p, ctx, r, caption, true, on) && !on {
                 self.title_sort = *sort;
                 self.titles_scroll = 0.0;
             }

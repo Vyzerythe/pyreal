@@ -375,8 +375,9 @@ pub struct Verdict {
     pub line: Option<Argb>,
     pub band: Option<Argb>,
     pub found: Vec<(usize, usize, Argb)>,
-    /// The first rule that did something with it.
+    /// The first rule that did something with it, and the one that moved or hid it.
     pub by: Option<u32>,
+    pub decided: Option<u32>,
 }
 
 impl Verdict {
@@ -530,10 +531,12 @@ impl Compiled {
             match rule.then {
                 Then::MoveTo => {
                     v.moved = rule.tab;
+                    v.decided = Some(rule.id);
                     break;
                 }
                 Then::Hide => {
                     v.hidden = true;
+                    v.decided = Some(rule.id);
                     break;
                 }
                 Then::AlsoShowIn => {
@@ -546,6 +549,23 @@ impl Compiled {
         }
         v.found.sort_by_key(|f| f.0);
         v
+    }
+
+    /// What `rules` do with a line of `text` whatever its channel, for the Rules page's Try box.
+    #[must_use]
+    pub fn tried(rules: &ChatRules, tabs: &crate::chat_tabs::ChatTabs, text: &str) -> Verdict {
+        let any = ChatRules {
+            rules: rules
+                .rules
+                .iter()
+                .map(|r| Rule {
+                    within: None,
+                    types: 0,
+                    ..r.clone()
+                })
+                .collect(),
+        };
+        Self::new(&any, tabs).judge(0, text)
     }
 
     /// Whether any rule runs.
@@ -618,27 +638,50 @@ pub fn like(ty: u8, text: &str) -> Rule {
         }
     }
     let mut cut: String = text.chars().take(140).collect();
-    let whole = cut.chars().count() == text.chars().count();
+    let mut whole = cut.chars().count() == text.chars().count();
     if !whole {
         if let Some(space) = cut.rfind(' ') {
             cut.truncate(space);
         }
     }
-    let mut pattern = String::from("^");
-    let mut digits = false;
-    for c in cut.chars() {
-        if c.is_ascii_digit() {
-            if !digits {
-                pattern.push_str("\\d+");
+    let build = |cut: &str, whole: bool| {
+        let mut pattern = String::from("^");
+        let mut digits = false;
+        for c in cut.chars() {
+            if c.is_ascii_digit() {
+                if !digits {
+                    pattern.push_str("\\d+");
+                }
+                digits = true;
+                continue;
             }
-            digits = true;
-            continue;
+            digits = false;
+            // A line break is written as one, so the rule stays on its line of the settings file.
+            if c.is_control() {
+                pattern.push_str(&format!("\\x{{{:X}}}", u32::from(c)));
+            } else {
+                pattern.push_str(&regex::escape(&c.to_string()));
+            }
         }
-        digits = false;
-        pattern.push_str(&regex::escape(&c.to_string()));
-    }
-    if whole {
-        pattern.push('$');
+        if whole {
+            pattern.push('$');
+        }
+        pattern
+    };
+    // Escapes lengthen it: cut at a word until it fits what the settings file keeps.
+    let mut pattern = build(&cut, whole);
+    while pattern.chars().count() > TEXT_MAX {
+        let end = cut.trim_end().rfind(' ').unwrap_or(0);
+        let end = if end == 0 {
+            cut.char_indices()
+                .nth(cut.chars().count() / 2)
+                .map_or(0, |(i, _)| i)
+        } else {
+            end
+        };
+        cut.truncate(end);
+        whole = false;
+        pattern = build(&cut, whole);
     }
     Rule {
         find: Find::Pattern,
@@ -724,6 +767,24 @@ mod tests {
         let v = c.judge(0, "Nothing here.");
         assert_eq!(v, Verdict::default());
         assert!(v.shows_in(1, true) && !v.shows_in(1, false));
+    }
+
+    #[test]
+    fn a_tried_line_names_the_rule_that_moved_it_and_finds_rules_held_to_types() {
+        let tabs = ChatTabs::default();
+        let mut rules = ChatRules::default();
+        let also = rules.add(rule(Find::Contains, "scarab", Then::AlsoShowIn, Some(3)));
+        let mover = rules.add(rule(Find::StartsWith, "you find", Then::MoveTo, Some(2)));
+        let v = Compiled::tried(&rules, &tabs, "You find 3 Pyreal Scarabs.");
+        assert_eq!((v.by, v.decided), (Some(also), Some(mover)));
+        let mut rules = ChatRules::default();
+        let hider = rules.add(Rule {
+            types: 1 << 17,
+            ..rule(Find::Contains, "fizzle", Then::Hide, None)
+        });
+        let v = Compiled::tried(&rules, &tabs, "Your spell fizzled.");
+        assert!(v.hidden);
+        assert_eq!(v.decided, Some(hider));
     }
 
     #[test]
@@ -855,6 +916,26 @@ mod tests {
         let long = format!("{} end", "word ".repeat(40));
         let r = like(0, &long);
         assert!(!r.text.ends_with('$') && r.text.len() < 150);
+        // A line of two paragraphs keeps its break as an escape, and still finds the line.
+        let r = like(0, "The portal opens.\nYou step through.");
+        assert!(!r.text.contains('\n'), "{}", r.text);
+        let c = Compiled::new(
+            &ChatRules {
+                rules: vec![Rule {
+                    then: Then::Hide,
+                    within: None,
+                    ..r
+                }],
+            },
+            &ChatTabs::default(),
+        );
+        assert!(c.judge(0, "The portal opens.\nYou step through.").hidden);
+        // Punctuation and numbers that escape longer still fit what the file keeps.
+        for dense in ["1.".repeat(70), "a.b. ".repeat(28)] {
+            let r = like(0, &dense);
+            assert!(r.text.chars().count() <= TEXT_MAX, "{}", r.text.len());
+            assert!(compile_pattern(&r.text).is_ok());
+        }
     }
 
     #[test]

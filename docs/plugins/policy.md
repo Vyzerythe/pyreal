@@ -76,7 +76,7 @@ automation domain.
 | `titles` | The titles window |
 | `quest_timers` | Quest timers beyond the game's own |
 | `tracker` | Experience, luminance and kills per hour |
-| `monsters` | The Journal's Monsters tab: damage, kills and loot by monster, and where each was seen |
+| `monsters` | The Journal's Spawns tab: damage, kills and loot by monster, and where each was seen |
 | `radar_rings` | Range rings on the radar |
 | `radar_styles` | Marker styles on the radar |
 | `landscape_radar` | The landscape drawn on the radar |

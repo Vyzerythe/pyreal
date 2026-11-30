@@ -46,7 +46,7 @@ pub enum JournalTab {
     Timers,
     Deaths,
     Sense,
-    Monsters,
+    Spawns,
 }
 
 /// The world policy's key for the Timers tab's views, Refresh and notices for every timer.
@@ -249,7 +249,7 @@ impl Windows {
             JournalTab::Sense,
         ]);
         if self.monsters_allowed {
-            tabs.push(JournalTab::Monsters);
+            tabs.push(JournalTab::Spawns);
         }
         tabs
     }
@@ -298,7 +298,7 @@ impl Windows {
                 JournalTab::Notebook => "Notebook",
                 JournalTab::Timers => timers.as_str(),
                 JournalTab::Deaths => "Deaths",
-                JournalTab::Monsters => "Monsters",
+                JournalTab::Spawns => "Spawns",
                 JournalTab::Sense => "Sense",
             })
             .collect();
@@ -310,7 +310,7 @@ impl Windows {
             JournalTab::Notebook => self.notebook(p, ctx, state, body, out),
             JournalTab::Timers => self.journal_timers(p, ctx, state, body, out),
             JournalTab::Deaths => self.journal_deaths(p, ctx, state, body),
-            JournalTab::Monsters => self.journal_monsters(p, ctx, state, body),
+            JournalTab::Spawns => self.journal_monsters(p, ctx, state, body),
             JournalTab::Sense => self.sense_tab(p, ctx, state, body, out),
         }
     }
@@ -591,15 +591,10 @@ impl Windows {
         }
         let mut cx = strip.x + 4.0 * k;
         for (caption, view) in &views {
-            let w = p.measure(&dim, caption) + 16.0 * k;
-            let chip = Rect::new(cx, strip.y + 2.0 * k, w, 20.0 * k);
+            let w = kit::button_label_width(p, caption) + 24.0 * k;
+            let r = Rect::new(cx, strip.y, w, strip.h);
             let on = self.timers_view == *view;
-            p.fill(chip, if on { 0xFF8A_7440 } else { 0xFF5A_5040 });
-            if !on && ctx.input.hover(&chip) {
-                p.fill(chip, 0x30FF_FFFF);
-            }
-            p.text_in(&dim, chip, Align::Centre, caption);
-            if ctx.over(&chip) && ctx.input.clicked(&chip) {
+            if kit::button_lit(p, ctx, r, caption, true, on) && !on {
                 self.timers_view = *view;
                 self.timers_scroll = 0.0;
             }

@@ -39,6 +39,7 @@ use super::Windows;
 use crate::art::Family;
 use crate::draw::Rect;
 use crate::ui::game::{GameState, KeyRequest, KEY_GROUPS};
+use crate::ui::hud::glyphs::{self, Glyph};
 use crate::ui::kit::{self, Ctx};
 use crate::ui::paint::{Align, Painter, TextStyle};
 use crate::ui::Outcome;
@@ -1105,19 +1106,40 @@ Press Escape to leave it as it is.",
         // Its heading and the buttons that add, remove and move rules.
         p.text_in(&heading, Rect::new(x, y, w, row_h), Align::Left, "Rules");
         let mut bx = inner.right() - 10.0 * k;
-        let mut button =
-            |s: &mut Self, p: &mut Painter<'_>, ctx: &mut Ctx<'_>, caption: &str, usable: bool| {
-                let bw = if caption.len() > 6 { 124.0 } else { 74.0 } * k;
-                bx -= bw + 6.0 * k;
-                let b = Rect::new(bx, y + 1.0 * k, bw, row_h - 2.0 * k);
-                s.mark(caption, b);
-                s.button(p, ctx, b, caption, usable && on)
+        // A button with an arrow in place of its caption shows its tip under the pointer.
+        let mut button = |s: &mut Self,
+                          p: &mut Painter<'_>,
+                          ctx: &mut Ctx<'_>,
+                          caption: &str,
+                          arrow: Option<(Glyph, &str)>,
+                          usable: bool| {
+            let bw = if arrow.is_some() {
+                64.0
+            } else if caption.len() > 6 {
+                124.0
+            } else {
+                74.0
+            } * k;
+            bx -= bw + 6.0 * k;
+            let b = Rect::new(bx, y + 1.0 * k, bw, row_h - 2.0 * k);
+            s.mark(caption, b);
+            let Some((glyph, tip)) = arrow else {
+                return s.button(p, ctx, b, caption, usable && on);
             };
+            let pressed = kit::button(p, ctx, b, "", usable && on);
+            kit::glyph_label(p, ctx, b, glyph, "", usable && on, false);
+            if ctx.input.hover(&b) {
+                s.tip = Some((tip.to_owned(), Vec::new()));
+            }
+            pressed
+        };
         let mut changed = None;
-        if button(self, p, ctx, "Down", chosen.is_some()) {
+        let down = Some((glyphs::DOWN_ARROW, "Move this rule down"));
+        if button(self, p, ctx, "Move Rule Down", down, chosen.is_some()) {
             changed = chosen.map(|id| (id, 1));
         }
-        if button(self, p, ctx, "Up", chosen.is_some()) {
+        let up = Some((glyphs::UP_ARROW, "Move this rule up"));
+        if button(self, p, ctx, "Move Rule Up", up, chosen.is_some()) {
             changed = chosen.map(|id| (id, -1));
         }
         let mut edit = self.options_page.chat_rules.clone();
@@ -1126,14 +1148,14 @@ Press Escape to leave it as it is.",
             edit.shift(id, by);
             dirty = true;
         }
-        if button(self, p, ctx, "Remove Rule", chosen.is_some()) {
+        if button(self, p, ctx, "Remove Rule", None, chosen.is_some()) {
             if let Some(id) = chosen {
                 edit.remove(id);
                 self.options_page.chat_rule = None;
                 dirty = true;
             }
         }
-        if button(self, p, ctx, "Add Rule", true) {
+        if button(self, p, ctx, "Add Rule", None, true) {
             let id = edit.add(Rule::new(0));
             self.options_page.chat_rule = Some(id);
             dirty = true;
@@ -1413,14 +1435,14 @@ Press Escape to leave it as it is.",
             y += row_h;
             // What it is doing, or why it does nothing.
             let status = if rule.text.is_empty() {
-                "Type what to look for: the rule finds nothing until then.".to_owned()
+                "Type the words this rule looks for.".to_owned()
             } else if let Some(problem) = (rule.find == Find::Pattern)
                 .then(|| crate::chat_rules::pattern_problem(&rule.text))
                 .flatten()
             {
                 problem
             } else if rule.lacks_tab(&tabs) {
-                "Choose a tab: until then the rule does nothing.".to_owned()
+                "Choose the tab this rule sends lines to.".to_owned()
             } else {
                 let count = self
                     .options_page
@@ -1428,10 +1450,10 @@ Press Escape to leave it as it is.",
                     .get(&id)
                     .copied()
                     .unwrap_or(0);
-                if count == 1 {
-                    "It acts on 1 of the lines the chat keeps.".to_owned()
-                } else {
-                    format!("It acts on {count} of the lines the chat keeps.")
+                match count {
+                    0 => "No lines in your chat history match this rule yet.".to_owned(),
+                    1 => "1 line in your chat history matches this rule.".to_owned(),
+                    n => format!("{n} lines in your chat history match this rule."),
                 }
             };
             let status = kit::middle_ellipsis(p, &dim, &status, w);
@@ -1457,17 +1479,7 @@ Press Escape to leave it as it is.",
             self.options_page.chat_rule_try.clone_from(&tried);
             y += row_h;
             if !tried.trim().is_empty() {
-                let any = crate::chat_rules::ChatRules {
-                    rules: edit
-                        .rules
-                        .iter()
-                        .map(|r| Rule {
-                            within: None,
-                            ..r.clone()
-                        })
-                        .collect(),
-                };
-                let v = crate::chat_rules::Compiled::new(&any, &tabs).judge(0, &tried);
+                let v = crate::chat_rules::Compiled::tried(&edit, &tabs, &tried);
                 let tab = |t: u32| {
                     tabs.tab(t)
                         .map(crate::chat_tabs::Tab::title)
@@ -1480,12 +1492,23 @@ Press Escape to leave it as it is.",
                         .map_or(0, |i| i + 1)
                 };
                 let said = match v.by {
-                    None => "No rule finds it: it goes by its channel.".to_owned(),
-                    Some(by) if v.hidden => format!("Rule {} hides it.", number(by)),
+                    None => {
+                        "No rule matches this line, so it shows where its channel goes.".to_owned()
+                    }
+                    Some(by) if v.hidden => {
+                        format!(
+                            "Rule {} matches this line and hides it.",
+                            number(v.decided.unwrap_or(by))
+                        )
+                    }
                     Some(by) => {
                         let mut words = match v.moved {
-                            Some(t) => format!("Rule {} moves it to {}.", number(by), tab(t)),
-                            None => format!("Rule {} finds it.", number(by)),
+                            Some(t) => format!(
+                                "Rule {} matches this line and moves it to {}.",
+                                number(v.decided.unwrap_or(by)),
+                                tab(t)
+                            ),
+                            None => format!("Rule {} matches this line.", number(by)),
                         };
                         if !v.also.is_empty() {
                             let also: Vec<String> = v.also.iter().map(|t| tab(*t)).collect();

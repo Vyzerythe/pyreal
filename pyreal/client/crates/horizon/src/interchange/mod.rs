@@ -19,9 +19,13 @@ pub struct Report {
     pub skipped: Vec<String>,
 }
 
-/// `text` cut to `max` characters.
+/// `text` cut to `max` characters, each line break or other control character a space, so it
+/// stays on its line of the file it is kept in.
 pub(crate) fn cut(text: &str, max: usize) -> String {
-    text.chars().take(max).collect()
+    text.chars()
+        .take(max)
+        .map(|c| if c.is_control() { ' ' } else { c })
+        .collect()
 }
 
 /// A JSON number as a whole number, rounded; `None` for anything else.

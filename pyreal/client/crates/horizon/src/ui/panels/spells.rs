@@ -72,8 +72,71 @@ const SEARCH_H: f32 = 34.0;
 /// tabs and the search box.
 const LIST_TOP: f32 = 74.0;
 
-/// The room under the list and the details, in layout units: the row of level filters.
-const LEVELS_H: f32 = 30.0;
+/// How far the row of level filters sits below the list's top, in layout units: the list starts
+/// that much lower where the world has the filter.
+const LEVELS_H: f32 = 26.0;
+
+/// The room under the list and the details, in layout units.
+const LIST_FOOT: f32 = 4.0;
+
+/// The row of level filters in the Spellbook's `body`, at scale `k`: under the search box.
+#[must_use]
+pub fn spell_level_row(body: Rect, k: f32) -> Rect {
+    Rect::new(body.x, body.y + (LIST_TOP - 2.0) * k, body.w, 20.0 * k)
+}
+
+/// The spell list in the Spellbook's `body`, at scale `k`: under the row of level filters where
+/// the world has them, else under the search box.
+#[must_use]
+pub fn spell_list_rect(body: Rect, k: f32, level_filters: bool) -> Rect {
+    let top = if level_filters {
+        LIST_TOP + LEVELS_H
+    } else {
+        LIST_TOP
+    };
+    Rect::new(
+        body.x,
+        body.y + top * k,
+        body.w * LIST_SHARE,
+        body.h - (top + LIST_FOOT) * k,
+    )
+}
+
+/// Whether the level filter's All switch is ticked: every level offered is shown.
+fn all_levels_on(mask: u32, offered: u32) -> bool {
+    offered != 0 && mask & offered == offered
+}
+
+/// The game's filter after All is clicked: every offered level cleared when All is ticked, else
+/// every one set. The school bits stay as they are.
+fn all_levels_clicked(mask: u32, offered: u32) -> u32 {
+    if all_levels_on(mask, offered) {
+        mask & !offered
+    } else {
+        mask | offered
+    }
+}
+
+/// Where each of a row's switches starts, from its left edge: the first at the edge, the last
+/// ending at `row_w`, the gaps between them equal and at least `min_gap`.
+fn spread(widths: &[f32], row_w: f32, min_gap: f32) -> Vec<f32> {
+    let used: f32 = widths.iter().sum();
+    #[allow(clippy::cast_precision_loss)]
+    let gap = if widths.len() > 1 {
+        ((row_w - used) / (widths.len() - 1) as f32).max(min_gap)
+    } else {
+        0.0
+    };
+    let mut x = 0.0;
+    widths
+        .iter()
+        .map(|w| {
+            let at = x;
+            x += w + gap;
+            at
+        })
+        .collect()
+}
 
 /// The level a search word names, written as the spellbook writes levels (`viii`) or as a
 /// number (`8`).
@@ -117,6 +180,7 @@ impl Windows {
     pub(crate) fn forget_character(&mut self) {
         self.known_spells = None;
         self.tracker.forget_session();
+        self.xp_tracker.rates.left_world();
     }
 
     /// A spell learned (from a scroll or by spell research) opens the Spellbook on its school's
@@ -229,20 +293,12 @@ impl Windows {
         spells.sort_by(|a, b| a.level.cmp(&b.level).then(a.name.cmp(&b.name)));
         let name = TextStyle::new(Family::Body, 13.0, ctx.colours.text()).edge(ctx.colours.edge());
         let dim = TextStyle::new(Family::Body, 12.0, ctx.colours.dim()).edge(ctx.colours.edge());
-        let list_w = body.w * LIST_SHARE;
-        let area = Rect::new(
-            body.x,
-            body.y + LIST_TOP * k,
-            list_w,
-            body.h - (LIST_TOP + LEVELS_H) * k,
-        );
-        self.spell_filters(
-            p,
-            ctx,
-            state,
-            Rect::new(body.x, area.bottom() + 6.0 * k, body.w, 20.0 * k),
-            out,
-        );
+        // The level filters under the search box, where the world has them.
+        let filters = !state.in_world || w.era_ui.spell_filter_panel;
+        if filters {
+            self.spell_filters(p, ctx, state, spell_level_row(body, k), out);
+        }
+        let area = spell_list_rect(body, k, filters);
         let row_h = 40.0 * k;
         #[allow(clippy::cast_precision_loss)]
         let content = row_h * spells.len() as f32;
@@ -491,9 +547,9 @@ impl Windows {
         }
     }
 
-    /// The spellbook's level filter: each switch, box and label alike, flips its level's bit of
-    /// the game's filter, which the server keeps and the list follows. A level the world does not
-    /// have is not offered.
+    /// The spellbook's level filter: All, then each level the world has. A switch, box and label
+    /// alike, flips its level's bit of the game's filter, which the server keeps and the list
+    /// follows; All is ticked while every level is and sets or clears them all.
     fn spell_filters(
         &mut self,
         p: &mut Painter<'_>,
@@ -507,33 +563,47 @@ impl Windows {
         let w = &state.world_services;
         let mask = w.spell_filters;
         let dim = TextStyle::new(Family::Body, 12.0, ctx.colours.dim()).edge(ctx.colours.edge());
-        #[allow(clippy::cast_precision_loss)]
-        let per = (r.w / LEVELS.len() as f32).max(1.0);
         if state.in_world && !w.era_ui.spell_filter_panel {
             return;
         }
-        for (i, label) in LEVELS.iter().enumerate() {
-            let bit = level_mask(u32::try_from(i + 1).unwrap_or(1));
-            if bit == 0 || (state.in_world && !w.era_ui.spell_filter(bit)) {
-                continue;
-            }
-            #[allow(clippy::cast_precision_loss)]
-            let row = Rect::new(r.x + i as f32 * per, r.y, per, r.h);
-            let on = mask & bit != 0;
-            let boxed = kit::checkbox(p, ctx, Rect::new(row.x, row.y, 20.0 * k, row.h), on);
-            let label_r = Rect::new(row.x + 22.0 * k, row.y, row.w - 22.0 * k, row.h);
-            // The level alone when the word will not fit beside it.
-            let full = format!("Level {label}");
-            let shown = if p.measure(&dim, &full) <= label_r.w - 4.0 * k {
-                full
+        let levels: Vec<(&str, u32)> = LEVELS
+            .iter()
+            .enumerate()
+            .map(|(i, label)| (*label, level_mask(u32::try_from(i + 1).unwrap_or(1))))
+            .filter(|&(_, bit)| bit != 0 && (!state.in_world || w.era_ui.spell_filter(bit)))
+            .collect();
+        let offered = levels.iter().fold(0, |m, &(_, bit)| m | bit);
+        let switches: Vec<(&str, u32)> = std::iter::once(("All", offered)).chain(levels).collect();
+        let box_w = 20.0 * k;
+        let text_x = 24.0 * k;
+        let widths: Vec<f32> = switches
+            .iter()
+            .map(|(label, _)| text_x + p.measure(&dim, label))
+            .collect();
+        for (i, (x, &(label, bits))) in spread(&widths, r.w - 4.0 * k, 4.0 * k)
+            .into_iter()
+            .zip(&switches)
+            .enumerate()
+        {
+            let at = r.x + x;
+            let on = if i == 0 {
+                all_levels_on(mask, offered)
             } else {
-                (*label).to_string()
+                mask & bits != 0
             };
-            p.text(&dim, label_r.x + 2.0 * k, row.y + 2.0 * k, &shown);
+            let boxed = kit::checkbox(p, ctx, Rect::new(at, r.y, box_w, r.h), on);
+            let label_r = Rect::new(at + box_w + 2.0 * k, r.y, widths[i] - box_w, r.h);
+            p.text(&dim, at + text_x, r.y + 2.0 * k, label);
             // The label answers the pointer, but its box is the one stop for the pad.
             let labelled = ctx.over_quiet(&label_r) && ctx.input.clicked(&label_r);
             if boxed.is_some() || labelled {
-                let mask = if on { mask & !bit } else { mask | bit };
+                let mask = if i == 0 {
+                    all_levels_clicked(mask, offered)
+                } else if on {
+                    mask & !bits
+                } else {
+                    mask | bits
+                };
                 out.requests.push(UiRequest::SetSpellbookFilter { mask });
             }
         }
@@ -712,6 +782,57 @@ mod tests {
         assert!(m("Vigor Self III", 3, "vi"));
         assert!(m("Strength Self I", 1, "i"), "still a level");
         assert!(!m("Strength Self II", 2, "i"));
+    }
+
+    #[test]
+    fn all_ticks_every_level_or_clears_them_and_follows_one_level_switched() {
+        use pyreal_client_contract::spellbook::{level_mask, school_mask, DEFAULT_SPELL_FILTERS};
+        // A world without level VIII: All counts I to VII.
+        let offered = (1..=7).fold(0, |m, l| m | level_mask(l));
+        let schools = DEFAULT_SPELL_FILTERS & !(0x1FF << 4);
+        let every = schools | offered;
+        assert!(all_levels_on(every, offered));
+        assert_eq!(
+            all_levels_clicked(every, offered),
+            schools,
+            "ticked: clears every level"
+        );
+        assert_eq!(
+            all_levels_clicked(schools, offered),
+            every,
+            "none: ticks every level"
+        );
+        let one_off = every & !level_mask(3);
+        assert!(
+            !all_levels_on(one_off, offered),
+            "one level cleared clears All"
+        );
+        assert_eq!(
+            all_levels_clicked(one_off, offered),
+            every,
+            "some: ticks every level"
+        );
+        assert!(
+            all_levels_on(one_off | level_mask(3), offered),
+            "ticked again, All follows"
+        );
+        assert_eq!(
+            all_levels_clicked(every & !school_mask(1), offered) & school_mask(1),
+            0,
+            "a school switched off stays off"
+        );
+    }
+
+    #[test]
+    fn the_level_switches_share_the_row_with_equal_gaps() {
+        let at = spread(&[40.0, 30.0, 34.0, 46.0], 300.0, 4.0);
+        assert_eq!(at, [0.0, 90.0, 170.0, 254.0]);
+        assert!(
+            (at[3] + 46.0 - 300.0).abs() < 1e-3,
+            "the last ends at the row's edge"
+        );
+        let tight = spread(&[100.0, 100.0], 150.0, 4.0);
+        assert_eq!(tight, [0.0, 104.0], "never closer than the least gap");
     }
 
     #[test]

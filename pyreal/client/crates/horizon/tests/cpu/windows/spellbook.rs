@@ -7,7 +7,7 @@ use pyreal_client_contract::UiRequest;
 use pyreal_horizon::draw::Rect;
 use pyreal_horizon::ui::game::{GameState, Spell};
 use pyreal_horizon::ui::kit::{Drop, BODY_TOP};
-use pyreal_horizon::ui::panels::WindowId;
+use pyreal_horizon::ui::panels::{spell_level_row, spell_list_rect, WindowId};
 
 use crate::Harness;
 
@@ -58,10 +58,14 @@ fn body(h: &Harness) -> Rect {
     Rect::new(x + 12.0, y + BODY_TOP, w - 24.0, wh - BODY_TOP - 10.0)
 }
 
-/// The spell list's area, under the tabs and the search box and over the row of level filters.
+/// The spell list's area, under the tabs, the search box and the row of level filters.
 fn list(h: &Harness) -> Rect {
-    let b = body(h);
-    Rect::new(b.x, b.y + 74.0, b.w * 0.47, b.h - 104.0)
+    spell_list_rect(body(h), 1.0, true)
+}
+
+/// The spell list's area in `state`'s world: up under the search box where it has no filters.
+fn list_in(h: &Harness, state: &GameState) -> Rect {
+    spell_list_rect(body(h), 1.0, state.world_services.era_ui.spell_filter_panel)
 }
 
 /// The spellbook open on the War tab with its spell chosen.
@@ -72,7 +76,7 @@ fn open_on_flame_bolt(state: &GameState) -> Harness {
     for _ in 0..12 {
         h.frame(state);
     }
-    let l = list(&h);
+    let l = list_in(&h, state);
     h.move_to(l.x + 60.0, l.y + 20.0);
     h.press();
     h.frame(state);
@@ -104,21 +108,68 @@ fn the_spell_bar_is_up_only_while_the_character_fights_with_magic() {
     assert_eq!(spell_slots(&caster(MAGIC)), 12);
 }
 
+/// All's box, at the left end of the row of level filters.
+fn all_box(h: &Harness) -> (f32, f32) {
+    let row = spell_level_row(body(h), 1.0);
+    (row.x + 10.0, row.y + row.h / 2.0)
+}
+
+/// What the switch nearest the right end of the level filters' row asks for: the first click,
+/// stepping in from the end, that asks for anything.
+fn last_level(h: &mut Harness, state: &GameState) -> Vec<UiRequest> {
+    let row = spell_level_row(body(h), 1.0);
+    let y = row.y + row.h / 2.0;
+    (0..80)
+        .map(|i| click(h, state, (row.right() - 2.0 - i as f32 * 2.0, y)))
+        .find(|r| !r.is_empty())
+        .unwrap_or_default()
+}
+
 #[test]
 fn a_level_switch_hides_that_level_through_the_game_s_filter_and_shows_it_again() {
     use pyreal_client_contract::spellbook::{level_mask, DEFAULT_SPELL_FILTERS};
     let mut state = caster(MAGIC);
     let mut h = open_on_flame_bolt(&state);
-    let l = list(&h);
-    // Level I's label, the first switch under the list.
-    let level_one = (l.x + 50.0, l.bottom() + 16.0);
-    let off = DEFAULT_SPELL_FILTERS & !level_mask(1);
-    assert!(click(&mut h, &state, level_one).contains(&UiRequest::SetSpellbookFilter { mask: off }));
+    let off = DEFAULT_SPELL_FILTERS & !level_mask(8);
+    assert_eq!(
+        last_level(&mut h, &state),
+        [UiRequest::SetSpellbookFilter { mask: off }],
+        "level VIII, the last switch"
+    );
     state.world_services.spell_filters = off;
-    assert!(
-        click(&mut h, &state, level_one).contains(&UiRequest::SetSpellbookFilter {
+    assert_eq!(
+        last_level(&mut h, &state),
+        [UiRequest::SetSpellbookFilter {
             mask: DEFAULT_SPELL_FILTERS
-        })
+        }]
+    );
+}
+
+#[test]
+fn all_clears_every_level_when_ticked_and_ticks_them_after_one_is_cleared() {
+    use pyreal_client_contract::spellbook::{level_mask, DEFAULT_SPELL_FILTERS};
+    let levels = (1..=8).fold(0, |m, l| m | level_mask(l));
+    let mut state = caster(MAGIC);
+    let mut h = open_on_flame_bolt(&state);
+    let all = all_box(&h);
+    let none = DEFAULT_SPELL_FILTERS & !levels;
+    assert!(
+        click(&mut h, &state, all).contains(&UiRequest::SetSpellbookFilter { mask: none }),
+        "every level ticked: All clears them, the schools kept"
+    );
+    state.world_services.spell_filters = none;
+    assert!(
+        click(&mut h, &state, all).contains(&UiRequest::SetSpellbookFilter {
+            mask: DEFAULT_SPELL_FILTERS
+        }),
+        "none ticked: All ticks every level"
+    );
+    state.world_services.spell_filters = DEFAULT_SPELL_FILTERS & !level_mask(8);
+    assert!(
+        click(&mut h, &state, all).contains(&UiRequest::SetSpellbookFilter {
+            mask: DEFAULT_SPELL_FILTERS
+        }),
+        "level VIII cleared unticks All, so All ticks every level"
     );
 }
 
@@ -145,7 +196,7 @@ fn add_to_bar_puts_the_chosen_spell_at_the_end_of_the_current_spell_bar() {
 /// Whether Add to Bar, with the spellbook opened and its first row clicked, asks for Flame Bolt.
 fn flame_bolt_listed_and_added(state: &GameState) -> bool {
     let mut h = open_on_flame_bolt(state);
-    let l = list(&h);
+    let l = list_in(&h, state);
     let b = body(&h);
     let pane = Rect::new(l.right() + 12.0, l.y, b.right() - l.right() - 12.0, l.h);
     let x = pane.x + 10.0;

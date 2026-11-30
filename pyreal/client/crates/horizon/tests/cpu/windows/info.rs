@@ -2,9 +2,10 @@
 //! the effects in force) identifies it, and the vitae and burden lamps open their windows.
 
 use pyreal_client_contract::combat_mode::MAGIC;
+use pyreal_horizon::draw::Rect;
 use pyreal_horizon::ui::game::{Effect, GameState, Spell};
 use pyreal_horizon::ui::kit::{Drop, BODY_TOP};
-use pyreal_horizon::ui::panels::WindowId;
+use pyreal_horizon::ui::panels::{spell_list_rect, WindowId};
 
 use crate::Harness;
 
@@ -88,12 +89,11 @@ fn a_right_click_on_a_spellbook_row_identifies_it_without_casting_or_choosing_it
             .state(WindowId::Actions)
             .pos
             .expect("the window was drawn");
-    // The first row of the list, under the tabs and the search box.
-    right_click(
-        &mut h,
-        &state,
-        (x + 12.0 + 60.0, y + BODY_TOP + 74.0 + 20.0),
-    );
+    // The first row of the list, as the Spellbook lays it out (its body inset as the window's).
+    let ((w, wh), _) = WindowId::Actions.geometry();
+    let body = Rect::new(x + 12.0, y + BODY_TOP, w - 24.0, wh - BODY_TOP - 10.0);
+    let list = spell_list_rect(body, 1.0, true);
+    right_click(&mut h, &state, (list.x + 60.0, list.y + 20.0));
     assert!(h.ui.windows.is_open(WindowId::SpellInfo));
     let out = h.frame(&state);
     assert_eq!(out.identify_spell, Some(FLAME_BOLT));

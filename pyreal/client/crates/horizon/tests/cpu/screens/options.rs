@@ -1803,7 +1803,25 @@ fn the_rules_page_adds_a_rule_offers_common_ones_and_tries_a_line() {
     h.input.chars = "You evaded Tusker Guard!".chars().collect();
     h.frame(&state);
     h.frame(&state);
-    assert_eq!(h.ui.windows.options_page.chat_rule_said, "Rule 2 hides it.");
+    assert_eq!(
+        h.ui.windows.options_page.chat_rule_said,
+        "Rule 2 matches this line and hides it."
+    );
+    // The up arrow says what it does under the pointer, and moves the chosen rule up.
+    h.ui.windows.options_page.chat_rule = Some(2);
+    h.frame(&state);
+    let r = control(&h, "Move Rule Up");
+    h.move_to(r.x + r.w / 2.0, r.y + r.h / 2.0);
+    h.frame(&state);
+    assert_eq!(
+        h.ui.windows.tip().map(|t| t.0.as_str()),
+        Some("Move this rule up")
+    );
+    let out = click(&mut h, &state, "Move Rule Up");
+    assert!(out
+        .settings
+        .contains(&("chat-rule-order".to_owned(), "2,1".to_owned())));
+    take(&mut h, &out);
     // A world that keeps rules off greys them.
     let mut state = with_chat_windows();
     state.world_policy = deny("chat_rules");

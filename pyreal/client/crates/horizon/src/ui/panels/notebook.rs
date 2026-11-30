@@ -312,27 +312,21 @@ impl Windows {
         let tags = all_tags(&j.pages);
         if !tags.is_empty() {
             let mut cx = area.x;
-            let chip_h = 20.0 * k;
+            let chip_h = 24.0 * k;
             let all = std::iter::once(None).chain(tags.iter().map(|t| Some(t.as_str())));
             for tag in all {
                 let caption = tag.unwrap_or("All");
-                let w = p.measure(&dim, caption) + 16.0 * k;
+                let w = kit::button_label_width(p, caption) + 24.0 * k;
                 if cx + w > area.right() {
                     break;
                 }
-                let chip = Rect::new(cx, y, w, chip_h);
+                let r = Rect::new(cx, y, w, chip_h);
                 let on = match (tag, &self.notebook_tag) {
                     (None, None) => true,
                     (Some(t), Some(have)) => t.eq_ignore_ascii_case(have),
                     _ => false,
                 };
-                let lit = on || ctx.input.hover(&chip);
-                p.fill(chip, if on { 0xFF8A_7440 } else { 0xFF5A_5040 });
-                if lit && !on {
-                    p.fill(chip, 0x30FF_FFFF);
-                }
-                p.text_in(&dim, chip, Align::Centre, caption);
-                if ctx.over(&chip) && ctx.input.clicked(&chip) {
+                if kit::button_lit(p, ctx, r, caption, true, on) && !on {
                     self.notebook_tag = tag.map(str::to_owned);
                     self.notebook_scroll = 0.0;
                 }
