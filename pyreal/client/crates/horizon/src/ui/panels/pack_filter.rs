@@ -363,9 +363,14 @@ fn rule_verdict(
         Attr::Value => pass(measure(item.safety.value.map_or(0.0, f64::from))),
         Attr::StackSize => pass(measure(f64::from(item.stack.unwrap_or(1)))),
         Attr::Stat(kind) => {
+            let Some(k) = known else {
+                return Verdict::Unknown;
+            };
             // A number the item does not have counts as nothing.
-            let v = known
-                .and_then(|k| k.stats.iter().find(|s| s.kind == kind))
+            let v = k
+                .stats
+                .iter()
+                .find(|s| s.kind == kind)
                 .map_or(0.0, |s| s.with_spells.unwrap_or(s.value));
             pass(measure(v))
         }
@@ -457,6 +462,21 @@ impl Windows {
     /// While the player has asked, assess the items the filter cannot judge, one every
     /// [`ASSESS_GAP`].
     pub(super) fn follow_filter_assess(&mut self, state: &GameState, now: f64, out: &mut Outcome) {
+        // The answers a rule reads come to the interface only for the items it watches.
+        let reads_answers = self
+            .pack_filter
+            .rules
+            .iter()
+            .any(|r| matches!(r.attr, Attr::Stat(_) | Attr::Details));
+        if reads_answers && self.filtering(state) {
+            out.watch_appraisals.extend(
+                state
+                    .pack
+                    .iter()
+                    .chain(state.side_packs.iter().flat_map(|(_, items)| items.iter()))
+                    .map(|i| i.id),
+            );
+        }
         if !self.filter_assessing || now - self.filter_asked_at < ASSESS_GAP {
             return;
         }
@@ -466,7 +486,10 @@ impl Windows {
             return;
         }
         let book = &mut self.appraisals;
-        if let Some(i) = waiting.iter().find(|i| book.want(i, None, now)) {
+        if let Some(i) = waiting
+            .iter()
+            .find(|i| book.want(i, appraisals::known(state, i.id), now))
+        {
             self.filter_asked_at = now;
             out.requests.push(UiRequest::Appraise(i.id));
         }

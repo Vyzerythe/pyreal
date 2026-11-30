@@ -70,6 +70,11 @@ pub struct Rates {
 }
 
 impl SessionRates {
+    /// The character left the world: the next time in is a new session.
+    pub fn left_world(&mut self) {
+        self.who = None;
+    }
+
     /// Begin again at `now`, from the character's numbers as they stand.
     pub fn reset(&mut self, now: f64) {
         let who = self.who.take();
@@ -225,6 +230,10 @@ pub fn short(n: f64) -> String {
         #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
         return crate::ui::hud::grouped(n.round() as u64);
     };
+    // 999.96K rounds to the next unit: 1M, not 1000K.
+    if v >= 999.5 && unit != "B" {
+        return short(if unit == "K" { 1e6 } else { 1e9 });
+    }
     let digits = if v >= 100.0 {
         format!("{v:.0}")
     } else if v >= 10.0 {
@@ -249,7 +258,10 @@ pub fn span(seconds: f64) -> String {
     match (m / 60, m % 60) {
         (0, 0) => "under a minute".to_owned(),
         (0, m) => format!("{m}m"),
-        (h, m) if h >= 100 => format!("{}d {}h", h / 24, h % 24 + u64::from(m >= 30)),
+        (h, m) if h >= 100 => {
+            let h = h + u64::from(m >= 30);
+            format!("{}d {}h", h / 24, h % 24)
+        }
         (h, m) => format!("{h}h {m}m"),
     }
 }
@@ -353,13 +365,30 @@ mod tests {
     }
 
     #[test]
+    fn coming_back_into_the_world_begins_a_new_session() {
+        let mut r = SessionRates::default();
+        r.follow(&at(0), 0.0, &[]);
+        r.follow(&at(6_000), 400.0, &[]);
+        r.left_world();
+        r.follow(&at(9_000), 7_600.0, &[]);
+        let rates = r.rates(&at(9_000), 7_601.0);
+        assert!(rates.elapsed < 10.0, "{}", rates.elapsed);
+        assert_eq!(rates.xp, 0);
+    }
+
+    #[test]
     fn numbers_are_shortened_and_spans_worded() {
         assert_eq!(short(950.0), "950");
         assert_eq!(short(18_600.0), "18.6K");
         assert_eq!(short(4_120_000.0), "4.12M");
         assert_eq!(short(1_200_000.0), "1.2M");
+        assert_eq!(short(999_960.0), "1M");
+        assert_eq!(short(999_960_000.0), "1B");
+        assert_eq!(short(999_400.0), "999K");
         assert_eq!(span(9_060.0), "2h 31m");
         assert_eq!(span(20.0), "under a minute");
+        assert_eq!(span(430_200.0), "5d 0h");
+        assert_eq!(span(430_000.0), "4d 23h");
         assert_eq!(words(9_060.0), "2 hours and 31 minutes");
     }
 }

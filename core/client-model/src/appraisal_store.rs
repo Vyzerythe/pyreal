@@ -235,10 +235,15 @@ pub fn changes_unseen(p: &AppraisalProfile) -> bool {
 #[must_use]
 pub fn property_changes_answer(key: crate::qualities::StatKey) -> bool {
     use crate::qualities::StatType;
+    const CURRENT_WIELDED_LOCATION: u32 = 0x0A;
+    const PLACEMENT_POSITION: u32 = 0x41;
     const ITEM_CUR_MANA: u32 = 0x6B;
     const REMAINING_LIFESPAN: u32 = 0x10C;
     match key.stat_type() {
-        StatType::Int => !matches!(key.property(), ITEM_CUR_MANA | REMAINING_LIFESPAN),
+        StatType::Int => !matches!(
+            key.property(),
+            CURRENT_WIELDED_LOCATION | PLACEMENT_POSITION | ITEM_CUR_MANA | REMAINING_LIFESPAN
+        ),
         StatType::Float | StatType::String | StatType::Did | StatType::Bool | StatType::Int64 => {
             true
         }
@@ -753,6 +758,10 @@ mod tests {
         let mana = StatKey::new(StatType::Int, 0x6B);
         assert!(w.apply_stat_update(SWORD, mana, StatValue::Int(800), 1, &mut out));
         assert!(!changed(&w), "mana counting down is not a change");
+        let wielded = StatKey::new(StatType::Int, 0x0A);
+        assert!(w.apply_stat_update(SWORD, wielded, StatValue::Int(0x0010_0000), 1, &mut out));
+        assert!(!changed(&w), "wielding it is not a change");
+        assert!(w.appraisal.kept.entries.contains_key(&SWORD));
         let structure = StatKey::new(StatType::Int, 0x5C);
         assert!(w.apply_stat_update(SWORD, structure, StatValue::Int(3), 1, &mut out));
         assert!(changed(&w));

@@ -160,6 +160,32 @@ fn assess_asks_the_game_about_what_the_filter_cannot_judge() {
 }
 
 #[test]
+fn a_rule_on_a_number_watches_the_carried_answers_and_waits_for_them() {
+    use pyreal_horizon::ui::appraisals::{Appraised, Stat, StatKind};
+    let mut state = carrying();
+    let mut h = open(&state);
+    h.ui.windows.pack_filter.rules = vec![Rule {
+        attr: Attr::Stat(StatKind::ArmorLevel),
+        test: Test::AtLeast,
+        value: "100".into(),
+    }];
+    let out = h.frame(&state);
+    for id in [SWORD, HELM, BOOTS] {
+        assert!(out.watch_appraisals.contains(&id), "{id:?} watched");
+    }
+    // Assessed, but its answer not here yet: waiting, not failing.
+    assert_eq!(verdict(&h, &state, BOOTS), Verdict::Unknown);
+    state.appraised = vec![Appraised {
+        id: BOOTS,
+        success: true,
+        stats: vec![Stat::plain(StatKind::ArmorLevel, 300.0)],
+        ..Appraised::default()
+    }];
+    h.frame(&state);
+    assert_eq!(verdict(&h, &state, BOOTS), Verdict::Pass);
+}
+
+#[test]
 fn a_world_that_turns_it_off_judges_nothing() {
     let mut state = carrying();
     let mut policy = pyreal_plugin_api::WorldPolicy::unpublished();

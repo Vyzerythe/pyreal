@@ -110,7 +110,7 @@ impl World {
     }
 
     /// Note a refusal while a Loot All move is out: `attempt` for the attempt-failed reason, else
-    /// a weenie error, of which only the once-only ones are kept.
+    /// a weenie error. The first is kept, but a once-only weenie error wins.
     pub fn note_loot_refusal(&mut self, reason: u32, attempt: bool) {
         let Some(run) = self.loot_all.as_mut().filter(|r| r.waiting_on.is_some()) else {
             return;
@@ -119,8 +119,9 @@ impl World {
             reason,
             TOO_MANY_UNIQUE | QUEST_TOO_RECENT | QUEST_TOO_MANY | QUEST_REQUIRED
         );
-        // A weenie error sent before the attempt-failed is the more telling of the two.
-        if once_only || (attempt && run.refusal.is_none_or(|r| r == 0)) {
+        // A weenie error sent before the attempt-failed is the more telling of the two, so an
+        // ordinary one isn't read as ACE's silent unique refusal.
+        if once_only || run.refusal.is_none() || (attempt && run.refusal == Some(0)) {
             run.refusal = Some(reason);
         }
     }
@@ -745,6 +746,23 @@ mod tests {
         w.request_lock.clear();
         w.loot_all_step(&mut req, &mut out, NOW);
         taken(&mut w, ObjectId(61));
+        w.loot_all_step(&mut req, &mut out, NOW);
+        assert_eq!(lines(&out), ["Loot All left 1 item behind."]);
+        assert!(w.loot_memory.by_container.is_empty());
+    }
+
+    #[test]
+    fn loot_all_only_skips_an_item_of_a_carried_class_refused_for_another_reason() {
+        let mut w = corpse_with(&[60], 102);
+        quest_key(&mut w, ObjectId(60));
+        carry_key(&mut w, ObjectId(70));
+        let (mut req, mut out) = (RecordingRequests::default(), RecordingSink::default());
+        w.start_loot_all(CORPSE);
+        w.loot_all_step(&mut req, &mut out, NOW);
+        // Empyrean: an ordinary weenie error, then the attempt-failed with no reason.
+        w.note_loot_refusal(0x002A, false);
+        w.note_loot_refusal(0, true);
+        w.request_lock.clear();
         w.loot_all_step(&mut req, &mut out, NOW);
         assert_eq!(lines(&out), ["Loot All left 1 item behind."]);
         assert!(w.loot_memory.by_container.is_empty());

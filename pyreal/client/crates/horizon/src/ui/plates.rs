@@ -78,6 +78,13 @@ pub struct Plates {
 }
 
 impl Plates {
+    /// The character left the world: what it cast and what hit it are not the next one's.
+    pub fn left_world(&mut self) {
+        self.seen.clear();
+        self.hits.clear();
+        self.debuffs.clear();
+    }
+
     /// Keep up with this frame: the target's health, who hit the player and the player's casts.
     pub fn follow(&mut self, state: &GameState, time: f64, art: &crate::art::Art) {
         if let Some(t) = &state.target {
@@ -253,6 +260,22 @@ mod tests {
             distance: None,
             nearness: 1.0,
         }
+    }
+
+    #[test]
+    fn leaving_the_world_forgets_the_casts_and_the_attackers() {
+        let mut plates = Plates::default();
+        plates.debuffs.push(Debuff {
+            on: "Drudge Ravener".into(),
+            spell: "Imperil Other VI".into(),
+            icon: 1,
+            category: 2,
+            ends: 100.0,
+            lasts: 60.0,
+        });
+        plates.hits.push(("Drudge Ravener".into(), 1.0));
+        plates.left_world();
+        assert!(plates.debuffs.is_empty() && !plates.attacked_by("Drudge Ravener"));
     }
 
     #[test]

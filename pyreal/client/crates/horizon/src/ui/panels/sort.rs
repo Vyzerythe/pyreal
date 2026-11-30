@@ -435,7 +435,8 @@ pub fn parse(text: &str) -> Vec<SortRule> {
         .filter_map(|line| {
             let mut parts = line.trim_end().splitn(3, ' ');
             let pack = ObjectId(u32::from_str_radix(parts.next()?, 16).ok()?);
-            let by = match (parts.next()?, parts.next()?.trim()) {
+            // A name rule not yet given its name is kept with none.
+            let by = match (parts.next()?, parts.next().unwrap_or("").trim()) {
                 ("kind", mask) => SortBy::Kind(u32::from_str_radix(mask, 16).ok()?),
                 ("bits", bits) => SortBy::Bits(u32::from_str_radix(bits, 16).ok()?),
                 ("name", name) => SortBy::Name(name.to_owned()),
@@ -578,7 +579,8 @@ impl Windows {
                 continue;
             }
             done.push(*id);
-            let Some(it) = state.pack.iter().find(|i| i.id == *id) else {
+            // Packs go only in the main pack.
+            let Some(it) = state.pack.iter().find(|i| i.id == *id && !i.container) else {
                 continue;
             };
             let mark = self.marks.get(it);
@@ -612,6 +614,7 @@ impl Windows {
         let steps: Vec<ItemStep> = state
             .pack
             .iter()
+            .filter(|it| !it.container)
             .filter_map(|it| {
                 self.sort_rules
                     .pack_for(it, self.marks.get(it))
@@ -864,9 +867,9 @@ impl Windows {
     #[must_use]
     pub(super) fn sort_lights(&self, state: &GameState, item: &Item) -> bool {
         self.lit_rule().is_some_and(|r| {
-            state.pack.iter().any(|i| i.id == item.id)
-                && self.sort_rules.rule_for(item, self.marks.get(item))
-                    == self.sort_lit.filter(|_| r.pack.0 != 0)
+            r.pack.0 != 0
+                && state.pack.iter().any(|i| i.id == item.id)
+                && self.sort_rules.rule_for(item, self.marks.get(item)) == self.sort_lit
         })
     }
 
@@ -1323,8 +1326,9 @@ pub enum SortList {
     Pack(usize),
 }
 
-/// The keyboard focus id of the panel's first Name box; the rest follow it.
-pub const SORT_NAME_FIELD: u32 = 160;
+/// The keyboard focus id of the panel's first Name box; the rest follow it, in a range of their
+/// own so no number of rules reaches another box's id.
+pub const SORT_NAME_FIELD: u32 = 0x0C4A_7300;
 
 #[cfg(test)]
 mod tests {
@@ -1378,6 +1382,48 @@ mod tests {
     }
 
     #[test]
+    fn sort_now_leaves_side_packs_in_the_main_pack() {
+        let mut w = crate::ui::panels::Windows::default();
+        w.sort_rules.set(ObjectId(2), SortBy::Has("sack".into()));
+        let sack = |id| Item {
+            id: ObjectId(id),
+            container: true,
+            ..thing("Sack", t::CONTAINER)
+        };
+        let state = GameState {
+            pack: vec![
+                sack(3),
+                Item {
+                    id: ObjectId(4),
+                    ..thing("Sackcloth", t::MISC)
+                },
+            ],
+            side_packs: vec![(sack(2), Vec::new()), (sack(3), Vec::new())],
+            ..GameState::default()
+        };
+        assert_eq!(w.sort_waiting(&state), 1);
+    }
+
+    #[test]
+    fn a_rule_with_no_pack_lights_nothing() {
+        let mut w = crate::ui::panels::Windows::default();
+        w.sort_rules.add(SortRule {
+            pack: ObjectId(0),
+            by: SortBy::Kind(t::GEM),
+        });
+        w.sort_lit = Some(0);
+        let bread = Item {
+            id: ObjectId(9),
+            ..thing("Bread", t::FOOD)
+        };
+        let state = GameState {
+            pack: vec![bread.clone()],
+            ..GameState::default()
+        };
+        assert!(!w.sort_lights(&state, &bread));
+    }
+
+    #[test]
     fn sort_into_moves_the_rule_that_picks_the_item_or_adds_one_for_its_kind() {
         let mut rules = SortRules::default();
         rules.send_to(&thing("Ruby", t::GEM), None, ObjectId(2));
@@ -1417,6 +1463,11 @@ mod tests {
         ];
         let text = to_text(&rules);
         assert_eq!(parse(&text), rules);
+        let unnamed = vec![SortRule {
+            pack: ObjectId(2),
+            by: SortBy::Name(String::new()),
+        }];
+        assert_eq!(parse(&to_text(&unnamed)), unnamed);
         assert!(text.ends_with("80000207 mark junk\n"), "{text}");
         assert_eq!(rules[0].words(), "all Salvage");
     }
