@@ -14,7 +14,10 @@
 //! while it is still in flight (one that missed) is kept as a ghost (no collision, no pick) whose
 //! emitters stop and whose particles finish their own lives while its model dissolves out over
 //! [`VANISH_SECONDS`]. One that hit ends as retail ends it: a spell's impact hides it and plays its
-//! Explode script, and an arrow is deleted as it touches.
+//! Explode script, and an arrow is deleted as it touches. A spell piece whose impact has no
+//! Explode script ([`has_impact`]: no ring's wave, nor a few walls' pieces) dissolves its model
+//! out where it is hidden, and its leftover particles finish as a ghost at its delete. A ring's
+//! dressing fades out as its wave ends ([`calming`]).
 //!
 //! What comes with the land at log-in or a teleport's arrival appears at once ([`Arrivals`]).
 
@@ -111,12 +114,13 @@ impl Show {
     }
 
     /// How much its particles and lights show, 0 to 1. A ghost's particles fade by their own
-    /// lives, so they show whole.
+    /// lives, and any still alive near the most a ghost is kept fade out before it goes.
     #[must_use]
     pub fn shown(&self) -> f32 {
         match *self {
             Self::Coming { kind, age } => smooth(age / kind.seconds()),
-            Self::Whole | Self::Going { .. } => 1.0,
+            Self::Whole => 1.0,
+            Self::Going { age } => calming(age - (GHOST_MOST - VANISH_SECONDS)),
         }
     }
 
@@ -190,6 +194,44 @@ pub fn own_fade(driver: &MotionDriver) -> bool {
 /// Lets go of a deleted object's effects: its emitters stop, and what they made finishes its life.
 pub fn let_go(driver: &mut MotionDriver) {
     driver.particles.stop_all();
+}
+
+/// Explode, a spell's impact, is script type 0x5 in every era's tables.
+pub const EXPLODE: u32 = 0x5;
+
+/// Whether `driver`'s script table has an impact of its own (an Explode script), which plays as
+/// its spell piece is hidden where it hits. No ring's wave has one, nor Bed of Blades', Spike
+/// Strafe's or Hammering Crawler's pieces.
+#[must_use]
+pub fn has_impact(driver: &MotionDriver) -> bool {
+    driver
+        .script_table
+        .and_then(|t| driver.assets.script_table(t))
+        .is_some_and(|t| t.scripts.contains_key(&EXPLODE))
+}
+
+/// Whether `driver`'s parts are all hidden (no-draw), as a spell's impact hides its piece.
+#[must_use]
+pub fn hidden(driver: &MotionDriver) -> bool {
+    let parts = &driver.part_array.parts;
+    !parts.is_empty()
+        && parts
+            .iter()
+            .all(pyreal_animation::parts::PhysicsPart::no_draw)
+}
+
+/// Whether a spell piece on `driver` has ended in an impact of its own, which then stands for
+/// its going: hidden, with an Explode script.
+#[must_use]
+pub fn ended_in_impact(driver: &MotionDriver) -> bool {
+    hidden(driver) && has_impact(driver)
+}
+
+/// How much of a spell's own dressing shows `since` seconds after its piece stopped, its band
+/// ended or its object went: it fades out over [`VANISH_SECONDS`].
+#[must_use]
+pub fn calming(since: f32) -> f32 {
+    1.0 - smooth(since / VANISH_SECONDS)
 }
 
 /// When the land last loaded at once, so that what comes with it is not eased in.
@@ -287,8 +329,15 @@ mod tests {
         s.step(VANISH_SECONDS * 0.5);
         assert!((s.left_out() - 1.0).abs() < 1e-6);
         assert!(s.gone(false) && !s.gone(true));
-        s.step(GHOST_MOST);
-        assert!(s.gone(true));
+        assert!((s.shown() - 1.0).abs() < 1e-6, "its particles show whole");
+        s.step(GHOST_MOST - VANISH_SECONDS * 1.5);
+        assert!(s.shown() < 1.0 && s.shown() > 0.0, "fading near its end");
+        assert!(!s.gone(true));
+        s.step(VANISH_SECONDS);
+        assert!(
+            s.gone(true) && s.shown().abs() < 1e-6,
+            "gone with nothing left to pop"
+        );
     }
 
     /// The share rides in the sway word's low byte with its bit, a posed body's bit kept.

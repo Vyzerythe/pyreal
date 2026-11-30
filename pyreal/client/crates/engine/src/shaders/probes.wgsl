@@ -138,7 +138,7 @@ fn hit_light(dir: vec3<f32>, hit: RayIntersection) -> vec4<f32> {
     let count = u32(max(grid.base.w, 0));
     for (var k = 0u; k < count; k++) {
         let l = lamps[k];
-        let to = l.position - at;
+        let to = lamp_at(l, at) - at;
         let d2 = max(dot(to, to), 0.25);
         let d = sqrt(d2);
         if (d < l.range) {

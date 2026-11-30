@@ -38,6 +38,8 @@ pub enum Role {
     Bolt,
     /// Light, a ball (0) or a star (1) ([`crate::glow`]).
     Glow(u8),
+    /// A rod of light held still, drawn as a beam ([`crate::beams`]).
+    Beam,
 }
 
 /// The role of an emitter `e` drawing picture `id` (`sprite`).
@@ -62,6 +64,8 @@ pub fn role_of(id: u32, sprite: &Sprite, e: &ParticleEmitterInfo) -> Role {
         Role::Picture
     } else if let Some(c) = sprite.fire {
         Role::Fire(c)
+    } else if sprite.beam.is_some() && crate::beams::still(e) {
+        Role::Beam
     } else {
         lone(sprite, e)
     }

@@ -61,12 +61,14 @@ pub const ACID_GLOW_FALLOFF: f32 = 6.0;
 
 /// Whether an emitter makes an acid cloud: a strong green additive sprite (`green`, `additive`)
 /// riding its body (`local`), born endlessly, a few at a time, each living a second or more and
-/// swelling as it goes.
+/// swelling as it goes. A flame puff recoloured green (`flame`, a green brazier's fire) is not.
 #[must_use]
 #[allow(clippy::fn_params_excessive_bools)] // an emitter's facts, as each caller reads them
+#[allow(clippy::too_many_arguments)]
 pub fn is_acid(
     green: bool,
     additive: bool,
+    flame: bool,
     endless: bool,
     local: bool,
     scales: (f32, f32),
@@ -75,6 +77,7 @@ pub fn is_acid(
 ) -> bool {
     green
         && additive
+        && !flame
         && endless
         && local
         && max_particles >= 3
@@ -88,6 +91,7 @@ pub fn kind_of(sprite: &Sprite, e: &pyreal_animation::data::ParticleEmitterInfo)
     is_acid(
         sprite.tone.green,
         sprite.additive(),
+        sprite.fire.is_some(),
         e.total_particles <= 0 && e.total_seconds <= 0.0,
         e.is_parent_local != 0,
         (e.start_scale, e.final_scale),
@@ -360,14 +364,21 @@ impl Stream {
     }
 }
 
-/// How fast an emitter's particles rise from its `a`, `b` and `c` (each times its most): a
-/// swarm's `b` and `c` only swing it about its path, and a still one never moves.
+/// How fast an emitter's particles rise from its `a`, `b` and `c` (each times its most), as the
+/// emitter moves them: a velocity type moves by `a` alone, a parabolic one by `a` and `b` (its `c`
+/// turns it), a swarm's `b` and `c` only swing it about its path, and a still one never moves.
 #[must_use]
 pub fn rise(ty: pyreal_animation::data::ParticleType, [a, b, c]: [f32; 3]) -> f32 {
     use pyreal_animation::data::ParticleType;
     match ty {
         ParticleType::Unknown | ParticleType::Still => 0.0,
-        ParticleType::Swarm => a,
+        ParticleType::Swarm | ParticleType::LocalVelocity | ParticleType::GlobalVelocity => a,
+        ParticleType::ParabolicLvga
+        | ParticleType::ParabolicLvgagr
+        | ParticleType::ParabolicLvla
+        | ParticleType::ParabolicLvlalr
+        | ParticleType::ParabolicGvga
+        | ParticleType::ParabolicGvgagr => a + b,
         _ => a + b + c,
     }
 }
@@ -375,10 +386,11 @@ pub fn rise(ty: pyreal_animation::data::ParticleType, [a, b, c]: [f32; 3]) -> f3
 /// Steam, frost mist and snow: an endless stream of soft additive puffs, white or cold, that swell
 /// over a second or more. A white puff that sinks is a frost elemental's snow; one that rises,
 /// vapour. A cold one only from a big puff (a pillar of frost's mist), since small cold ones are a
-/// spirit's flames.
+/// spirit's flames. White puffs half a metre across are a pool's wisps; cold ones must be larger.
 #[must_use]
 pub fn steam_of(tone: Tone, additive: bool, e: &Stream) -> Option<u8> {
-    let swells = e.final_scale >= e.start_scale * 1.4 && e.start_scale.max(e.final_scale) >= 0.8;
+    let least = if tone.cool { 0.8 } else { 0.5 };
+    let swells = e.final_scale >= e.start_scale * 1.4 && e.start_scale.max(e.final_scale) >= least;
     let cloud = tone.grey || (tone.cool && e.start_scale >= 2.0);
     if !additive || tone.flat || !e.endless || e.lifespan < 1.5 || !swells || !cloud || e.light {
         return None;
@@ -412,6 +424,19 @@ const JET_THINS: f32 = 0.4;
 /// The share of a jet puff's life it takes to swell into being: born small at the vent, it shows
 /// at once, as retail's do.
 const JET_SWELL: f32 = 0.02;
+
+/// The largest a pool's steam puffs grow, scale: smaller than any vent's.
+pub const POOL_LARGEST: f32 = 0.8;
+/// How much wider a pool wisp's ball is than a vent's of its scale: as wide as retail's picture
+/// shows, past the shader's thinning of small balls.
+pub const POOL_REACH: f32 = 1.6;
+
+/// Whether a placed steam emitter is a pool's wisps (0x0200086B's): small puffs that rise from it
+/// whole and fade, shown from their birth as retail's are.
+#[must_use]
+pub fn is_pool(e: &pyreal_animation::data::ParticleEmitterInfo) -> bool {
+    !is_jet(e) && e.start_scale.max(e.final_scale) < POOL_LARGEST
+}
 
 /// Whether a placed steam emitter is a jet: its puffs thrown up fast from its foot (retail's
 /// explode type), a geyser's.
@@ -455,7 +480,8 @@ pub const SPRAY_SHARE: f32 = 0.3;
 pub const JET_REACH: f32 = 1.3;
 
 /// A placed steam puff's alpha as the volume takes it from retail's opacity `alpha`, `age`
-/// through its life: a vent's is [`vent_strength`] and [`swell`] as any steam's; a jet's spray
+/// through its life: a vent's is [`vent_strength`] and [`swell`] as any steam's; a pool's wisp's
+/// shows from its birth; a jet's spray
 /// its own opacity, swelled; a jet's shows as soon as it is born and falls as the square of
 /// retail's, so its stem is whole and its spreading top frays.
 #[must_use]
@@ -467,6 +493,12 @@ pub fn placed_alpha(
 ) -> f32 {
     if spray {
         return (alpha * SPRAY_STRENGTH).min(1.0) * swell(age);
+    }
+    if is_pool(e) {
+        return alpha
+            * vent_strength(e)
+            * ease(age / JET_SWELL)
+            * ease((1.0 - age) / STEAM_SWELL[1]);
     }
     if !is_jet(e) {
         return alpha * vent_strength(e) * swell(age);
@@ -603,4 +635,16 @@ pub fn tint_bits(c: Vec3) -> u32 {
         q
     };
     f(c.x, 31.0) << 11 | f(c.y, 63.0) << 5 | f(c.z, 31.0)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_green_flame_is_no_acid_cloud() {
+        let cloud = |flame| is_acid(true, true, flame, true, true, (0.1, 3.5), 4.0, 32);
+        assert!(cloud(false), "an acid elemental's churning cloud");
+        assert!(!cloud(true), "a green brazier's flame puffs");
+    }
 }

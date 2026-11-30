@@ -68,6 +68,8 @@ pub enum LampKind {
     /// A swamp vent's faint firelight: a fire's colour and flicker at its intensity
     /// ([`VENT_LIGHT`]), outdoors too.
     Vent,
+    /// A beam of light's ([`crate::beams`]): its own colour, as bright outdoors as its beam.
+    Beam,
 }
 
 /// One light of an object, in the object's own space.
@@ -116,13 +118,26 @@ pub struct Lamp {
     pub seed: u32,
     /// A held thing's light ([`crate::glow::HELD_INTENSITY`]), as soft outdoors too.
     pub held: bool,
+    /// A beam's light ([`LampKind::Beam`]): half its rod, from `position` to either end; it lights
+    /// from the rod's nearest point. Nought for a lamp at a point.
+    pub line: Vec3,
 }
 
 impl Lamp {
+    /// How far from `position` its light reaches: its range, past either end of a beam's rod.
+    #[must_use]
+    pub fn reach(&self) -> f32 {
+        self.range + self.line.length()
+    }
+
     /// Whether the client lights with it as a moving object's light, not burned into its room.
     #[must_use]
     pub fn moves(&self) -> bool {
-        matches!(self.kind, LampKind::Glow | LampKind::Portal) || self.held || self.flash
+        matches!(
+            self.kind,
+            LampKind::Glow | LampKind::Portal | LampKind::Beam
+        ) || self.held
+            || self.flash
     }
 }
 
@@ -147,6 +162,7 @@ pub fn viewer_lamp(at: Vec3, cell: u32) -> Lamp {
         flash: false,
         seed: 1,
         held: false,
+        line: Vec3::ZERO,
     }
 }
 
@@ -209,7 +225,7 @@ fn normalised(c: Vec3) -> Vec3 {
 }
 
 /// `0xAARRGGBB` as linear colour.
-fn argb_linear(argb: u32) -> Vec3 {
+pub(crate) fn argb_linear(argb: u32) -> Vec3 {
     let [_, r, g, b] = argb.to_be_bytes();
     let f = crate::asset::material::srgb_to_linear;
     Vec3::new(f(r), f(g), f(b))
@@ -243,7 +259,7 @@ pub fn warm(c: Vec3) -> bool {
 
 /// Whether a lamp is the dats' own light of a colour no lamp burns.
 fn magic(kind: LampKind, colour: Vec3) -> bool {
-    matches!(kind, LampKind::Glow | LampKind::Portal)
+    matches!(kind, LampKind::Glow | LampKind::Portal | LampKind::Beam)
         || (kind == LampKind::Authored && !warm(colour))
 }
 
@@ -666,9 +682,11 @@ pub fn glows(store: &RetailDatStore, id: DataId) -> Vec<LampSource> {
         if crate::puffs::steam_of(tone(store, gid), true, &stream).is_some() {
             continue;
         }
+        let green = tone(store, gid).green;
         acid += u16::from(crate::puffs::is_acid(
-            tone(store, gid).green,
+            green,
             surfs.iter().any(|s| s.surface_type & 0x1_0000 != 0),
+            green && crate::body_fire::fire_picture(store, gid).is_some(),
             true,
             e.is_parent_local != 0,
             (e.start_scale, e.final_scale),
@@ -723,12 +741,14 @@ pub fn pack_sources(
     outdoors: bool,
     retail: &[LampSource],
 ) -> Option<Vec<LampSource>> {
-    use pyreal_assets::art_pack::LightFlicker;
     let mine: Vec<_> = pack
         .lights
         .iter()
         .filter(|l| l.object == id && l.place.takes(outdoors))
         .collect();
+    // An object's several lights ([[variant.light]]) are drawn in place of its one.
+    let several = mine.iter().any(|l| l.several);
+    let mine: Vec<_> = mine.into_iter().filter(|l| l.several == several).collect();
     if mine.is_empty() {
         return None;
     }
@@ -740,26 +760,35 @@ pub fn pack_sources(
     let mut out = Vec::new();
     for l in mine {
         for a in &anchors {
-            out.push(LampSource {
-                client_offset: None,
-                kind: LampKind::Pack,
-                offset: *a + Vec3::from(l.offset),
-                colour: kelvin(l.kelvin),
-                intensity: l.brightness,
-                falloff: l.reach.max(0.5),
-                flicker: match l.flicker {
-                    LightFlicker::Flame => Flicker::Flame,
-                    LightFlicker::Embers => Flicker::Embers,
-                    LightFlicker::Steady => Flicker::Steady,
-                },
-                shadows: l.shadows,
-            });
+            out.push(pack_source(l, *a));
             if l.gather > 0.0 {
                 break;
             }
         }
     }
     Some(out)
+}
+
+/// A pack's light `l` standing `anchor` plus its own offset from the object.
+#[must_use]
+pub fn pack_source(l: &pyreal_assets::art_pack::ManifestLight, anchor: Vec3) -> LampSource {
+    use pyreal_assets::art_pack::LightFlicker;
+    LampSource {
+        client_offset: None,
+        kind: LampKind::Pack,
+        offset: anchor + Vec3::from(l.offset),
+        colour: l
+            .colour
+            .map_or_else(|| kelvin(l.kelvin), |c| normalised(Vec3::from(c))),
+        intensity: l.brightness,
+        falloff: l.reach.max(0.5),
+        flicker: match l.flicker {
+            LightFlicker::Flame => Flicker::Flame,
+            LightFlicker::Embers => Flicker::Embers,
+            LightFlicker::Steady => Flicker::Steady,
+        },
+        shadows: l.shadows,
+    }
 }
 
 /// `s` placed at `at` in cell slot `cell`, a part of object `object`.
@@ -824,6 +853,7 @@ pub fn place(s: &LampSource, at: &Affine3A, cell: u32, object: u32) -> Lamp {
         flash: false,
         held: false,
         seed: 0,
+        line: Vec3::ZERO,
     }
 }
 
@@ -863,10 +893,10 @@ fn frame_lamps_within_by(
         .iter()
         .filter(|l| {
             let d = l.position.distance(eye);
-            d - l.range < reach
+            d - l.reach() < reach
                 && planes
                     .iter()
-                    .all(|p| p.truncate().dot(l.position) + p.w >= -l.range)
+                    .all(|p| p.truncate().dot(l.position) + p.w >= -l.reach())
                 && kept(l)
         })
         .map(|l| (l.position.distance_squared(eye), *l))
@@ -877,7 +907,11 @@ fn frame_lamps_within_by(
         .map(|(d2, mut l)| {
             let fade = ((reach - d2.sqrt()) / (reach * 0.25)).clamp(0.0, 1.0);
             l.candela *= fade;
-            l.retail *= fade;
+            // Its range in `w` stays: it marks an acid body's glow.
+            l.retail = (l.retail.truncate() * fade).extend(l.retail.w);
+            if l.kind == LampKind::Beam {
+                l.intensity *= fade;
+            }
             l
         })
         .filter(|l| l.candela > 0.0 || l.retail.truncate().length_squared() > 0.0)
@@ -898,7 +932,7 @@ pub fn frame_lamps_reaching(
     let touches = |l: &Lamp| {
         l.cell != 0
             && seen_rooms.iter().any(|(lo, hi)| {
-                l.position.clamp(*lo, *hi).distance_squared(l.position) < l.range * l.range
+                l.position.clamp(*lo, *hi).distance_squared(l.position) < l.reach() * l.reach()
             })
     };
     frame_lamps_within_by(lamps, planes, eye, |l| seen(l.cell) || touches(l), reach)
@@ -917,15 +951,19 @@ pub fn probe_lamps(mut near: Vec<Lamp>, eye: Vec3) -> Vec<Lamp> {
         for l in &mut near {
             let fade = ((cut - l.position.distance(eye)) / (cut * 0.25).max(1e-3)).clamp(0.0, 1.0);
             l.candela *= fade;
-            l.retail *= fade;
+            // Its range in `w` stays: it marks an acid body's glow.
+            l.retail = (l.retail.truncate() * fade).extend(l.retail.w);
+            if l.kind == LampKind::Beam {
+                l.intensity *= fade;
+            }
         }
     }
     near
 }
 
 /// A lamp's bytes: position and range; colour times candela; the client's colour times
-/// intensity; flicker and flags (indoors, shadowed, the dats', a found flame, magic, acid, a
-/// strike, a portal, held, moving, a vent's); its shadow
+/// intensity (a beam's rod's half); flicker and flags (indoors, shadowed, the dats', a found flame, magic, acid, a
+/// strike, a portal, held, moving, a vent's, a beam's); its shadow
 /// slot and a seed; its object.
 #[must_use]
 pub fn lamp_bytes(l: &Lamp, slot: u32, seed: u32) -> [u8; 64] {
@@ -959,10 +997,27 @@ pub fn lamp_bytes_in(l: &Lamp, slot: u32, seed: u32, rooms: (u32, u32)) -> [u8; 
             | (u32::from(l.kind == LampKind::Portal) << 15)
             | (u32::from(l.held) << 16)
             | (u32::from(l.moves()) << 17)
-            | (u32::from(l.kind == LampKind::Vent) << 18),
-        l.retail.x.to_bits(),
-        l.retail.y.to_bits(),
-        l.retail.z.to_bits(),
+            | (u32::from(l.kind == LampKind::Vent) << 18)
+            | (u32::from(l.kind == LampKind::Beam) << 19),
+        // A beam's lamp carries its rod in place of the client's light, which its colour stands for.
+        if l.kind == LampKind::Beam {
+            l.line.x
+        } else {
+            l.retail.x
+        }
+        .to_bits(),
+        if l.kind == LampKind::Beam {
+            l.line.y
+        } else {
+            l.retail.y
+        }
+        .to_bits(),
+        if l.kind == LampKind::Beam {
+            l.line.z
+        } else {
+            l.retail.z
+        }
+        .to_bits(),
         (slot & 0xFF) | (seed << 8),
         l.object & 0xFF_FFFF,
         rooms.0,
@@ -995,5 +1050,82 @@ impl LampCache {
     /// The glow of object `id` ([`glows`]), examined the first time.
     pub fn glows(&mut self, store: &RetailDatStore, id: DataId) -> &[LampSource] {
         self.glows.entry(id.0).or_insert_with(|| glows(store, id))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use pyreal_assets::art_pack::{Credit, LightFlicker, LightPlace, ManifestLight};
+
+    fn light(colour: Option<[f32; 3]>, several: bool) -> ManifestLight {
+        ManifestLight {
+            object: DataId(0x0200_176A),
+            place: LightPlace::Both,
+            offset: [0.0, 0.0, 1.0],
+            kelvin: 3600.0,
+            colour,
+            brightness: 30.0,
+            size: 0.1,
+            reach: 2.5,
+            shadows: true,
+            flicker: LightFlicker::Steady,
+            haze: 0.0,
+            presence: 0.0,
+            gather: 0.0,
+            several,
+            credit: Credit::default(),
+        }
+    }
+
+    /// An acid body's glow fading out at the edge of the light distance is still an acid glow.
+    #[test]
+    fn an_acid_glow_fading_with_distance_keeps_its_mark() {
+        let source = LampSource {
+            client_offset: None,
+            kind: LampKind::Glow,
+            offset: Vec3::ZERO,
+            colour: Vec3::new(0.2, 1.0, 0.2),
+            intensity: crate::puffs::ACID_GLOW_INTENSITY,
+            falloff: crate::puffs::ACID_GLOW_FALLOFF,
+            flicker: Flicker::Steady,
+            shadows: false,
+        };
+        let reach = 40.0;
+        let at = Affine3A::from_translation(Vec3::new(reach * 0.9, 0.0, 0.0));
+        let acid = |l: &Lamp| {
+            let b = lamp_bytes(l, 0, 0);
+            u32::from_le_bytes([b[28], b[29], b[30], b[31]]) & 1 << 13 != 0
+        };
+        let lamp = place(&source, &at, 0, 1);
+        assert!(acid(&lamp));
+        let near = frame_lamps_within(&[lamp], &[], Vec3::ZERO, |_| true, reach);
+        assert!(near[0].candela < lamp.candela, "it fades");
+        assert!(acid(&near[0]));
+    }
+
+    /// An object's several coloured lights are drawn in place of its one, each in its own colour.
+    #[test]
+    fn several_coloured_lights_stand_in_for_an_objects_one() {
+        let id = DataId(0x0200_176A);
+        let one = pyreal_art_pack::ArtPack {
+            lights: vec![light(None, false)],
+            ..pyreal_art_pack::ArtPack::default()
+        };
+        let white = pack_sources(&one, id, false, &[]).expect("its light");
+        assert_eq!(white.len(), 1);
+        assert_eq!(white[0].colour, kelvin(3600.0));
+        let bulbs = pyreal_art_pack::ArtPack {
+            lights: vec![
+                light(None, false),
+                light(Some([1.0, 0.05, 0.05]), true),
+                light(Some([0.1, 0.2, 1.0]), true),
+            ],
+            ..pyreal_art_pack::ArtPack::default()
+        };
+        let lit = pack_sources(&bulbs, id, true, &[]).expect("its bulbs");
+        assert_eq!(lit.len(), 2, "the bulbs in place of the one");
+        assert_eq!(lit[0].colour, Vec3::new(1.0, 0.05, 0.05));
+        assert_eq!(lit[1].colour, Vec3::new(0.1, 0.2, 1.0));
     }
 }

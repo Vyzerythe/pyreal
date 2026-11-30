@@ -552,6 +552,68 @@ fn a_vents_steam_rises_thinly_and_a_rooms_haze_is_haze() {
     assert_eq!(torch, None, "a torch's flame");
 }
 
+/// A dungeon's mist 0x02000401 (emitter 0x3200013A, wide grey puffs that add their light, born
+/// three quarters clear) is a veil, drawn at retail's strength. The vent's steam of the same
+/// picture stays steam, and a mist of puffs that shrink or a torch's flame is no veil.
+#[test]
+fn a_dungeons_mist_is_a_veil_and_steam_and_flames_are_not() {
+    use pyreal_engine::particles::placed_veil;
+    let store = Arc::new(pyreal_dat::testing::open_store_or_fail());
+    let assets = DatAnimAssets::new(Arc::clone(&store));
+    let veil = |emitter: u32, picture: u32| {
+        let e = assets.emitter_info(DataId(emitter)).expect("the emitter");
+        placed_veil(&store, DataId(picture), &e)
+    };
+    for e in [
+        0x3200_013A,
+        0x3200_0138,
+        0x3200_013C,
+        0x3200_013D,
+        0x3200_013F,
+    ] {
+        assert!(veil(e, 0x0100_0FC3), "{e:#010X}");
+    }
+    assert!(!veil(0x3200_01AE, 0x0100_0FC3), "the vent's steam");
+    assert!(!veil(0x3200_0012, 0x0100_0FC3), "puffs that shrink");
+    assert!(!veil(0x3200_002F, 0x0100_1689), "a torch's flame");
+}
+
+/// A pool's small wisps (0x0200086B's emitter 0x320004B3 and 0x3200027B, the mist's picture
+/// 0x01000FC3 grown to half a metre) are steam: they rise by their `a` alone, as their particle
+/// type moves them, and show from their birth. A vent's steam is no pool, and a small cold puff
+/// (0x32000585, a spirit's) is still no frost.
+#[test]
+fn a_pools_small_wisps_are_steam_shown_from_their_birth() {
+    use pyreal_engine::puffs::{is_pool, placed_alpha, placed_kind, STEAM};
+    let store = Arc::new(pyreal_dat::testing::open_store_or_fail());
+    let assets = DatAnimAssets::new(Arc::clone(&store));
+    let emitter = |id: u32| assets.emitter_info(DataId(id)).expect("the emitter");
+    for id in [0x3200_04B3, 0x3200_027B] {
+        let e = emitter(id);
+        assert_eq!(
+            placed_kind(&store, DataId(0x0100_0FC3), &e),
+            Some(STEAM),
+            "{id:#010X}"
+        );
+        assert!(is_pool(&e), "{id:#010X}");
+    }
+    let pool = emitter(0x3200_04B3);
+    assert!(
+        placed_alpha(&pool, 1.0, 0.05, false) > 0.9,
+        "a wisp shows at once"
+    );
+    let vent = emitter(0x3200_01AE);
+    assert!(!is_pool(&vent), "the vent's steam");
+    assert!(
+        placed_alpha(&vent, 1.0, 0.05, false) < 0.1,
+        "a vent's puff swells into being"
+    );
+    assert_eq!(
+        placed_kind(&store, DataId(0x0100_205C), &emitter(0x3200_0585)),
+        None
+    );
+}
+
 /// Every emitter blowing the dungeons' green gas (picture 0x01000FF9: the vents 0x02000AB3 and
 /// 0x02000AB4, 0x0200028D's, the gas pits 0x02000994) is drawn as gas, and no other laid-over
 /// puffs are: a coal basket's smoke, a brown dust, a waterfall's spray.
@@ -588,6 +650,47 @@ fn a_vents_green_gas_is_gas_and_other_laid_over_puffs_are_not() {
     );
     assert_eq!(kind(0x3200_021D, 0x0100_1318), None, "brown dust");
     assert_eq!(kind(0x3200_04A2, 0x0100_109E), None, "a waterfall's spray");
+}
+
+/// A green brazier's flame (0x020005B5's 0x3200039E, retail's flame puff recoloured) is drawn as
+/// retail's pictures, not as an acid cloud; an acid elemental's (0x02000BEE's 0x3200066E) and a
+/// placed acid cloud's (0x02000BF7's 0x3200067D) still are.
+#[test]
+fn a_green_braziers_flame_is_no_acid_cloud() {
+    use pyreal_assets::{Decode, GfxObj, Surface};
+    use pyreal_engine::{body_fire, lamps, puffs};
+    let store = Arc::new(pyreal_dat::testing::open_store_or_fail());
+    let assets = DatAnimAssets::new(Arc::clone(&store));
+    let read = |kind, id: DataId| store.read_typed(kind, id).ok();
+    let additive = |gid: DataId| {
+        read(DbType::GfxObj, gid)
+            .and_then(|b| GfxObj::decode_payload_in(store.era_of(gid), gid, &b).ok())
+            .is_some_and(|g| {
+                g.surfaces.iter().any(|&s| {
+                    read(DbType::Surface, s)
+                        .and_then(|b| Surface::decode_payload_in(store.era_of(s), s, &b).ok())
+                        .is_some_and(|s| s.surface_type & 0x1_0000 != 0)
+                })
+            })
+    };
+    let acid = |emitter: u32| {
+        let e = assets.emitter_info(DataId(emitter)).expect("the emitter");
+        let gid = DataId(pyreal_engine::particles::sprite_of(&e).0);
+        let additive = additive(gid);
+        puffs::is_acid(
+            lamps::tone(&store, gid).green,
+            additive,
+            body_fire::fire_picture(&store, gid).is_some(),
+            e.total_particles <= 0 && e.total_seconds <= 0.0,
+            e.is_parent_local != 0,
+            (e.start_scale, e.final_scale),
+            e.lifespan,
+            e.max_particles,
+        )
+    };
+    assert!(!acid(0x3200_039E), "the green brazier's flame");
+    assert!(acid(0x3200_066E), "an acid elemental's cloud");
+    assert!(acid(0x3200_067D), "a placed acid cloud");
 }
 
 /// A swamp vent's rising pictures (0x02000584 pink, 0x02000585 green, 0x02000586 brown) are its
@@ -907,4 +1010,647 @@ fn a_candle_stand_burns_one_flame() {
             "{torch:?}"
         );
     }
+}
+
+/// The Graveyard's sky (landblock `0x482E`): each of its emitters keeps one particle alive, a dome
+/// a kilometre high round the emitter's foot. Seen from inside it at every pitch up to straight
+/// up, the dome stays in view though its foot does not; tested at its foot alone, it was dropped
+/// looking up and the sky behind it showed.
+#[test]
+fn a_sky_dome_particle_stays_in_view_at_every_pitch() {
+    let store = pyreal_dat::testing::open_store_or_fail();
+    let bound = pyreal_engine::particles::picture_bound(&store, DataId(0x0100_3FA7));
+    assert!(bound > 1000.0, "the dome reaches {bound} m");
+    // The developer's spot and the nearest of the block's emitters, a few metres lower.
+    let foot = glam::Vec3::new(68.3, 157.2, 11.6);
+    for degrees in [0.0_f32, 20.0, 45.0, 70.0, 85.0, 89.9] {
+        let camera = pyreal_engine::camera::Camera {
+            position: glam::Vec3::new(51.5, 121.9, 16.6),
+            yaw: -3.5855,
+            pitch: degrees.to_radians(),
+            ..Default::default()
+        };
+        let planes = camera.frustum(16.0 / 9.0);
+        assert!(
+            pyreal_engine::particles::in_view(&planes, foot, 1.0, bound),
+            "the dome is dropped at {degrees} degrees"
+        );
+    }
+    let up = pyreal_engine::camera::Camera {
+        position: glam::Vec3::new(51.5, 121.9, 16.6),
+        pitch: 89.9_f32.to_radians(),
+        ..Default::default()
+    };
+    assert!(
+        !pyreal_engine::particles::in_view(&up.frustum(16.0 / 9.0), foot, 1.0, 0.0),
+        "a card's reach keeps its foot out of view looking up"
+    );
+}
+
+/// An ambience stands in for the Graveyard's domes by naming their emitter, `0x32000923`: the
+/// emitter a dome's static runs is that record as the dats hold it, which is how the particles
+/// know it to leave out.
+#[test]
+fn the_graveyards_dome_emitter_is_known_by_its_record() {
+    let store = Arc::new(pyreal_dat::testing::open_store_or_fail());
+    let assets: Arc<dyn AnimAssets> = Arc::new(DatAnimAssets::new(Arc::clone(&store)));
+    let mut engine = Particles {
+        assets: Some(Arc::clone(&assets)),
+        ..Particles::default()
+    };
+    let frame = Frame::new(Vec3::new(68.3, 157.2, 11.6), Quat::IDENTITY);
+    assert!(engine.spawn(DataId(0x0200_16D3), frame, 1.0, OUTSIDE, 7));
+    for k in 0..30 {
+        engine.step(
+            1000.0 + f64::from(k) / 30.0,
+            glam::Vec3::new(51.5, 121.9, 16.6),
+        );
+    }
+    let dome = assets
+        .emitter_info(DataId(0x3200_0923))
+        .expect("the dome's emitter");
+    let emitters: Vec<_> = engine.hosts[0].driver.particles.iter().collect();
+    assert!(!emitters.is_empty(), "the static runs its emitter");
+    assert!(emitters.iter().all(|e| *e.info == *dome));
+    assert_eq!(dome.hw_gfxobj_id, DataId(0x0100_3FA7));
+}
+
+/// The Graveyard's ambience holds round its gravestones: End of Retail's landblocks place 366 of
+/// the Graveyard's thirteen gravestones, each on the landblock it names.
+#[test]
+fn the_graveyards_gravestones_are_read_from_its_landblocks() {
+    let store = pyreal_dat::testing::open_store_or_fail();
+    let stones: Vec<DataId> = (0x16AD..=0x16BA_u32)
+        .filter(|&s| s != 0x16B3)
+        .map(|s| DataId(0x0200_0000 | s))
+        .collect();
+    let blocks = vec![0x472C, 0x472D, 0x482C, 0x482D, 0x482E];
+    let zone = pyreal_assets::art_pack::ManifestAmbience {
+        name: "The Graveyard".to_owned(),
+        blocks: blocks.clone(),
+        around: stones,
+        reach: 30.0,
+        outline: 0.0,
+        edge: 40.0,
+        replaces: Vec::new(),
+        look: pyreal_assets::art_pack::AmbienceLook::default(),
+        credit: pyreal_assets::art_pack::Credit {
+            author: "a".to_owned(),
+            tool: "t".to_owned(),
+            license: "CC0-1.0".to_owned(),
+        },
+    };
+    let places = pyreal_engine::ambience::places(&zone, &store);
+    assert_eq!(places.len(), 366);
+    let block = |p: &glam::Vec2| (p / 192.0).floor();
+    assert!(places.iter().all(|p| {
+        let b = block(p);
+        blocks
+            .iter()
+            .any(|&k| b == glam::Vec2::new(f32::from(k >> 8), f32::from(k & 0xFF)))
+    }));
+}
+
+/// The Graveyard's outline, the one polygon through its outermost gravestones and the stones and
+/// crystals of the Blight Rat pit at 60 metres a side, holds every one of them, and the rat pit's
+/// and the candles' report spots.
+#[test]
+fn the_graveyards_outline_holds_its_gravestones_and_the_rat_pit() {
+    let store = pyreal_dat::testing::open_store_or_fail();
+    let mut around: Vec<DataId> = (0x16AD..=0x16BA_u32)
+        .filter(|&s| s != 0x16B3)
+        .map(|s| DataId(0x0200_0000 | s))
+        .collect();
+    around.extend([0x0200_03BF, 0x0200_03C1, 0x0200_0441, 0x0200_0443].map(DataId));
+    let zone = pyreal_assets::art_pack::ManifestAmbience {
+        name: "The Graveyard".to_owned(),
+        blocks: vec![0x472C, 0x472D, 0x482C, 0x482D, 0x482E, 0x482F],
+        around,
+        reach: 30.0,
+        outline: 60.0,
+        edge: 40.0,
+        replaces: Vec::new(),
+        look: pyreal_assets::art_pack::AmbienceLook::default(),
+        credit: pyreal_assets::art_pack::Credit {
+            author: "a".to_owned(),
+            tool: "t".to_owned(),
+            license: "CC0-1.0".to_owned(),
+        },
+    };
+    let places = pyreal_engine::ambience::places(&zone, &store);
+    assert_eq!(places.len(), 378);
+    let ring = pyreal_engine::ambience::outline(&places, 60.0);
+    assert!(ring.len() > 20, "{}", ring.len());
+    let w = |p: glam::Vec2| pyreal_engine::ambience::weight_outline(&ring, 0.01, 0.0, p);
+    assert!(places.iter().all(|&p| w(p) == 1.0));
+    let at = |block: u16, x: f32, y: f32| {
+        glam::Vec2::new(
+            f32::from(block >> 8) * 192.0 + x,
+            f32::from(block & 0xFF) * 192.0 + y,
+        )
+    };
+    assert_eq!(w(at(0x482F, 28.6, 64.0)), 1.0, "the rat pit");
+    let reach = |p: glam::Vec2| pyreal_engine::ambience::weight_outline(&ring, 30.0, 40.0, p);
+    assert_eq!(reach(at(0x482F, 44.7, 12.6)), 1.0, "the candles");
+    assert_eq!(reach(at(0x472C, -1.9, 19.6)), 1.0, "the south end");
+}
+
+/// A ring spell's wave (Cassius' Ring of Fire's, Flame Ring's) lights the ground as it flies.
+/// Once it stops (its impact at its range) its dressing fades out over the vanish time, unless
+/// the setting is off (it goes at once, as retail has none) or an impact of its own hid it.
+#[test]
+fn a_ring_waves_dressing_fades_out_once_it_stops() {
+    use pyreal_engine::appear::VANISH_SECONDS;
+    use pyreal_engine::spell_ring::{CARD, LIGHT_INTENSITY, WAVES};
+    let store = Arc::new(pyreal_dat::testing::open_store_or_fail());
+    let assets: Arc<dyn AnimAssets> = Arc::new(DatAnimAssets::new(Arc::clone(&store)));
+    let sprite = || pyreal_engine::particles::Sprite {
+        mesh: pyreal_engine::scene::MeshId(0),
+        draws: Vec::new(),
+        mode: 0,
+        reach: 100.0,
+        tone: pyreal_engine::lamps::Tone::default(),
+        size: 1.0,
+        colour: glam::Vec3::new(1.0, 0.5, 0.1),
+        slender: false,
+        half: 1.0,
+        bound: 1.0,
+        fire: Some(glam::Vec3::new(1.0, 0.5, 0.1)),
+        glow: None,
+        soft: false,
+        beam: None,
+    };
+    // Its ground light, frame by frame: flying 0.5 s at 2 m/s, then stopped 0.6 s.
+    let run = |fade_out: bool, impact: bool| -> Vec<f32> {
+        let mut d = MotionDriver::new(Arc::clone(&assets));
+        assert!(d.set_setup(assets.setup(DataId(0x0200_0881)).expect("the setup")));
+        d.env.in_cell = true;
+        let mut p = Particles {
+            smoke: true,
+            fade_out,
+            ..Particles::default()
+        };
+        p.sprites.insert(WAVES[0].0, Some(sprite()));
+        p.sprites.insert(CARD, Some(sprite()));
+        let mut lights = Vec::new();
+        for k in 0..66 {
+            let t = f64::from(k) / 60.0;
+            let y = 40.0 + 2.0 * t.min(0.5);
+            #[allow(clippy::cast_possible_truncation)]
+            let frame = Frame::new(Vec3::new(30.0, y as f32, 12.0), Quat::IDENTITY);
+            if k == 30 && impact {
+                d.script_table = Some(DataId(0x3400_0005));
+                d.part_array.set_no_draw_internal(true);
+            }
+            d.env.position = Position::new(CellId(0x1134_0025), frame);
+            d.cur_time = ServerTime(1000.0 + t);
+            d.update_parts(&frame);
+            d.update_scripts();
+            d.update_particles(true);
+            p.clock = t;
+            p.external.clear();
+            p.glow_lamps.clear();
+            let none = (Vec::new(), Vec::new());
+            p.gather(
+                &d,
+                OUTSIDE,
+                glam::Vec3::ZERO,
+                glam::Vec3::new(30.0, 30.0, 14.0),
+                false,
+                false,
+                &none,
+            );
+            lights.push(p.glow_lamps.iter().map(|l| l.intensity).fold(0.0, f32::max));
+        }
+        lights
+    };
+    let faded = run(true, false);
+    assert!(
+        faded[10..30]
+            .iter()
+            .all(|&l| (l - LIGHT_INTENSITY).abs() < 1e-3),
+        "lit while it flies: {faded:?}"
+    );
+    #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+    let gone = 31 + (VANISH_SECONDS * 60.0).ceil() as usize;
+    let fading = &faded[32..gone - 1];
+    assert!(
+        fading.iter().all(|&l| l > 0.0 && l < LIGHT_INTENSITY)
+            && fading.windows(2).all(|w| w[1] <= w[0]),
+        "dims once it stops: {faded:?}"
+    );
+    assert!(
+        faded[gone + 1..].iter().all(|&l| l == 0.0),
+        "then out: {faded:?}"
+    );
+    let retail = run(false, false);
+    assert!(retail[10..30].iter().all(|&l| l > 0.0));
+    assert!(
+        retail[32..].iter().all(|&l| l == 0.0),
+        "setting off: at once: {retail:?}"
+    );
+    let hit = run(true, true);
+    assert!(
+        hit[32..].iter().all(|&l| l == 0.0),
+        "an impact of its own: at once: {hit:?}"
+    );
+}
+
+/// Every band a ring streams along its wave (a per-metre emitter held to its body, on any
+/// setup's default script) that is an arc is listed to be cut round, and nothing else is; each
+/// one cut round keeps its points between its arc's own inner and outer edges, its turns no
+/// wider than the step, and its picture places.
+#[test]
+fn every_ring_band_is_cut_round() {
+    use pyreal_animation::data::BIRTHRATE_PER_METER;
+    use pyreal_animation::hooks::HookKind;
+    use pyreal_assets::{Decode, GfxObj};
+    use pyreal_engine::spell_ring::{is_band, round_band, BANDS};
+    let store = Arc::new(pyreal_dat::testing::open_store_or_fail());
+    let assets = DatAnimAssets::new(Arc::clone(&store));
+    let mut streamed = std::collections::BTreeSet::new();
+    for id in store.ids_of(DbType::Setup) {
+        let Some(script) = assets.setup(id).and_then(|s| s.default_script) else {
+            continue;
+        };
+        for step in assets
+            .script(script)
+            .map(|s| s.steps.clone())
+            .unwrap_or_default()
+        {
+            if let HookKind::CreateParticle(c) = &step.hook.kind {
+                if let Some(e) = assets.emitter_info(c.emitter_info_id) {
+                    if e.emitter_type & BIRTHRATE_PER_METER != 0 && e.is_parent_local != 0 {
+                        streamed.insert(pyreal_engine::particles::sprite_of(&e).0);
+                    }
+                }
+            }
+        }
+    }
+    let mesh = |g: u32| {
+        let bytes = store.read_typed(DbType::GfxObj, DataId(g)).ok()?;
+        let o = GfxObj::decode_payload_in(store.era_of(DataId(g)), DataId(g), &bytes).ok()?;
+        Some(pyreal_engine::asset::mesh::gfxobj_mesh(&o))
+    };
+    let arcs: Vec<u32> = streamed
+        .iter()
+        .copied()
+        .filter(|&g| mesh(g).as_ref().and_then(round_band).is_some())
+        .collect();
+    assert_eq!(arcs, BANDS.to_vec(), "the ring bands");
+    assert!(!is_band(0x0100_116C), "Shock Wave's puff is flat");
+    for g in BANDS {
+        let m = mesh(g).expect("its mesh");
+        let r = round_band(&m).expect("an arc");
+        assert!(r.indices.len() > m.indices.len() * 10, "{g:#X}: cut finely");
+        assert!(
+            r.indices.len() < m.indices.len() * 80,
+            "{g:#X}: not too finely"
+        );
+        let flat =
+            |v: &pyreal_engine::asset::mesh::Vertex| glam::Vec2::new(v.position[0], v.position[1]);
+        let (u_lo, u_hi) = m.vertices.iter().fold((f32::MAX, f32::MIN), |(l, h), v| {
+            (l.min(v.uv[0]), h.max(v.uv[0]))
+        });
+        for v in &r.vertices {
+            assert!(
+                (u_lo - 1e-4..=u_hi + 1e-4).contains(&v.uv[0]),
+                "{g:#X}: {v:?}"
+            );
+            let near = m
+                .vertices
+                .iter()
+                .map(|o| flat(o).distance(flat(v)))
+                .fold(f32::MAX, f32::min);
+            assert!(near < 1.0, "{g:#X}: {v:?} wanders from the band");
+        }
+        let sub: usize = r.submeshes.iter().map(|s| s.index_count as usize).sum();
+        assert_eq!(sub, r.indices.len(), "{g:#X}: its surfaces cover it");
+        // Its edge (its picture's last row) turns a little at a time, where it had corners.
+        let edge = |m: &pyreal_engine::asset::mesh::MeshData| {
+            let top = m.vertices.iter().map(|v| v.uv[1]).fold(f32::MIN, f32::max);
+            let mut row: Vec<(f32, glam::Vec3)> = m
+                .vertices
+                .iter()
+                .filter(|v| (v.uv[1] - top).abs() < 1e-5)
+                .map(|v| (v.uv[0], glam::Vec3::from(v.position)))
+                .collect();
+            row.sort_by(|a, b| a.0.total_cmp(&b.0));
+            row.dedup_by(|a, b| (a.0 - b.0).abs() < 1e-4);
+            row.windows(3)
+                .map(|w| {
+                    let (a, b) = ((w[1].1 - w[0].1).normalize(), (w[2].1 - w[1].1).normalize());
+                    pyreal_primitives::num::math::acosf(a.dot(b).clamp(-1.0, 1.0))
+                })
+                .fold(0.0f32, f32::max)
+        };
+        let (was, now) = (edge(&m), edge(&r));
+        assert!(
+            was > 0.3 && now < 0.12,
+            "{g:#X}: its sharpest turn {was} became {now}"
+        );
+    }
+}
+
+/// A Ring of Fire's eight waves flying out draw one spinning ring round where they set off, at
+/// their distance, in place of their bands; with the enhanced looks off, their bands as retail.
+#[test]
+fn a_ring_casts_waves_draw_one_spinning_ring_in_place_of_their_bands() {
+    use pyreal_engine::spell_ring::{hoop_id, hoop_of, hoop_radius, CARD, HOOP_STEPS, WAVES};
+    use pyreal_primitives::num::math;
+    let store = Arc::new(pyreal_dat::testing::open_store_or_fail());
+    let assets: Arc<dyn AnimAssets> = Arc::new(DatAnimAssets::new(Arc::clone(&store)));
+    let sprite = || pyreal_engine::particles::Sprite {
+        mesh: pyreal_engine::scene::MeshId(0),
+        draws: Vec::new(),
+        mode: 0,
+        reach: 100.0,
+        tone: pyreal_engine::lamps::Tone::default(),
+        size: 1.0,
+        colour: glam::Vec3::new(1.0, 0.5, 0.1),
+        slender: false,
+        half: 1.0,
+        bound: 1.0,
+        fire: Some(glam::Vec3::new(1.0, 0.5, 0.1)),
+        glow: None,
+        soft: false,
+        beam: None,
+    };
+    let band = WAVES[0].0;
+    let centre = glam::Vec3::new(30.0, 40.0, 12.0);
+    let run = |smoke: bool| -> (Vec<(u32, glam::Affine3A)>, usize) {
+        let mut p = Particles {
+            smoke,
+            ..Particles::default()
+        };
+        for id in [band, CARD]
+            .into_iter()
+            .chain((0..HOOP_STEPS).filter_map(|k| hoop_id(band, k)))
+        {
+            p.sprites.insert(id, Some(sprite()));
+        }
+        let mut waves: Vec<(MotionDriver, glam::Vec3)> = (0..8u8)
+            .map(|k| {
+                let mut d = MotionDriver::new(Arc::clone(&assets));
+                assert!(d.set_setup(assets.setup(DataId(0x0200_0881)).expect("the setup")));
+                d.env.in_cell = true;
+                let a = f32::from(k) * std::f32::consts::FRAC_PI_4;
+                (d, glam::Vec3::new(math::cosf(a), math::sinf(a), 0.0))
+            })
+            .collect();
+        let mut drawn = Vec::new();
+        let mut bands = 0;
+        for k in 0..40 {
+            let t = f64::from(k) / 60.0;
+            p.clock = t;
+            #[allow(clippy::cast_possible_truncation)]
+            let out = 1.0 + 2.0 * t as f32;
+            for (d, way) in &mut waves {
+                let at = centre + *way * out;
+                let frame = Frame::new(Vec3::new(at.x, at.y, at.z), Quat::IDENTITY);
+                d.env.position = Position::new(CellId(0x1134_0025), frame);
+                d.cur_time = ServerTime(1000.0 + t);
+                d.update_parts(&frame);
+                d.update_scripts();
+                d.update_particles(true);
+                let none = (Vec::new(), Vec::new());
+                p.gather(
+                    d,
+                    OUTSIDE,
+                    glam::Vec3::ZERO,
+                    centre + glam::Vec3::new(0.0, -12.0, 6.0),
+                    false,
+                    false,
+                    &none,
+                );
+            }
+            bands = p.external.iter().filter(|d| d.sprite == band).count();
+            p.collect(centre + glam::Vec3::new(0.0, -12.0, 6.0), &[], |_| true);
+            drawn = p
+                .drawn
+                .iter()
+                .filter(|d| hoop_of(d.sprite).is_some())
+                .map(|d| (d.sprite, d.transform))
+                .collect();
+            bands += p.drawn.iter().filter(|d| d.sprite == band).count();
+        }
+        (drawn, bands)
+    };
+    let (hoops, bands) = run(true);
+    assert_eq!(bands, 0, "its bands are drawn round its ring");
+    assert!(!hoops.is_empty(), "its ring is drawn");
+    // Its ring stands where they set off, as far out as they are, its echoes inside it.
+    let out = |(id, t): &(u32, glam::Affine3A)| {
+        hoop_radius(hoop_of(*id).expect("a hoop").1) * t.matrix3.x_axis.length()
+    };
+    for h in &hoops {
+        assert!(
+            glam::Vec3::from(h.1.translation).distance(centre) < 0.05,
+            "{h:?}"
+        );
+    }
+    let most = hoops.iter().map(out).fold(0.0, f32::max);
+    assert!(
+        (most - (1.0 + 2.0 * 39.0 / 60.0)).abs() < 0.05,
+        "{most} m out"
+    );
+    assert!(hoops.len() > 4, "with its echoes");
+    let (hoops, bands) = run(false);
+    assert!(
+        hoops.is_empty() && bands > 0,
+        "as retail with the enhanced looks off"
+    );
+}
+
+/// Searing Disc II's acid strikes flying out all round draw as the Acid Ring's spinning ring, their
+/// trails of puffs left out; one strike alone draws its puffs as retail.
+#[test]
+fn acid_strikes_cast_all_round_draw_as_the_acid_ring() {
+    use pyreal_engine::spell_ring::{band_of, hoop_id, hoop_of, Ring, CARD, HOOP_STEPS, STRIKES};
+    use pyreal_primitives::num::math;
+    let store = Arc::new(pyreal_dat::testing::open_store_or_fail());
+    let assets: Arc<dyn AnimAssets> = Arc::new(DatAnimAssets::new(Arc::clone(&store)));
+    let sprite = || pyreal_engine::particles::Sprite {
+        mesh: pyreal_engine::scene::MeshId(0),
+        draws: Vec::new(),
+        mode: 0,
+        reach: 100.0,
+        tone: pyreal_engine::lamps::Tone::default(),
+        size: 1.0,
+        colour: glam::Vec3::new(0.3, 1.0, 0.3),
+        slender: false,
+        half: 1.0,
+        bound: 1.0,
+        fire: None,
+        glow: None,
+        soft: false,
+        beam: None,
+    };
+    let (band, puff) = (band_of(Ring::Acid), STRIKES[0].0);
+    let centre = glam::Vec3::new(30.0, 40.0, 12.0);
+    let eye = centre + glam::Vec3::new(0.0, -12.0, 6.0);
+    let run = |n: u8| -> (Vec<u32>, usize) {
+        let mut p = Particles {
+            smoke: true,
+            ..Particles::default()
+        };
+        for id in [band, puff, CARD, pyreal_engine::spell_acid::ACID[0]]
+            .into_iter()
+            .chain((0..HOOP_STEPS).filter_map(|k| hoop_id(band, k)))
+        {
+            p.sprites.insert(id, Some(sprite()));
+        }
+        let mut strikes: Vec<(MotionDriver, glam::Vec3)> = (0..n)
+            .map(|k| {
+                let mut d = MotionDriver::new(Arc::clone(&assets));
+                assert!(d.set_setup(assets.setup(DataId(0x0200_040D)).expect("the setup")));
+                d.env.in_cell = true;
+                assert!(d.play_script_id(DataId(0x3300_08B8)), "its launch");
+                let a = f32::from(k) * std::f32::consts::TAU / f32::from(n);
+                (d, glam::Vec3::new(math::cosf(a), math::sinf(a), 0.0))
+            })
+            .collect();
+        let (mut hoops, mut puffs) = (Vec::new(), 0);
+        for k in 0..40 {
+            let t = f64::from(k) / 60.0;
+            p.clock = t;
+            #[allow(clippy::cast_possible_truncation)]
+            let out = 1.0 + 4.0 * t as f32;
+            for (d, way) in &mut strikes {
+                let at = centre + *way * out;
+                let frame = Frame::new(Vec3::new(at.x, at.y, at.z), Quat::IDENTITY);
+                d.env.position = Position::new(CellId(0x1134_0025), frame);
+                d.cur_time = ServerTime(1000.0 + t);
+                d.update_parts(&frame);
+                d.update_scripts();
+                d.update_particles(true);
+                let none = (Vec::new(), Vec::new());
+                p.gather(d, OUTSIDE, glam::Vec3::ZERO, eye, false, false, &none);
+            }
+            puffs = p.external.iter().filter(|d| d.sprite == puff).count();
+            p.collect(eye, &[], |_| true);
+            puffs += p.drawn.iter().filter(|d| d.sprite == puff).count();
+            hoops = p
+                .drawn
+                .iter()
+                .filter_map(|d| hoop_of(d.sprite))
+                .map(|h| h.0)
+                .collect();
+        }
+        (hoops, puffs)
+    };
+    let (hoops, puffs) = run(9);
+    assert!(
+        hoops.len() > 4 && hoops.iter().all(|&b| b == band),
+        "{hoops:?}"
+    );
+    assert_eq!(puffs, 0, "its trails are drawn as its ring");
+    let (hoops, puffs) = run(1);
+    assert!(
+        hoops.is_empty() && puffs > 0,
+        "one strike is drawn as retail"
+    );
+}
+
+/// Every ring band laid round a whole hoop at every step: closed all the way round, at its
+/// step's radius, two-sided, and standing as a wall.
+#[test]
+fn every_ring_band_makes_a_whole_hoop() {
+    use pyreal_assets::{Decode, GfxObj};
+    use pyreal_engine::asset::mesh::Sides;
+    use pyreal_engine::spell_ring::{hoop, hoop_id, hoop_of, hoop_radius, BANDS, HOOP_STEPS};
+    use pyreal_primitives::num::math;
+    let store = Arc::new(pyreal_dat::testing::open_store_or_fail());
+    for g in BANDS {
+        let bytes = store
+            .read_typed(DbType::GfxObj, DataId(g))
+            .expect("its mesh");
+        let o =
+            GfxObj::decode_payload_in(store.era_of(DataId(g)), DataId(g), &bytes).expect("a mesh");
+        let band = pyreal_engine::asset::mesh::gfxobj_mesh(&o);
+        for step in 0..HOOP_STEPS {
+            let id = hoop_id(g, step).expect("a band's hoop");
+            assert_eq!(hoop_of(id), Some((g, step)));
+            let r = hoop_radius(step);
+            let h = hoop(&band, r).unwrap_or_else(|| panic!("{g:#X} step {step}: a hoop"));
+            assert!(
+                h.submeshes.iter().all(|s| s.sides == Sides::Both),
+                "{g:#X}: two-sided"
+            );
+            // Seen from above, its points lie all the way round, near its radius.
+            let mut turns: Vec<f32> = h
+                .vertices
+                .iter()
+                .map(|v| math::atan2f(v.position[1], v.position[0]))
+                .collect();
+            turns.sort_by(f32::total_cmp);
+            let gap = turns.windows(2).map(|w| w[1] - w[0]).fold(
+                turns[0] + std::f32::consts::TAU - turns[turns.len() - 1],
+                f32::max,
+            );
+            assert!(gap < 0.1, "{g:#X} step {step}: a gap of {gap} round it");
+            for v in &h.vertices {
+                let d = math::hypotf(v.position[0], v.position[1]);
+                assert!((d - r).abs() < 1.5, "{g:#X} step {step}: {d} m out of {r}");
+            }
+            let (lo, hi) = h.vertices.iter().fold((f32::MAX, f32::MIN), |(l, x), v| {
+                (l.min(v.position[2]), x.max(v.position[2]))
+            });
+            assert!(hi - lo > 0.4, "{g:#X}: stands {} m tall", hi - lo);
+        }
+    }
+}
+
+/// A dungeon's mist puff (0x3200013A, born three quarters clear and thinning to nothing) fades in
+/// from nothing rather than appearing whole, and over its life it is as thick as retail draws it.
+#[test]
+fn a_mists_puff_fades_in_and_is_as_thick_as_retails() {
+    use pyreal_engine::particles::veil_rise;
+    let store = Arc::new(pyreal_dat::testing::open_store_or_fail());
+    let assets = DatAnimAssets::new(Arc::clone(&store));
+    let e = assets.emitter_info(DataId(0x3200_013A)).expect("the mist");
+    let retail = |t: f32| 1.0 - (e.start_trans + (e.final_trans - e.start_trans) * t);
+    assert_eq!(veil_rise(0.0), 0.0, "nothing at its birth");
+    let steps = 1000;
+    let (mut ours, mut theirs, mut last, mut jump) = (0.0, 0.0, 0.0_f32, 0.0_f32);
+    for k in 0..=steps {
+        #[allow(clippy::cast_precision_loss)]
+        let t = k as f32 / steps as f32;
+        let a = retail(t) * veil_rise(t);
+        jump = jump.max((a - last).abs());
+        last = a;
+        ours += a;
+        theirs += retail(t);
+    }
+    assert!(
+        (ours / theirs - 1.0).abs() < 0.02,
+        "{ours} against {theirs}"
+    );
+    assert!(jump < 0.002, "no step in a frame of its life: {jump}");
+}
+
+/// A body of fire lights round it, and brings no lamp once the pack's own lights for its object
+/// stand for its light (a crafting forge's coals).
+#[test]
+fn a_fire_the_pack_lights_brings_no_lamp_of_its_own() {
+    use pyreal_engine::body_fire;
+    use pyreal_engine::flames::examine;
+    let store = pyreal_dat::testing::open_store_or_fail();
+    let s = examine(&store, DataId(0x0200_034D))[0];
+    let mut fire = body_fire::hearth(&s, &glam::Affine3A::IDENTITY, 3, 7, 42, 12.0);
+    fire.hearth = None;
+    let lamps = |f: &body_fire::BodyFire| {
+        body_fire::frame(
+            std::slice::from_ref(f),
+            &[],
+            glam::Vec3::new(0.0, -4.0, 1.0),
+            |_| true,
+            64,
+        )
+        .1
+        .len()
+    };
+    assert_eq!(lamps(&fire), 1, "its own lamp");
+    fire.unlit = true;
+    assert_eq!(lamps(&fire), 0, "the pack's lights stand for it");
 }

@@ -55,6 +55,9 @@ pub struct Sprite {
     pub slender: bool,
     /// Its picture's half width over the particle's scale, metres.
     pub half: f32,
+    /// Its mesh's farthest point from the particle, over its scale, metres (a sky dome's is a
+    /// kilometre): how far past the view's sides a particle may stand and still show.
+    pub bound: f32,
     /// The colour of the flame it draws, if it is one ([`crate::body_fire`]).
     pub fire: Option<Vec3>,
     /// It pictures light, a ball or a star, which a creature's particle is drawn as ([`Look::Glow`]).
@@ -62,6 +65,8 @@ pub struct Sprite {
     /// Its picture's alpha never falls to nought at its edge (a cloud's), so many of it show
     /// faint squares: the picture loses that floor and its card fades at its rim ([`soft_edge`]).
     pub soft: bool,
+    /// It is a rod of light, drawn as a beam where its emitter holds it still ([`crate::beams`]).
+    pub beam: Option<crate::beams::Beam>,
 }
 
 impl Sprite {
@@ -161,6 +166,10 @@ pub enum Look {
     Haze {
         kind: u8,
     },
+    /// A rod of light drawn as a beam ([`crate::beams`]).
+    Beam,
+    /// A veil of mist ([`is_veil`]): its pictures, added at retail's strength.
+    Veil,
 }
 
 /// A spell's heat in `colour` at `strength` (0 to 1) ([`Look::Heat`]).
@@ -284,6 +293,8 @@ pub struct Particles {
     /// The dats as the animation code reads them; `None` leaves the world without particles.
     pub assets: Option<Arc<dyn AnimAssets>>,
     pub hosts: Vec<Host>,
+    /// The emitters an art pack's ambience stands in for, which are not drawn.
+    pub replaced: Vec<DataId>,
     /// Each emitter picture, by graphics object id (`None`: it draws nothing).
     // ORDER-OK: looked up by id, never iterated.
     pub sprites: HashMap<u32, Option<Sprite>>,
@@ -319,9 +330,23 @@ pub struct Particles {
     /// How the object being gathered comes into view or goes ([`crate::appear`]): its particles'
     /// and lamps' share, and a portal's width.
     pub show: crate::appear::Show,
+    /// The colour the object being gathered gives its smoke, fire and glow in place of their own
+    /// (a brew's turning through the rainbow), if any.
+    pub colour: Option<Vec3>,
+    /// The object being gathered is lit by the pack's own lights, which stand in for the glow its
+    /// particles carry.
+    pub own_lights: bool,
+    /// Those colours by the body they were gathered for: this frame's so far, and those drawn.
+    // ORDER-OK: looked up by body, never iterated.
+    pub coloured: HashMap<u32, Vec3>,
+    // ORDER-OK: looked up by body, never iterated.
+    pub coloured_drawn: HashMap<u32, Vec3>,
     /// Whether the lighthouses' beacons are drawn as a magical white light ([`crate::beacons`]);
     /// off, as retail's added pictures.
     pub beacons: bool,
+    /// Whether rods of light are drawn as beams that light what is round them ([`crate::beams`]);
+    /// off, as retail's faint rods.
+    pub beams: bool,
     /// Whether waterfalls are drawn as falling sheets of water ([`crate::falls`]); off, as
     /// retail's cards.
     pub falls: bool,
@@ -377,6 +402,18 @@ pub struct Particles {
     pub embers_at: f64,
     /// Each bolt's core as last gathered (by body) and when, which gives its speed.
     pub heads: HashMap<u32, (Vec3, f64)>,
+    /// Each ring spell's wave as it last flew (by body), to fade its dressing out once it ends.
+    pub waves: HashMap<u32, crate::spell_ring::Wave>,
+    /// Whether a ring spell's waves are drawn as one spinning ring ([`crate::spell_ring::hoop`])
+    /// in place of their bands; this frame's waves, and each wave's ring (by body) as last drawn.
+    pub hoops: bool,
+    pub pieces: Vec<crate::spell_ring::Piece>,
+    pub rounds: HashMap<u32, crate::spell_ring::Round>,
+    /// Strikes drawn as a ring, by body, and when last gathered: their trails stay left out.
+    pub ringed: HashMap<u32, f64>,
+    /// A spell's own dressing fades out as its piece ends ([`crate::appear::calming`]) and
+    /// a ghost's particles fade at its end; off, they go at once as retail's do.
+    pub fade_out: bool,
     /// The lamps the creatures gathered since the last frame carry, each where its light is
     /// ([`crate::glow`]); lit and emptied by the frame.
     pub glow_lamps: Vec<crate::lamps::Lamp>,
@@ -417,6 +454,7 @@ impl Default for Particles {
         Self {
             assets: None,
             hosts: Vec::new(),
+            replaced: Vec::new(),
             sprites: HashMap::new(),
             on: true,
             skip_light_sprites: false,
@@ -432,7 +470,12 @@ impl Default for Particles {
             wind: Vec3::ZERO,
             portals: true,
             show: crate::appear::Show::Whole,
+            colour: None,
+            own_lights: false,
+            coloured: HashMap::new(),
+            coloured_drawn: HashMap::new(),
             beacons: true,
+            beams: true,
             falls: true,
             fountains: false,
             air: crate::gates::Air::default(),
@@ -457,6 +500,12 @@ impl Default for Particles {
             shed: HashMap::new(),
             embers_at: 0.0,
             heads: HashMap::new(),
+            waves: HashMap::new(),
+            hoops: true,
+            pieces: Vec::new(),
+            rounds: HashMap::new(),
+            ringed: HashMap::new(),
+            fade_out: true,
             glow_lamps: Vec::new(),
             tints: HashMap::new(),
             roles: crate::roles::Roles::new(),
@@ -565,6 +614,64 @@ pub fn is_mist(e: &pyreal_animation::data::ParticleEmitterInfo) -> bool {
         && e.start_scale.max(e.final_scale) >= 2.0
 }
 
+/// Whether an emitter of a grey picture that adds its light makes a veil of mist: a standing stream
+/// of wide puffs ([`is_mist`]) not lying flat, that spread and fade as they age (a dungeon's mist
+/// 0x3200013A).
+#[must_use]
+pub fn is_veil(
+    tone: crate::lamps::Tone,
+    additive: bool,
+    e: &pyreal_animation::data::ParticleEmitterInfo,
+) -> bool {
+    tone.grey
+        && !tone.flat
+        && additive
+        && is_mist(e)
+        && e.final_scale >= e.start_scale
+        && e.final_trans > e.start_trans
+}
+
+/// Whether a placed object's emitter of picture `gfx` is drawn as a veil ([`is_veil`]) and not
+/// as a volume ([`crate::puffs::placed_kind`]).
+#[must_use]
+pub fn placed_veil(
+    store: &RetailDatStore,
+    gfx: DataId,
+    e: &pyreal_animation::data::ParticleEmitterInfo,
+) -> bool {
+    let additive =
+        crate::lamps::decode::<pyreal_assets::GfxObj>(store, pyreal_dat::DbType::GfxObj, gfx)
+            .is_some_and(|g| {
+                g.surfaces.iter().any(|s| {
+                    crate::lamps::decode::<pyreal_assets::Surface>(
+                        store,
+                        pyreal_dat::DbType::Surface,
+                        *s,
+                    )
+                    .is_some_and(|s| s.surface_type & 0x1_0000 != 0)
+                })
+            });
+    crate::puffs::placed_kind(store, gfx, e).is_none()
+        && is_veil(crate::lamps::tone(store, gfx), additive, e)
+}
+
+/// The share of a veil's puff's life over which it fades in, and what its strength is raised by
+/// so that it is as thick over its life as retail's, born whole and thinning (the mean of
+/// `(1 - t)` over the mean of `(1 - t)` faded in).
+const VEIL_RISE: f32 = 0.3;
+const VEIL_GAIN: f32 = 0.5 / (0.5 - VEIL_RISE * 0.5 + VEIL_RISE * VEIL_RISE * 0.15);
+
+/// How much of a veil's puff is drawn at `age` (0 to 1 of its life): none at its birth, rising
+/// over [`VEIL_RISE`] of its life, so a wide puff does not appear in a frame.
+#[must_use]
+pub fn veil_rise(age: f32) -> f32 {
+    let x = (age / VEIL_RISE).clamp(0.0, 1.0);
+    x * x * (3.0 - 2.0 * x) * VEIL_GAIN
+}
+
+/// The flag bit a veil's particle carries (its seed's top bit, `particles.wgsl`'s `VEIL`).
+const VEIL_FLAG: u32 = 1 << 29;
+
 /// How an emitter's particles are drawn, smoke and mist being on (`shaped`).
 #[must_use]
 pub fn look_of(
@@ -581,6 +688,8 @@ pub fn look_of(
         Look::Mist
     } else if t.grey && !sprite.additive() && is_smoke(e) {
         Look::Smoke
+    } else if is_veil(t, sprite.additive(), e) && sprite.fire.is_none() {
+        Look::Veil
     } else {
         Look::Picture
     }
@@ -619,12 +728,14 @@ fn shape(
     match look {
         Look::Picture => (affine(&p.frame, p.scale), 0.0, Vec3::ZERO),
         Look::Glow(_)
+        | Look::Veil
         | Look::Flake(_)
         | Look::Fire
         | Look::Beacon(_)
         | Look::Spark { .. }
         | Look::Heat { .. }
-        | Look::Haze { .. } => (affine(&p.frame, p.scale), t, Vec3::ZERO),
+        | Look::Haze { .. }
+        | Look::Beam => (affine(&p.frame, p.scale), t, Vec3::ZERO),
         Look::Smoke => {
             let (drift, scale, age) = smoke_of(p, wind);
             let mut a = affine(&p.frame, scale);
@@ -1010,17 +1121,46 @@ impl Particles {
         held: bool,
         pools: &crate::fountains::Pools,
     ) {
-        let (drawn, lamps) = (self.external.len(), self.glow_lamps.len());
+        let (drawn, lamps, pieces, fires) = (
+            self.external.len(),
+            self.glow_lamps.len(),
+            self.pieces.len(),
+            self.fires.len(),
+        );
         self.gather_whole(driver, cell, offset, eye, shadow, held, pools);
         let (shown, light) = (self.show.shown(), self.show.light());
         if shown < 1.0 {
             for d in &mut self.external[drawn..] {
                 d.alpha *= shown;
+                // A mote's alpha rides in its word ([`crate::gates::mote_word`]).
+                if d.look == Look::Mote {
+                    d.seed = crate::gates::faded_mote_word(d.seed, shown);
+                }
+            }
+            for p in &mut self.pieces[pieces..] {
+                p.shows *= shown;
             }
         }
         if light < 1.0 {
             for l in &mut self.glow_lamps[lamps..] {
                 crate::appear::dim(l, light);
+            }
+        }
+        if self.own_lights {
+            self.glow_lamps.truncate(lamps);
+            for f in &mut self.fires[fires..] {
+                f.unlit = true;
+            }
+        }
+        if let Some(c) = self.colour {
+            for d in &self.external[drawn..] {
+                self.coloured.insert(d.group, c);
+            }
+            for f in &mut self.fires[fires..] {
+                f.colour = crate::pack::flame_of(c);
+            }
+            for l in &mut self.glow_lamps[lamps..] {
+                l.colour = c;
             }
         }
     }
@@ -1066,12 +1206,29 @@ impl Particles {
         // A ring spell's wave keeps retail's bubbles where its bolt's launch plays on it
         // ([`crate::spell_ring::keeps_bubbles`]).
         let ring = crate::spell_ring::on_ring(driver.particles.iter().map(|e| &*e.info));
+        #[allow(clippy::cast_possible_truncation)] // a body's seed
+        let seed = std::ptr::from_ref(driver) as usize as u32;
+        let ringed = self.hoops && self.ringed.contains_key(&seed);
+        if ringed {
+            self.ringed.insert(seed, self.clock);
+        }
         // A fountain's jets drawn as water have no other role: no cards, no fire, no lamp.
         let roles: Vec<Option<Role>> = driver
             .particles
             .iter()
             .map(|e| {
                 if jetted && crate::fountains::drawn_for(driver, &e.info) {
+                    None
+                } else if self.smoke
+                    && self.hoops
+                    && crate::spell_ring::streamed_band(sprite_of(&e.info).0, &e.info)
+                {
+                    // A ring's band is drawn round its cast's ring ([`Self::hoops`]).
+                    None
+                } else if self.smoke
+                    && ringed
+                    && crate::spell_ring::strike(sprite_of(&e.info).0, &e.info).is_some()
+                {
                     None
                 } else {
                     self.role(e)
@@ -1174,6 +1331,7 @@ impl Particles {
                 Role::Blob(b) => Look::Blob(b),
                 Role::Volume(k) => Look::Puff(k),
                 Role::Glow(g) if !eyes => Look::Glow(g),
+                Role::Beam if self.beams => Look::Beam,
                 _ => look_of(sprite, &e.info, self.smoke),
             };
             let look = match (tint, crate::sparks::mote(id)) {
@@ -1224,11 +1382,33 @@ impl Particles {
                 }
                 transform.translation += glam::Vec3A::from(offset);
                 let mut alpha = (1.0 - p.translucency).clamp(0.0, 1.0) * glow;
+                // A beam's strength, and its light along it ([`crate::beams`]).
+                if let (Look::Beam, Some(b)) = (look, sprite.beam) {
+                    alpha = crate::beams::strength(alpha, 1.0 - e.info.start_trans);
+                    let axis = Vec3::from(transform.matrix3.x_axis) * b.half;
+                    let mid = Vec3::from(transform.translation);
+                    self.glow_lamps.extend(crate::beams::lamp(
+                        mid - axis,
+                        mid + axis,
+                        b.colour,
+                        alpha,
+                        cell,
+                    ));
+                }
+                #[allow(clippy::cast_possible_truncation)] // a particle's first second
+                let age = if look == Look::Beam {
+                    (p.lifetime as f32).clamp(0.0, 1.0)
+                } else {
+                    age
+                };
                 if smoke {
                     let grown = sprite.size * crate::puffs::stride_reach(stride);
                     transform.matrix3 *= grown;
                     transform.matrix3.y_axis.z = e.info.start_scale.max(e.info.final_scale) * grown;
                     alpha *= crate::puffs::smoke_swell(age);
+                }
+                if look == Look::Veil {
+                    alpha = (alpha * veil_rise(age)).min(1.0);
                 }
                 // A scaled body's liquid grows with it, so its balls still meet; a spell's acid keeps
                 // its bubbles' size whatever its glob is grown to, as retail's bubbles do.
@@ -1364,6 +1544,16 @@ impl Particles {
         let started = std::time::Instant::now();
         self.drawn.clear();
         self.live = 0;
+        let replaced: Vec<Arc<pyreal_animation::data::ParticleEmitterInfo>> = self
+            .assets
+            .as_ref()
+            .map(|a| {
+                self.replaced
+                    .iter()
+                    .filter_map(|&e| a.emitter_info(e))
+                    .collect()
+            })
+            .unwrap_or_default();
         for (host, h) in self.hosts.iter().enumerate() {
             if !seen(h.cell) {
                 continue;
@@ -1421,6 +1611,9 @@ impl Particles {
                 let Some(Some(sprite)) = self.sprites.get(&id) else {
                     continue;
                 };
+                if replaced.iter().any(|r| **r == *e.info) {
+                    continue;
+                }
                 if is_snowfall(&e.info)
                     || self.fountains && crate::fountains::drawn_for(&h.driver, &e.info)
                 {
@@ -1452,8 +1645,13 @@ impl Particles {
                 {
                     continue;
                 }
+                let beam = sprite
+                    .beam
+                    .filter(|_| self.beams && crate::beams::still(&e.info));
                 let look = if fire {
                     Look::Fire
+                } else if beam.is_some() {
+                    Look::Beam
                 } else if h.beacon.is_some() && self.beacons {
                     Look::Beacon(crate::beacons::WISP)
                 } else if h.beacon.is_some() {
@@ -1464,7 +1662,7 @@ impl Particles {
                         .map_or_else(|| look_of(sprite, &e.info, self.smoke), Look::Blob)
                 };
                 let spray = jet
-                    && look == Look::Picture
+                    && matches!(look, Look::Picture | Look::Veil)
                     && crate::puffs::is_spray(sprite.tone, sprite.additive(), &e.info);
                 let look = if spray {
                     Look::Puff(crate::puffs::STEAM)
@@ -1538,21 +1736,53 @@ impl Particles {
                     }
                     let at = Vec3::new(o.x, o.y, o.z) + drift;
                     let distance = at.distance(eye);
+                    // A beam lights what is round it, seen or not.
+                    let lit = beam.map(|b| {
+                        let strength =
+                            crate::beams::strength(1.0 - p.translucency, 1.0 - e.info.start_trans);
+                        let axis = Vec3::from(transform.matrix3.x_axis) * b.half;
+                        self.glow_lamps.extend(crate::beams::lamp(
+                            at - axis,
+                            at + axis,
+                            b.colour,
+                            strength,
+                            h.cell,
+                        ));
+                        (strength, axis.length())
+                    });
                     if distance / p.scale > sprite.reach * self.detail {
                         continue;
                     }
-                    let r = transform.matrix3.x_axis.length() * 2.0;
-                    if planes.iter().any(|q| q.truncate().dot(at) + q.w < -r) {
+                    // A beam reaches half its length from its centre; anything else, its picture's bound.
+                    let seen = lit.map_or_else(
+                        || in_view(planes, at, transform.matrix3.x_axis.length(), sprite.bound),
+                        |l| {
+                            planes
+                                .iter()
+                                .all(|q| q.truncate().dot(at) + q.w >= -(l.1 + 1.0))
+                        },
+                    );
+                    if !seen {
                         continue;
                     }
-                    let mut alpha = (1.0 - p.translucency).clamp(0.0, 1.0) * glow;
-                    // A placed vent's or jet's steam is as thick as retail draws its puffs.
+                    let mut alpha =
+                        lit.map_or((1.0 - p.translucency).clamp(0.0, 1.0) * glow, |l| l.0);
+                    // A beam's age is its first second, which its shot along its length takes.
+                    #[allow(clippy::cast_possible_truncation)] // a particle's first second
+                    let age = if lit.is_some() {
+                        (p.lifetime as f32).clamp(0.0, 1.0)
+                    } else {
+                        age
+                    };
+                    // A placed vent's, pool's or jet's steam is as thick as retail draws its puffs.
                     if look == Look::Puff(crate::puffs::STEAM) {
                         alpha = crate::puffs::placed_alpha(&e.info, alpha, age, spray);
                         // A jet's and its spray's balls are wider, and how thick each is beside
                         // its strength rides in its last empty entry.
                         if jet_puff || spray {
                             transform.matrix3.x_axis.x *= crate::puffs::JET_REACH;
+                        } else if crate::puffs::is_pool(&e.info) {
+                            transform.matrix3.x_axis.x *= crate::puffs::POOL_REACH;
                         }
                         if jet_puff {
                             transform.matrix3.y_axis.z = crate::puffs::jet_share(age);
@@ -1576,6 +1806,10 @@ impl Particles {
                     if look == Look::Puff(crate::puffs::GAS) && crate::puffs::gas_pools(&e.info) {
                         transform.matrix3.y_axis.z = 1.0;
                     }
+                    // A veil's puff fades in rather than appearing whole.
+                    if look == Look::Veil {
+                        alpha = (alpha * veil_rise(age)).min(1.0);
+                    }
                     self.drawn.push(Drawn {
                         sprite: id,
                         transform,
@@ -1591,6 +1825,7 @@ impl Particles {
                 }
             }
         }
+        self.hoops(eye, planes);
         self.drip(eye);
         self.embers(eye);
         for d in std::mem::take(&mut self.external) {
@@ -1610,6 +1845,7 @@ impl Particles {
         });
         self.drawn.truncate(MAX_PARTICLES);
         self.gathered = 0;
+        self.coloured_drawn = std::mem::take(&mut self.coloured);
         // Liquid and vapour are drawn as balls with the ice, each body's run together: last in the
         // list, the vapour's bodies far to near.
         let (balls, rest): (Vec<Drawn>, Vec<Drawn>) = self
@@ -1691,14 +1927,14 @@ impl Particles {
             let id = self.drawn[k].sprite;
             let mist = laid(self.drawn[k].look);
             // A spell's heat is light, added whatever its card's picture draws as.
-            let heat = matches!(self.drawn[k].look, Look::Heat { .. });
+            let heat = matches!(self.drawn[k].look, Look::Heat { .. } | Look::Beam);
             // Dust draws no picture: a run of motes is one draw, whatever their pictures.
             let dust = self.drawn[k].look == Look::Mote;
             let mut end = k + 1;
             while end < liquid
                 && (self.drawn[end].sprite == id || dust && self.drawn[end].look == Look::Mote)
                 && laid(self.drawn[end].look) == mist
-                && matches!(self.drawn[end].look, Look::Heat { .. }) == heat
+                && matches!(self.drawn[end].look, Look::Heat { .. } | Look::Beam) == heat
             {
                 end += 1;
             }
@@ -1910,7 +2146,10 @@ impl Particles {
                 continue;
             };
             // A ring's wave is dressed along its front ([`Self::spell_ring`]).
-            if (!stream && !burst) || crate::spell_ring::wave(id, &e.info).is_some() {
+            if (!stream && !burst)
+                || crate::spell_ring::wave(id, &e.info).is_some()
+                || self.hoops && crate::spell_ring::streamed_band(id, &e.info)
+            {
                 continue;
             }
             let fire = fire / fire.max_element().max(1e-6);
@@ -2484,7 +2723,8 @@ impl Particles {
     }
 
     /// A ring spell's wave on `driver` dressed as its bolt along its front ([`crate::spell_ring`]),
-    /// its arcs held to it at `stands`.
+    /// its arcs held to it at `stands`; and gathered with its cast, whose ring its dressing
+    /// lies along and spins with ([`Self::hoops`]).
     #[allow(clippy::too_many_lines)]
     fn spell_ring(&mut self, driver: &MotionDriver, cell: u32, eye: Vec3, stands: Vec3) {
         use crate::spell_ring as sr;
@@ -2492,215 +2732,500 @@ impl Particles {
         let body = std::ptr::from_ref(driver) as usize;
         #[allow(clippy::cast_possible_truncation)] // a body's seed
         let seed = body as u32;
-        for e in driver.particles.iter() {
+        // Its wave: a ring's band streamed along it, Shock Wave's puff, or a strike's trail.
+        let Some(e) = driver.particles.iter().find(|e| {
             let id = sprite_of(&e.info).0;
-            let Some(ring) = sr::wave(id, &e.info) else {
-                continue;
-            };
-            let (Some(Some(sprite)), Some(Some(card))) =
-                (self.sprites.get(&id), self.sprites.get(&sr::CARD))
-            else {
-                continue;
-            };
-            // Its band rides the wave's body; its emitter's origin trails behind it.
-            let head = stands;
-            let mut speed = Vec3::ZERO;
-            if let Some(&(was, then)) = self.heads.get(&seed) {
-                #[allow(clippy::cast_possible_truncation)] // a frame's seconds
-                let dt = (self.clock - then) as f32;
-                if dt > 1e-4 && dt < 0.25 {
-                    speed = (head - was) / dt;
-                }
+            sr::wave(id, &e.info).is_some()
+                || sr::streamed_band(id, &e.info)
+                || self.hoops && sr::strike(id, &e.info).is_some()
+        }) else {
+            return;
+        };
+        let picture = sprite_of(&e.info).0;
+        // A strike dresses as its ring, with that ring's band, once its cast rings round.
+        let struck = sr::strike(picture, &e.info).filter(|_| self.hoops);
+        let ring = sr::wave(picture, &e.info).or(struck);
+        let id = struck.map_or(picture, sr::band_of);
+        let band =
+            (self.hoops && (struck.is_some() || sr::streamed_band(picture, &e.info))).then_some(id);
+        // Its band rides the wave's body; its emitter's origin trails behind it.
+        let head = stands;
+        let mut speed = Vec3::ZERO;
+        if let Some(&(was, then)) = self.heads.get(&seed) {
+            #[allow(clippy::cast_possible_truncation)] // a frame's seconds
+            let dt = (self.clock - then) as f32;
+            if dt > 1e-4 && dt < 0.25 {
+                speed = (head - was) / dt;
             }
-            self.heads.insert(seed, (head, self.clock));
-            if speed.length() < 0.5 {
-                continue;
+        }
+        self.heads.insert(seed, (head, self.clock));
+        // Once it stops, its band ends or it goes, what it wears fades out where it was
+        // heading, unless its impact stands for its going.
+        let moving = speed.length() >= 0.5 && !e.stopped;
+        let shows = if moving {
+            let clock = self.clock;
+            let w = self.waves.entry(seed).or_insert(sr::Wave {
+                speed,
+                calm: None,
+                seen: clock,
+                from: head,
+                born: clock,
+            });
+            (w.speed, w.calm, w.seen) = (speed, None, clock);
+            1.0
+        } else {
+            let fades = self.fade_out && !crate::appear::ended_in_impact(driver);
+            let Some(w) = self.waves.get_mut(&seed).filter(|_| fades) else {
+                return;
+            };
+            w.seen = self.clock;
+            speed = w.speed;
+            let since = *w.calm.get_or_insert(self.clock);
+            #[allow(clippy::cast_possible_truncation)] // seconds of a fade
+            let shows = crate::appear::calming((self.clock - since) as f32);
+            if shows <= 0.0 {
+                return;
             }
-            // Its glows, embers and motes are drawn on a card: its band is a curved mesh.
-            let half = card.half.max(1e-3);
-            let colour = sr::light(ring, sprite.fire.unwrap_or(sprite.colour));
-            let group = self.gathered;
-            let glow = |at: Vec3, r: f32, look: Look, alpha: f32| Drawn {
-                sprite: sr::CARD,
-                transform: Affine3A::from_scale_rotation_translation(
-                    Vec3::splat(r / half),
-                    glam::Quat::IDENTITY,
-                    at,
-                ),
-                alpha: alpha * sr::near_fade(at.distance(eye)),
-                cell,
-                distance: at.distance(eye),
-                light: false,
-                look,
-                age: 0.0,
+            shows
+        };
+        if let Some(w) = self.waves.get(&seed) {
+            self.pieces.push(sr::Piece {
                 seed,
-                group,
-            };
-            // Its light on the ground, and the glow along its front.
-            if let Some(c) = colour {
-                let source = crate::lamps::LampSource {
-                    client_offset: None,
-                    kind: crate::lamps::LampKind::Flame,
-                    offset: Vec3::ZERO,
-                    colour: c,
-                    intensity: sr::LIGHT_INTENSITY,
-                    falloff: sr::LIGHT_FALLOFF,
-                    flicker: crate::lamps::Flicker::Steady,
-                    shadows: false,
-                };
-                let place = Affine3A::from_translation(head);
-                self.glow_lamps
-                    .push(crate::lamps::place(&source, &place, cell, u32::MAX));
-                for k in 0..sr::GLOWS {
-                    let at = sr::front(head, speed, sr::spaced(k, sr::GLOWS));
-                    self.external
-                        .push(glow(at, sr::GLOW_SIZE, heat(c, sr::GLOW_STRENGTH), 1.0));
-                }
+                band,
+                ring,
+                head,
+                ahead: speed,
+                from: w.from,
+                born: w.born,
+                shows,
+                cell,
+                strike: struck.is_some(),
+            });
+        }
+        let Some(ring) = ring else {
+            return;
+        };
+        if struck.is_some() && !self.rounds.contains_key(&seed) {
+            return;
+        }
+        let (Some(Some(sprite)), Some(Some(card))) =
+            (self.sprites.get(&id), self.sprites.get(&sr::CARD))
+        else {
+            return;
+        };
+        // Along its cast's ring, spinning with it, once it has one; else straight across.
+        let round = self.rounds.get(&seed).copied().filter(|_| self.hoops);
+        let spun = round.map_or(0.0, |r| r.spun(self.clock));
+        let ahead = Vec3::new(speed.x, speed.y, 0.0).normalize_or(Vec3::Y);
+        let front = |u: f32| match round {
+            Some(r) => r.front(head, u, spun),
+            None => (sr::front(head, speed, u), ahead),
+        };
+        let edge = |u: f32| {
+            let (at, out) = front(u);
+            at + out * sr::EDGE_AHEAD + Vec3::Z * sr::EDGE_ABOVE
+        };
+        // How fast its ring carries a point on it round, metres a second.
+        let whirl = |at: Vec3, out: Vec3| match round {
+            Some(r) => {
+                Vec3::Z.cross(out)
+                    * sr::SPIN
+                    * Vec3::new(at.x - r.centre.x, at.y - r.centre.y, 0.0).length()
             }
-            #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)] // slots of time
-            let slot = (self.clock / sr::EVERY).max(0.0) as u64;
-            let s = sr::slot_seed(seed, slot);
-            let fresh = !self.shed.contains_key(&s);
-            let at = sr::front(head, speed, sr::along(s));
-            match ring {
-                Ring::Flame | Ring::Frost
-                    if fresh && self.embers.len() < crate::spell_fire::MOST =>
-                {
-                    self.shed.insert(s, self.clock);
-                    let cold = ring == Ring::Frost;
-                    let c = colour.unwrap_or(Vec3::ONE);
-                    let size = if cold {
-                        sr::MOTE_SCALE
-                    } else {
-                        sr::EMBER_SCALE
-                    };
-                    let mut ember =
-                        crate::spell_fire::shed(s, at, size, c, self.clock, cell, None, speed);
-                    (ember.sprite, ember.cold) = (sr::CARD, cold);
-                    self.embers.push(ember);
-                }
-                Ring::Acid
-                    if fresh
-                        && slot.is_multiple_of(sr::DROP_ODDS)
-                        && self.blood.drips.len() < DRIP_MOST =>
-                {
-                    self.shed.insert(s, self.clock);
-                    self.blood.drips.push(Drip {
-                        ball: s,
-                        under: [0.0; 2],
-                        group,
-                        cell,
-                        at,
-                        fall: 0.0,
-                        radius: DRIP_RADIUS[0] + (DRIP_RADIUS[1] - DRIP_RADIUS[0]) * unit(s ^ 0x3D),
-                        born: self.clock,
-                        floor: at.z - 3.0,
-                        hung: false,
-                        kind: crate::spell_acid::KIND,
-                        sprite: crate::spell_acid::ACID[0],
-                    });
-                }
-                Ring::Lightning
-                    if fresh
-                        && self.strikes.len() < crate::bolts::MOST
-                        && self.strikes.values().filter(|a| a.body == body).count()
-                            < sr::ARC_MOST =>
-                {
-                    self.shed.insert(s, self.clock);
-                    let c = crate::spell_lightning::arc_colour(sprite.colour);
-                    let mut arc = sr::arc(s, at - stands, speed, c);
-                    #[allow(clippy::cast_precision_loss)] // slots of time
-                    let born = slot as f64 * sr::EVERY;
-                    (arc.born, arc.life, arc.body, arc.strength, arc.crackle) = (
-                        born,
-                        crate::spell_lightning::ARC_LIFE,
-                        body,
-                        crate::spell_lightning::STRENGTH,
-                        true,
-                    );
-                    self.strikes.insert(s, arc);
-                }
-                Ring::Shock => {
-                    let ring = crate::spell_haze::RINGS[0];
-                    let ring_half = match self.sprites.get(&ring) {
-                        Some(Some(r)) => Some(r.half.max(1e-3)),
-                        _ => None,
-                    };
-                    let flat = Vec3::new(speed.x, speed.y, 0.0).normalize_or(Vec3::Y);
-                    for k in 0..sr::SHOCK_HOOPS {
-                        let at = sr::front(head, speed, sr::spaced(k, sr::SHOCK_HOOPS));
-                        // Shock Wave's ring across it, facing its flight.
-                        if let Some(rh) = ring_half {
-                            self.external.push(Drawn {
-                                sprite: ring,
-                                transform: Affine3A::from_scale_rotation_translation(
-                                    Vec3::splat(sr::SHOCK_REACH / rh),
-                                    glam::Quat::from_rotation_arc(Vec3::Y, flat),
-                                    at,
-                                ),
-                                alpha: sr::SHOCK_RING_SHOWS * sr::near_fade(at.distance(eye)),
-                                cell,
-                                distance: at.distance(eye),
-                                light: false,
-                                look: Look::Picture,
-                                age: 0.0,
-                                seed,
-                                group,
-                            });
-                        }
-                        let (transform, strength) = crate::spell_haze::ring(
-                            at,
-                            speed,
-                            sr::SHOCK_REACH,
-                            1.0,
-                            sr::SHOCK_LIFE,
-                        );
+            None => Vec3::ZERO,
+        };
+        let (drawn, lamps) = (self.external.len(), self.glow_lamps.len());
+        // Its glows, embers and motes are drawn on a card: its band is a curved mesh.
+        let half = card.half.max(1e-3);
+        let colour = sr::light(ring, sprite.fire.unwrap_or(sprite.colour));
+        let group = self.gathered;
+        let glow = |at: Vec3, r: f32, look: Look, alpha: f32| Drawn {
+            sprite: sr::CARD,
+            transform: Affine3A::from_scale_rotation_translation(
+                Vec3::splat(r / half),
+                glam::Quat::IDENTITY,
+                at,
+            ),
+            alpha: alpha * sr::near_fade(at.distance(eye)),
+            cell,
+            distance: at.distance(eye),
+            light: false,
+            look,
+            age: 0.0,
+            seed,
+            group,
+        };
+        // Its light on the ground, and the glow along its front.
+        if let Some(c) = colour {
+            let source = crate::lamps::LampSource {
+                client_offset: None,
+                kind: crate::lamps::LampKind::Flame,
+                offset: Vec3::ZERO,
+                colour: c,
+                intensity: sr::LIGHT_INTENSITY,
+                falloff: sr::LIGHT_FALLOFF,
+                flicker: crate::lamps::Flicker::Steady,
+                shadows: false,
+            };
+            let place = Affine3A::from_translation(head);
+            self.glow_lamps
+                .push(crate::lamps::place(&source, &place, cell, u32::MAX));
+            for k in 0..sr::GLOWS {
+                let (at, _) = front(sr::spaced(k, sr::GLOWS));
+                self.external
+                    .push(glow(at, sr::GLOW_SIZE, heat(c, sr::GLOW_STRENGTH), 1.0));
+            }
+        }
+        #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)] // slots of time
+        let slot = (self.clock / sr::EVERY).max(0.0) as u64;
+        let s = sr::slot_seed(seed, slot);
+        let fresh = moving && !self.shed.contains_key(&s);
+        let (at, out) = front(sr::along(s));
+        // What it sheds flies on out and is flung round as its ring spins.
+        let flung = speed + whirl(at, out) * sr::FLING;
+        match ring {
+            Ring::Flame | Ring::Frost if fresh && self.embers.len() < crate::spell_fire::MOST => {
+                self.shed.insert(s, self.clock);
+                let cold = ring == Ring::Frost;
+                let c = colour.unwrap_or(Vec3::ONE);
+                let size = if cold {
+                    sr::MOTE_SCALE
+                } else {
+                    sr::EMBER_SCALE
+                };
+                let mut ember =
+                    crate::spell_fire::shed(s, at, size, c, self.clock, cell, None, flung);
+                (ember.sprite, ember.cold) = (sr::CARD, cold);
+                self.embers.push(ember);
+            }
+            Ring::Acid
+                if fresh
+                    && slot.is_multiple_of(sr::DROP_ODDS)
+                    && self.blood.drips.len() < DRIP_MOST =>
+            {
+                self.shed.insert(s, self.clock);
+                self.blood.drips.push(Drip {
+                    ball: s,
+                    under: [0.0; 2],
+                    group,
+                    cell,
+                    at,
+                    fall: 0.0,
+                    radius: DRIP_RADIUS[0] + (DRIP_RADIUS[1] - DRIP_RADIUS[0]) * unit(s ^ 0x3D),
+                    born: self.clock,
+                    floor: at.z - 3.0,
+                    hung: false,
+                    kind: crate::spell_acid::KIND,
+                    sprite: crate::spell_acid::ACID[0],
+                });
+            }
+            Ring::Lightning
+                if fresh
+                    && self.strikes.len() < crate::bolts::MOST
+                    && self.strikes.values().filter(|a| a.body == body).count() < sr::ARC_MOST =>
+            {
+                self.shed.insert(s, self.clock);
+                let c = crate::spell_lightning::arc_colour(sprite.colour);
+                let mut arc = sr::arc(s, at - stands, out, c);
+                #[allow(clippy::cast_precision_loss)] // slots of time
+                let born = slot as f64 * sr::EVERY;
+                (arc.born, arc.life, arc.body, arc.strength, arc.crackle) = (
+                    born,
+                    crate::spell_lightning::ARC_LIFE,
+                    body,
+                    crate::spell_lightning::STRENGTH,
+                    true,
+                );
+                self.strikes.insert(s, arc);
+            }
+            Ring::Shock => {
+                let ring = crate::spell_haze::RINGS[0];
+                let ring_half = match self.sprites.get(&ring) {
+                    Some(Some(r)) => Some(r.half.max(1e-3)),
+                    _ => None,
+                };
+                for k in 0..sr::SHOCK_HOOPS {
+                    let (at, out) = front(sr::spaced(k, sr::SHOCK_HOOPS));
+                    // Shock Wave's ring across it, facing its flight.
+                    if let Some(rh) = ring_half {
                         self.external.push(Drawn {
-                            sprite: id,
-                            transform,
-                            alpha: strength,
+                            sprite: ring,
+                            transform: Affine3A::from_scale_rotation_translation(
+                                Vec3::splat(sr::SHOCK_REACH / rh),
+                                glam::Quat::from_rotation_arc(Vec3::Y, out),
+                                at,
+                            ),
+                            alpha: sr::SHOCK_RING_SHOWS * sr::near_fade(at.distance(eye)),
                             cell,
                             distance: at.distance(eye),
                             light: false,
-                            look: Look::Haze {
-                                kind: crate::spell_haze::RING,
-                            },
+                            look: Look::Picture,
                             age: 0.0,
                             seed,
                             group,
                         });
                     }
+                    let (transform, strength) = crate::spell_haze::ring(
+                        at,
+                        out * speed.length(),
+                        sr::SHOCK_REACH,
+                        1.0,
+                        sr::SHOCK_LIFE,
+                    );
+                    self.external.push(Drawn {
+                        sprite: id,
+                        transform,
+                        alpha: strength,
+                        cell,
+                        distance: at.distance(eye),
+                        light: false,
+                        look: Look::Haze {
+                            kind: crate::spell_haze::RING,
+                        },
+                        age: 0.0,
+                        seed,
+                        group,
+                    });
                 }
-                Ring::Force => {
-                    let rush = speed * sr::STREAK_RUSH;
-                    for k in 0..sr::STREAK_POINTS {
-                        let from = sr::edge(head, speed, sr::spaced(k, sr::STREAK_POINTS));
-                        for (p, shows) in crate::spell_force::streaks(seed ^ k, rush, self.clock) {
-                            if shows < 0.02 {
-                                continue;
-                            }
-                            self.external.push(glow(
-                                from + p,
-                                sr::DASH_SIZE,
-                                heat(sr::DASH, 1.0),
-                                shows,
-                            ));
+            }
+            Ring::Force => {
+                for k in 0..sr::STREAK_POINTS {
+                    let u = sr::spaced(k, sr::STREAK_POINTS);
+                    let from = edge(u);
+                    let (at, out) = front(u);
+                    let rush = (speed + whirl(at, out) * sr::FLING) * sr::STREAK_RUSH;
+                    for (p, shows) in crate::spell_force::streaks(seed ^ k, rush, self.clock) {
+                        if shows < 0.02 {
+                            continue;
                         }
+                        self.external.push(glow(
+                            from + p,
+                            sr::DASH_SIZE,
+                            heat(sr::DASH, 1.0),
+                            shows,
+                        ));
                     }
                 }
-                _ => {}
             }
-            // Glints twinkling along a Blade Ring's front and a Frost Ring's.
-            let glint = match ring {
-                Ring::Blade => Some((sr::BLADE_GLINT, sr::BLADE_GLINT_SIZE)),
-                Ring::Frost => Some((crate::spell_frost::WHITE, sr::GLINT_SIZE)),
+            _ => {}
+        }
+        // Glints twinkling along a Blade Ring's front and a Frost Ring's.
+        let glint = match ring {
+            Ring::Blade => Some((sr::BLADE_GLINT, sr::BLADE_GLINT_SIZE)),
+            Ring::Frost => Some((crate::spell_frost::WHITE, sr::GLINT_SIZE)),
+            _ => None,
+        };
+        if let Some((c, r)) = glint {
+            for (u, shows) in sr::glints(seed, self.clock) {
+                if shows > 0.02 {
+                    self.external.push(glow(edge(u), r, heat(c, 1.0), shows));
+                }
+            }
+        }
+        if shows < 1.0 {
+            for d in &mut self.external[drawn..] {
+                d.alpha *= shows;
+            }
+            for l in &mut self.glow_lamps[lamps..] {
+                crate::appear::dim(l, shows);
+            }
+        }
+    }
+
+    /// Each ring spell's cast drawn as one ring ([`crate::spell_ring::hoop`]): its waves'
+    /// bands laid round the circle they fly out on, spinning, with echoes behind it as it spins
+    /// and a fainter hoop inside it spinning the other way. Notes each wave's ring for its
+    /// dressing next frame.
+    fn hoops(&mut self, eye: Vec3, planes: &[Vec4]) {
+        use crate::spell_ring as sr;
+        let mut pieces = std::mem::take(&mut self.pieces);
+        pieces.sort_by_key(|p| p.seed);
+        pieces.dedup_by_key(|p| p.seed);
+        self.rounds.clear();
+        let clock = self.clock;
+        self.ringed.retain(|_, seen| clock - *seen < 1.0);
+        for (round, members) in sr::casts(&pieces) {
+            for &j in &members {
+                self.rounds.insert(pieces[j].seed, round);
+                if pieces[j].strike {
+                    self.ringed.insert(pieces[j].seed, clock);
+                }
+            }
+            let first = &pieces[members[0]];
+            let shows = members.iter().map(|&j| pieces[j].shows).fold(0.0, f32::max);
+            if shows <= 0.0 || round.radius < 0.05 {
+                continue;
+            }
+            // A Shock Ring's wave is a puff, no band: its ring is heat haze lying round it.
+            if first.ring == Some(sr::Ring::Shock) {
+                for (k, (reach, strength)) in sr::SHOCK_HAZE.into_iter().enumerate() {
+                    let r = round.radius * reach;
+                    let at = round.centre + Vec3::Z * sr::EDGE_ABOVE;
+                    if planes.iter().any(|q| q.truncate().dot(at) + q.w < -r * 1.5) {
+                        continue;
+                    }
+                    self.live += 1;
+                    self.drawn.push(Drawn {
+                        sprite: sr::WAVES[4].0,
+                        transform: Affine3A::from_scale_rotation_translation(
+                            Vec3::splat(r),
+                            round.tilt(),
+                            at,
+                        ),
+                        alpha: strength * shows,
+                        cell: first.cell,
+                        distance: at.distance(eye),
+                        light: false,
+                        look: Look::Haze {
+                            kind: crate::spell_haze::RING,
+                        },
+                        age: 0.0,
+                        #[allow(clippy::cast_possible_truncation)] // a few
+                        seed: first.seed ^ k as u32,
+                        group: 0x4000_0001,
+                    });
+                }
+            }
+            if first.ring == Some(sr::Ring::Shock) {
+                let picture = crate::spell_haze::RINGS[0];
+                if let Some(Some(rs)) = self.sprites.get(&picture) {
+                    let half = rs.half.max(1e-3);
+                    let spun = round.spun(self.clock);
+                    for (reach, strength) in sr::SHOCK_FLAT {
+                        let r = round.radius * reach;
+                        let at = round.centre + Vec3::Z * sr::EDGE_ABOVE;
+                        if planes.iter().any(|q| q.truncate().dot(at) + q.w < -r * 1.5) {
+                            continue;
+                        }
+                        self.live += 1;
+                        self.drawn.push(Drawn {
+                            sprite: picture,
+                            transform: Affine3A::from_scale_rotation_translation(
+                                Vec3::splat(r / (half * sr::SHOCK_FLAT_SPAN)),
+                                round.tilt()
+                                    * glam::Quat::from_rotation_z(spun * reach)
+                                    * glam::Quat::from_rotation_arc(Vec3::Y, Vec3::Z),
+                                at,
+                            ),
+                            alpha: strength * shows,
+                            cell: first.cell,
+                            distance: at.distance(eye),
+                            light: false,
+                            look: Look::Picture,
+                            age: 0.0,
+                            seed: first.seed,
+                            group: 0x4000_0001,
+                        });
+                    }
+                }
+            }
+            let Some(band) = first.band else {
+                continue;
+            };
+            let spun = round.spun(self.clock);
+            #[allow(clippy::cast_possible_truncation)] // a ring's few seconds
+            let lean_at = spun * sr::WOBBLE_RATE;
+            let lean = round.tilt()
+                * glam::Quat::from_axis_angle(
+                    Vec3::new(cosf(lean_at), sinf(lean_at), 0.0),
+                    sr::WOBBLE,
+                );
+            let (centre, cell, seed) = (round.centre, first.cell, first.seed);
+            // Its band's last streamed copies outlive its emitter: it holds a little longer.
+            let shows = shows.sqrt();
+            let mut put = |radius: f32, turn: f32, alpha: f32| {
+                let (step, widen) = sr::hoop_step(radius);
+                let Some(id) = sr::hoop_id(band, step) else {
+                    return;
+                };
+                let Some(Some(sprite)) = self.sprites.get(&id) else {
+                    return;
+                };
+                let bound = sprite.bound * widen;
+                if planes
+                    .iter()
+                    .any(|q| q.truncate().dot(centre) + q.w < -bound)
+                {
+                    return;
+                }
+                self.live += 1;
+                self.drawn.push(Drawn {
+                    sprite: id,
+                    transform: Affine3A::from_rotation_translation(lean, centre)
+                        * Affine3A::from_rotation_z(turn)
+                        * Affine3A::from_scale(Vec3::new(widen, widen, 1.0)),
+                    alpha,
+                    cell,
+                    distance: centre.distance(eye),
+                    light: false,
+                    look: Look::Picture,
+                    age: 0.0,
+                    seed,
+                    group: 0x4000_0001,
+                });
+            };
+            for k in 0..=sr::ECHOES {
+                #[allow(clippy::cast_precision_loss)] // a few
+                let (k, n) = (k as f32, (sr::ECHOES + 1) as f32);
+                let alpha = if k == 0.0 {
+                    1.0
+                } else {
+                    sr::ECHO_SHOWS * (1.0 - k / n)
+                };
+                put(
+                    (round.radius - round.speed * sr::TRAIL_EVERY * k).max(0.1),
+                    spun - sr::SPIN * sr::ECHO_EVERY * k,
+                    alpha * shows,
+                );
+            }
+            put(
+                round.radius * sr::INNER,
+                spun * sr::INNER_SPIN,
+                sr::INNER_SHOWS * shows,
+            );
+            // Streaks of light whipping round it, each trailing back round the ring.
+            let colour = self.sprites.get(&band).and_then(Option::as_ref).map(|s| {
+                let c = s.fire.unwrap_or(s.colour);
+                match first.ring {
+                    Some(r) => sr::light(r, c).unwrap_or(Vec3::ONE),
+                    None => c / c.max_element().max(1e-6),
+                }
+            });
+            let card = match self.sprites.get(&sr::CARD) {
+                Some(Some(c)) => Some(c.half.max(1e-3)),
                 _ => None,
             };
-            if let Some((c, r)) = glint {
-                for (u, shows) in sr::glints(seed, self.clock) {
-                    if shows > 0.02 {
-                        let at = sr::edge(head, speed, u);
-                        self.external.push(glow(at, r, heat(c, 1.0), shows));
+            if let (Some(c), Some(half)) = (colour, card) {
+                for k in 0..sr::STREAKS {
+                    #[allow(clippy::cast_precision_loss)] // a few
+                    let at = spun * 1.6 + k as f32 * std::f32::consts::TAU / sr::STREAKS as f32;
+                    for g in 0..sr::STREAK_GLOWS {
+                        #[allow(clippy::cast_precision_loss)] // a few
+                        let t = g as f32 / sr::STREAK_GLOWS as f32;
+                        let a = at - t * sr::STREAK_TAIL;
+                        let p =
+                            lean * Vec3::new(
+                                cosf(a) * round.radius,
+                                sinf(a) * round.radius,
+                                sr::EDGE_ABOVE,
+                            ) + centre;
+                        let r = sr::STREAK_SIZE * (1.0 - 0.6 * t);
+                        self.external.push(Drawn {
+                            sprite: sr::CARD,
+                            transform: Affine3A::from_scale_rotation_translation(
+                                Vec3::splat(r / half),
+                                glam::Quat::IDENTITY,
+                                p,
+                            ),
+                            alpha: shows * (1.0 - t) * sr::near_fade(p.distance(eye)),
+                            cell,
+                            distance: p.distance(eye),
+                            light: false,
+                            look: heat(c, sr::STREAK_STRENGTH),
+                            age: 0.0,
+                            seed,
+                            group: 0x4000_0001,
+                        });
                     }
                 }
             }
@@ -2716,6 +3241,7 @@ impl Particles {
         self.shed
             .retain(|_, t| now - *t < crate::spell_fire::REMEMBERED);
         self.heads.retain(|_, (_, t)| now - *t < 1.0);
+        self.waves.retain(|_, w| now - w.seen < 1.0);
         self.embers.retain_mut(|e| {
             e.step(dt);
             e.age(now) < 1.0
@@ -2915,18 +3441,28 @@ impl Particles {
                     Look::Spark { .. } | Look::Heat { .. } => 1 << 30,
                     _ => 0,
                 };
+            // A veil's mark in its seed's top bit.
+            if p.look == Look::Veil {
+                flags = (flags & !VEIL_FLAG) | VEIL_FLAG;
+            }
             // A haze's kind.
             if let Look::Haze { kind } = p.look {
                 flags = u32::from(kind);
+            }
+            // A beam: smoke's bit and mist's at once without the light's, its age and seed.
+            if p.look == Look::Beam {
+                flags = BEAM_FLAGS | age << 2 | (p.seed & 0x1_FFFF) << 13;
             }
             // A beacon's part rides in its seed's low two bits, under bit 31 alone.
             if let Look::Beacon(part) = p.look {
                 flags = 1 << 31 | age << 2 | ((p.seed << 2 | u32::from(part)) & 0x1_FFFF) << 13;
             }
             // Smoke and dust carry their picture's colour in place of their seed.
+            let own = self.coloured_drawn.get(&p.group).copied();
             if let (Look::Puff(k), Some(Some(s))) = (p.look, self.sprites.get(&p.sprite)) {
                 if (crate::puffs::SMOKE..crate::puffs::HAZE).contains(&k) {
-                    flags = age << 2 | crate::puffs::tint_bits(s.colour) << 16;
+                    let c = own.map_or(s.colour, |c| crate::pack::smoke_of(c, s.colour));
+                    flags = age << 2 | crate::puffs::tint_bits(c) << 16;
                 }
             }
             // A portal's colour rides in its seed; a mote is mist and smoke at once, its look's
@@ -2953,7 +3489,9 @@ impl Particles {
                 .word(p.alpha),
                 (Look::Flake(0), _) => crate::rime::FLAKE_LIGHT.word(p.alpha),
                 (Look::Flake(_), _) => crate::rime::GLINT_LIGHT.word(p.alpha),
-                (Look::Fire, Some(Some(s))) => fire_word(s.fire.unwrap_or(Vec3::ONE)),
+                (Look::Fire, Some(Some(s))) => {
+                    fire_word(own.map_or(s.fire.unwrap_or(Vec3::ONE), crate::pack::flame_of))
+                }
                 _ => p.alpha.to_bits(),
             };
             for w in [word, alpha, p.cell, flags] {
@@ -2963,6 +3501,10 @@ impl Particles {
         out
     }
 }
+
+/// A beam's mark in its flags ([`Look::Beam`]): smoke's bit and mist's, which a mote of dust also
+/// carries, with its own bit 0.
+const BEAM_FLAGS: u32 = 1 | 2 | 4096;
 
 /// How a particle draw blends: added to what is behind it (fire, glows, magic) or laid over it.
 #[must_use]
@@ -2995,6 +3537,24 @@ pub fn prepare_sprite(
     if engine.particles.sprites.contains_key(&gfx.0) {
         return;
     }
+    // A ring's hoop is drawn as its band is.
+    if let Some((band, step)) = crate::spell_ring::hoop_of(gfx.0) {
+        prepare_sprite(engine, loader, store, DataId(band));
+        let own = engine.particles.sprites.get(&band).cloned().flatten();
+        let sprite = own.and_then(|own| {
+            let mesh = loader.mesh(engine, store, gfx, false)?;
+            let draws = engine.scene.mesh(mesh)?.draws.clone();
+            Some(Sprite {
+                mesh,
+                draws,
+                reach: DRAW_DISTANCE,
+                bound: crate::spell_ring::hoop_radius(step) + own.bound,
+                ..own
+            })
+        });
+        engine.particles.sprites.insert(gfx.0, sprite);
+        return;
+    }
     let sprite = loader.mesh(engine, store, gfx, false).and_then(|mesh| {
         let m = engine.scene.mesh(mesh)?;
         let draws = m.draws.clone();
@@ -3013,12 +3573,37 @@ pub fn prepare_sprite(
             colour,
             slender,
             half: crate::puffs::picture_half(store, gfx),
+            bound: picture_bound(store, gfx),
             fire: crate::body_fire::fire_picture(store, gfx),
             glow: crate::glow::glow_of(store, gfx),
             soft: soft_edge(store, gfx),
+            beam: crate::beams::beam_of(store, gfx),
         })
     });
     engine.particles.sprites.insert(gfx.0, sprite);
+}
+
+/// Whether a particle at `at` drawn at `scale` may show inside `planes`: its picture's reach
+/// ([`Sprite::bound`]) round it, and at least twice its scale for a card that turns to the eye.
+#[must_use]
+pub fn in_view(planes: &[Vec4], at: Vec3, scale: f32, bound: f32) -> bool {
+    let r = scale * bound.max(2.0);
+    planes.iter().all(|q| q.truncate().dot(at) + q.w >= -r)
+}
+
+/// How far picture `gfx`'s farthest vertex lies from its origin, metres ([`Sprite::bound`]).
+#[must_use]
+pub fn picture_bound(store: &RetailDatStore, gfx: DataId) -> f32 {
+    crate::lamps::decode::<pyreal_assets::GfxObj>(store, pyreal_dat::DbType::GfxObj, gfx).map_or(
+        0.0,
+        |g| {
+            g.vertex_array
+                .vertices
+                .iter()
+                .map(|v| Vec3::new(v.position.x, v.position.y, v.position.z).length())
+                .fold(0.0, f32::max)
+        },
+    )
 }
 
 /// Whether picture `gfx` shows a faint square at its card's edge: a blended picture whose alpha

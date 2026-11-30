@@ -4,7 +4,11 @@
 //!
 //! Usage: `steam_probe DAT_DIR CELL...` (each as 0x7F03010F), or `steam_probe DAT_DIR --volumes`
 //! for every placed static (cells and landblocks) whose emitters Pyreal draws as steam or haze,
-//! or `steam_probe DAT_DIR --setup SETUP...` for setups' default scripts.
+//! or `steam_probe DAT_DIR --setup SETUP...` for setups' default scripts, or
+//! `steam_probe DAT_DIR --veils` for every placed static whose mist Pyreal draws as a veil, or
+//! `steam_probe DAT_DIR --all-veils` for every emitter in the dats that `is_veil` takes, or
+//! `steam_probe DAT_DIR --all-kinds` for every emitter's volume or veil, placed or not.
+//! `steam_probe DAT_DIR --pops` for every placed stream of wide puffs born already showing.
 
 use pyreal_assets::hook::HookData;
 use std::collections::BTreeMap;
@@ -26,18 +30,44 @@ fn emitter(store: &RetailDatStore, id: DataId, part: u32, at: &pyreal_primitives
     };
     println!(
         "      emitter {:#010X} part {part} at {:?} etype {} ptype {} rate {:.3} max {} init {} total {}/{:.1} life {:.2}+-{:.2}",
-        e.id.0, at.origin, e.emitter_type, e.particle_type, e.birthrate, e.max_particles,
-        e.initial_particles, e.total_particles, e.total_seconds, e.lifespan, e.lifespan_rand
+        e.id.0,
+        at.origin,
+        e.emitter_type,
+        e.particle_type,
+        e.birthrate,
+        e.max_particles,
+        e.initial_particles,
+        e.total_particles,
+        e.total_seconds,
+        e.lifespan,
+        e.lifespan_rand
     );
     println!(
         "        offset dir {:?} {:.2}..{:.2}  a {:?} {:.2}..{:.2}  b {:?} {:.2}..{:.2}  c {:?} {:.2}..{:.2}",
-        e.offset_dir, e.min_offset, e.max_offset, e.a, e.min_a, e.max_a, e.b, e.min_b, e.max_b,
-        e.c, e.min_c, e.max_c
+        e.offset_dir,
+        e.min_offset,
+        e.max_offset,
+        e.a,
+        e.min_a,
+        e.max_a,
+        e.b,
+        e.min_b,
+        e.max_b,
+        e.c,
+        e.min_c,
+        e.max_c
     );
     println!(
         "        scale {:.2}->{:.2} rand {:.2}  trans {:.2}->{:.2} rand {:.2}  local {}  gfx {:#010X} hw {:#010X}",
-        e.start_scale, e.final_scale, e.scale_rand, e.start_trans, e.final_trans, e.trans_rand,
-        e.is_parent_local, e.gfxobj_id.0, e.hw_gfxobj_id.0
+        e.start_scale,
+        e.final_scale,
+        e.scale_rand,
+        e.start_trans,
+        e.final_trans,
+        e.trans_rand,
+        e.is_parent_local,
+        e.gfxobj_id.0,
+        e.hw_gfxobj_id.0
     );
     let gid = if e.hw_gfxobj_id.0 != 0 {
         e.hw_gfxobj_id
@@ -107,8 +137,16 @@ fn main() {
     let a: Vec<String> = std::env::args().collect();
     let store =
         std::sync::Arc::new(RetailDatStore::open_dir(std::path::Path::new(&a[1])).expect("dats"));
-    if a[2] == "--volumes" {
-        volumes(&store);
+    if a[2] == "--all-veils" || a[2] == "--all-kinds" {
+        all_veils(&store, a[2] == "--all-kinds");
+        return;
+    }
+    if a[2] == "--pops" {
+        pops(&store);
+        return;
+    }
+    if a[2] == "--volumes" || a[2] == "--veils" {
+        volumes(&store, a[2] == "--veils");
         return;
     }
     if a[2] == "--setup" {
@@ -201,8 +239,9 @@ fn main() {
 }
 
 /// Each placed static setup whose default script has an emitter `puffs::steam_of` makes a volume
-/// of: how often it is placed (cells, landblocks), an example place, and the emitter's opacity.
-fn volumes(store: &std::sync::Arc<RetailDatStore>) {
+/// of (or, `veils`, one drawn as a veil): how often it is placed (cells, landblocks), an example
+/// place, and the emitter's opacity.
+fn volumes(store: &std::sync::Arc<RetailDatStore>, veils: bool) {
     use pyreal_animation::data::AnimAssets;
     let assets = pyreal_world_data::anim_assets::DatAnimAssets::new(std::sync::Arc::clone(store));
     let mut placed: BTreeMap<u32, (u32, u32, u32)> = BTreeMap::new();
@@ -253,13 +292,165 @@ fn volumes(store: &std::sync::Arc<RetailDatStore>) {
             let Some(info) = assets.emitter_info(cp.emitter_info_id) else {
                 continue;
             };
-            if let Some(k) = pyreal_engine::puffs::placed_kind(store, gid, &info) {
+            let kind = if veils {
+                pyreal_engine::particles::placed_veil(store, gid, &info).then_some(0)
+            } else {
+                pyreal_engine::puffs::placed_kind(store, gid, &info)
+            };
+            if let Some(k) = kind {
                 println!(
                     "{id:#010X} cells {cells:5} blocks {blocks:4} e.g. {example:#010X}: kind {k} emitter {:#010X} ptype {} pic {:#010X} max {} life {:.1} scale {:.1}->{:.1} trans {:.2}->{:.2}",
-                    e.id.0, e.particle_type, gid.0, e.max_particles, e.lifespan, e.start_scale, e.final_scale,
-                    e.start_trans, e.final_trans
+                    e.id.0,
+                    e.particle_type,
+                    gid.0,
+                    e.max_particles,
+                    e.lifespan,
+                    e.start_scale,
+                    e.final_scale,
+                    e.start_trans,
+                    e.final_trans
                 );
             }
+        }
+    }
+}
+
+/// Every emitter in the dats that `particles::is_veil` takes (or, `kinds`, that makes a volume or a
+/// veil), placed or not (a spell's, a creature's), whether it is wide mist, and its picture, size
+/// and fade.
+fn all_veils(store: &std::sync::Arc<RetailDatStore>, kinds: bool) {
+    use pyreal_animation::data::AnimAssets;
+    let assets = pyreal_world_data::anim_assets::DatAnimAssets::new(std::sync::Arc::clone(store));
+    for id in store.ids_of(DbType::ParticleEmitter) {
+        let (Some(e), Some(info)) = (
+            read::<ParticleEmitterInfo>(store, DbType::ParticleEmitter, id),
+            assets.emitter_info(id),
+        ) else {
+            continue;
+        };
+        let gid = if e.hw_gfxobj_id.0 != 0 {
+            e.hw_gfxobj_id
+        } else {
+            e.gfxobj_id
+        };
+        let additive = read::<GfxObj>(store, DbType::GfxObj, gid).is_some_and(|g| {
+            g.surfaces.iter().any(|s| {
+                read::<Surface>(store, DbType::Surface, *s)
+                    .is_some_and(|s| s.surface_type & 0x1_0000 != 0)
+            })
+        });
+        let tone = pyreal_engine::lamps::tone(store, gid);
+        let veil = pyreal_engine::particles::is_veil(tone, additive, &info);
+        let kind = pyreal_engine::puffs::placed_kind(store, gid, &info);
+        if veil && !kinds || kinds && (veil || kind.is_some()) {
+            println!(
+                "{:#010X} wide {} ptype {} pic {:#010X} max {} life {:.1} scale {:.1}->{:.1} trans {:.2}->{:.2} volume {:?}",
+                id.0,
+                pyreal_engine::particles::is_mist(&info),
+                e.particle_type,
+                gid.0,
+                e.max_particles,
+                e.lifespan,
+                e.start_scale,
+                e.final_scale,
+                e.start_trans,
+                e.final_trans,
+                kind
+            );
+        }
+    }
+}
+
+/// Each placed static's endless emitter whose puffs are 2 m or more across and a sixth or more
+/// opaque at their birth (they show whole in the frame they are born): how Pyreal draws it, and
+/// how often it is placed.
+fn pops(store: &std::sync::Arc<RetailDatStore>) {
+    use pyreal_animation::data::AnimAssets;
+    let assets = pyreal_world_data::anim_assets::DatAnimAssets::new(std::sync::Arc::clone(store));
+    let mut placed: BTreeMap<u32, (u32, u32, u32)> = BTreeMap::new();
+    for id in store.ids_of(DbType::Cell) {
+        if id.0 & 0xFFFF < 0x100 {
+            continue;
+        }
+        if let Some(cell) = read::<EnvCell>(store, DbType::Cell, id) {
+            for o in &cell.static_objects {
+                placed.entry(o.id.0).or_insert((0, 0, id.0)).0 += 1;
+            }
+        }
+    }
+    for id in store.ids_of(DbType::Lbi) {
+        if let Some(info) = read::<LandblockInfo>(store, DbType::Lbi, id) {
+            for o in &info.objects {
+                placed.entry(o.id.0).or_insert((0, 0, id.0)).1 += 1;
+            }
+        }
+    }
+    for (&id, &(cells, blocks, example)) in &placed {
+        if divine_type(DataId(id)) != Some(DbType::Setup) {
+            continue;
+        }
+        let Some(s) = read::<Setup>(store, DbType::Setup, DataId(id)) else {
+            continue;
+        };
+        let Some(script) = read::<PhysicsScript>(store, DbType::PhysicsScript, s.default_script_id)
+        else {
+            continue;
+        };
+        for step in &script.script_data {
+            let HookData::CreateParticle(cp) = &step.hook.data else {
+                continue;
+            };
+            let (Some(e), Some(info)) = (
+                read::<ParticleEmitterInfo>(store, DbType::ParticleEmitter, cp.emitter_info_id),
+                assets.emitter_info(cp.emitter_info_id),
+            ) else {
+                continue;
+            };
+            let gid = if e.hw_gfxobj_id.0 != 0 {
+                e.hw_gfxobj_id
+            } else {
+                e.gfxobj_id
+            };
+            let across = e.start_scale * pyreal_engine::puffs::picture_half(store, gid) * 2.0;
+            let born = 1.0 - e.start_trans;
+            if e.total_particles > 0 || e.total_seconds > 0.0 || across < 2.0 || born < 1.0 / 6.0 {
+                continue;
+            }
+            let tone = pyreal_engine::lamps::tone(store, gid);
+            let additive = read::<GfxObj>(store, DbType::GfxObj, gid).is_some_and(|g| {
+                g.surfaces.iter().any(|s| {
+                    read::<Surface>(store, DbType::Surface, *s)
+                        .is_some_and(|s| s.surface_type & 0x1_0000 != 0)
+                })
+            });
+            let look = if let Some(k) = pyreal_engine::puffs::placed_kind(store, gid, &info) {
+                format!("volume {k}")
+            } else if pyreal_engine::particles::placed_veil(store, gid, &info) {
+                "veil".to_owned()
+            } else if (tone.grey || tone.cool)
+                && tone.flat
+                && pyreal_engine::particles::is_mist(&info)
+            {
+                "mist".to_owned()
+            } else if tone.grey && !additive && pyreal_engine::particles::is_smoke(&info) {
+                "smoke".to_owned()
+            } else {
+                "picture".to_owned()
+            };
+            println!(
+                "{id:#010X} cells {cells:5} blocks {blocks:4} e.g. {example:#010X}: {look} {} emitter {:#010X} pic {:#010X} {:?} rate {:.2} max {} life {:.1} across {across:.1} m born {born:.2} trans {:.2}->{:.2} scale {:.1}->{:.1}",
+                if additive { "added" } else { "laid" },
+                e.id.0,
+                gid.0,
+                tone,
+                e.birthrate,
+                e.max_particles,
+                e.lifespan,
+                e.start_trans,
+                e.final_trans,
+                e.start_scale,
+                e.final_scale
+            );
         }
     }
 }

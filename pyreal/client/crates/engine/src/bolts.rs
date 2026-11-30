@@ -335,5 +335,6 @@ pub fn lamp(at: Vec3, colour: Vec3, flash: f32, cell: u32) -> crate::lamps::Lamp
         flash: true,
         held: false,
         seed: 0,
+        line: Vec3::ZERO,
     }
 }

@@ -65,7 +65,8 @@ struct PartOut {
     @location(12) l2: vec3<f32>,
     @location(13) l3: vec3<f32>,
     @location(14) l4: vec3<f32>,
-    @location(15) l5: vec3<f32>,
+    // w: one for a picture as large as the sky (a sky dome), drawn as the sky is, with no air.
+    @location(15) l5: vec4<f32>,
 }
 
 // A blended particle's light from the sun's shadow, the lamps and the probes changes little
@@ -94,7 +95,7 @@ fn lit_once(p: Particle, at: vec3<f32>, out: ptr<function, PartOut>) {
         (*out).l2 = forward_light(SMOKE_ALBEDO, at, vec3<f32>(0.0, 1.0, 0.0), v, 1.0, 0.0, 0.0, bits, px);
         (*out).l3 = forward_light(SMOKE_ALBEDO, at, vec3<f32>(0.0, -1.0, 0.0), v, 1.0, 0.0, 0.0, bits, px);
         (*out).l4 = forward_light(SMOKE_ALBEDO, at, vec3<f32>(0.0, 0.0, 1.0), v, 1.0, 0.0, 0.0, bits, px);
-        (*out).l5 = forward_light(SMOKE_ALBEDO, at, vec3<f32>(0.0, 0.0, -1.0), v, 1.0, 0.0, 0.0, bits, px);
+        (*out).l5 = vec4<f32>(forward_light(SMOKE_ALBEDO, at, vec3<f32>(0.0, 0.0, -1.0), v, 1.0, 0.0, 0.0, bits, px), (*out).l5.w);
         return;
     }
     (*out).lit = vec4<f32>(1.0, 0.0, 0.0, 0.0);
@@ -107,7 +108,7 @@ fn lit_once(p: Particle, at: vec3<f32>, out: ptr<function, PartOut>) {
 fn smoke_light_at(in: PartOut, n: vec3<f32>) -> vec3<f32> {
     let w = n * n;
     return w.x * select(in.l1, in.l0, n.x > 0.0) + w.y * select(in.l3, in.l2, n.y > 0.0)
-        + w.z * select(in.l5, in.l4, n.z > 0.0);
+        + w.z * select(in.l5.xyz, in.l4, n.z > 0.0);
 }
 
 // A creature's light (`glow.rs`), a ball's and a star's: how bright its core is beside its halo
@@ -153,8 +154,23 @@ const MOTE_FLARE: f32 = 2.5;
 const MOTE_SCATTER: f32 = 0.4;
 const MOTE_FORWARD: f32 = 0.6;
 const MOTE_PIXELS: f32 = 2.5;
+// How far a picture reaches from its particle, metres, past which it is as large as the sky (the
+// Graveyard's domes, a kilometre high) and is drawn as the sky is, with no fog or air before it.
+const SKY_SIZED: f32 = 500.0;
 // Where a soft-edged picture's card begins to fade out at its rim, from its middle to its edge.
 const PICTURE_EDGE: f32 = 0.85;
+// A veil of mist's mark (`particles::VEIL_FLAG`).
+const VEIL: u32 = 0x20000000u;
+
+// A veil's picture added as retail adds it, never raised as a flame's light is in the dark: a
+// grey mist many deep would whiten.
+fn veil_light(c: vec3<f32>, emissive: f32, world: vec3<f32>) -> vec3<f32> {
+    let lit = c * (1.0 + emissive) * (1.0 - fog_amount(distance(world.xy, frame.camera.xy)));
+    if (has(F_PHYSICAL)) {
+        return lit;
+    }
+    return min(lit * pre_exposure(), vec3<f32>(HDR_MOST));
+}
 const MOTE_STRENGTH: f32 = 1.5;
 
 @vertex
@@ -163,9 +179,13 @@ fn vs_particle(v: VsIn, @builtin(instance_index) i: u32) -> PartOut {
     let m = billboard(array<vec4<f32>, 3>(p.m0, p.m1, p.m2), (p.material >> 24u) & 0x7Fu);
     var world = xform(m[0], m[1], m[2], v.position);
     let center = vec3<f32>(p.m0.w, p.m1.w, p.m2.w);
-    let mote = (p.flags & MOTE) == MOTE;
+    let beam = is_beam(p.flags);
+    let mote = (p.flags & MOTE) == MOTE && !beam;
     var thinned = 1.0;
-    if (mote) {
+    var rod = vec4<f32>(0.0);
+    if (beam) {
+        world = beam_tube(center, normalize(vec3<f32>(p.m0.x, p.m1.x, p.m2.x)), world, &rod);
+    } else if (mote) {
         // Never under a pixel or two across, its strength spread over them.
         let r = length(p.m0.xyz);
         let px = distance(center, frame.camera.xyz) * 1.2 / max(frame.params.w, 1.0);
@@ -201,11 +221,15 @@ fn vs_particle(v: VsIn, @builtin(instance_index) i: u32) -> PartOut {
         out.glow = vec4<f32>(pow(g, vec3<f32>(2.2)),
                              floor(f32((w >> 8u) & 255u) / 255.0 * 254.0) + f32((w >> 16u) & 15u) / 15.0 * 0.999);
     }
+    if (beam) {
+        out.glow = rod;
+    }
     out.cell = p.cell;
     out.size = length(p.m0.xyz);
     out.flags = p.flags;
     out.center = center;
     // Halfway to each corner: within the round of a card's picture, and still its light's lean.
+    out.l5 = vec4<f32>(0.0, 0.0, 0.0, select(0.0, 1.0, distance(world, center) > SKY_SIZED));
     lit_once(p, mix(center, world, 0.5), &out);
     return out;
 }
@@ -487,7 +511,10 @@ fn glow_seen(in: PartOut, soft: f32) -> Seen {
     return out;
 }
 
-fn particle_seen(in: PartOut) -> Seen {
+fn particle_seen(in: PartOut, front: bool) -> Seen {
+    if (is_beam(in.flags)) {
+        return beam_seen(in, front);
+    }
     let mote = (in.flags & MOTE) == MOTE;
     if ((in.flags & 4096u) != 0u && !mote) {
         return mist_seen(in);
@@ -563,6 +590,10 @@ fn particle_seen(in: PartOut) -> Seen {
             // By day it fades as its lamp's light does.
             light *= select(lamp_day_share(), 1.0, indoor);
         }
+        if ((in.flags & VEIL) != 0u && (in.flags >> 30u) == 0u) {
+            out.colour = vec4<f32>(veil_light(light, m.emissive.x, in.world), a);
+            return out;
+        }
         out.colour = vec4<f32>(additive_light(light * glow, m.emissive.x, in.world), a);
         return out;
     }
@@ -574,6 +605,10 @@ fn particle_seen(in: PartOut) -> Seen {
         light = forward_light(c.rgb, in.world, -dir, -dir, 0.9, 0.0, 0.0, bits, in.clip.xy);
     }
     let lit = max(light, self_lit);
+    if (in.l5.w > 0.5) {
+        out.colour = vec4<f32>(min(lit * pre_exposure(), vec3<f32>(HDR_MOST)), a);
+        return out;
+    }
     out.colour = vec4<f32>(through_air(lit, in.world, dir, indoor), a);
     return out;
 }
@@ -583,17 +618,17 @@ fn particle_seen(in: PartOut) -> Seen {
 const SOFT_REACTIVE: f32 = 0.3;
 
 @fragment
-fn fs_particle(in: PartOut) -> SortedOut {
-    let s = particle_seen(in);
+fn fs_particle(in: PartOut, @builtin(front_facing) front: bool) -> SortedOut {
+    let s = particle_seen(in, front);
     var out = sorted_out(s.colour, s.additive);
-    if ((in.flags & 3u) == 2u || (in.flags & 4096u) != 0u) {
+    if (!is_beam(in.flags) && ((in.flags & 3u) == 2u || (in.flags & 4096u) != 0u)) {
         out.reactive = vec4<f32>(clamp(out.colour.a * SOFT_REACTIVE, 0.0, 1.0));
     }
     return out;
 }
 
 @fragment
-fn fs_particle_oit(in: PartOut) -> OitOut {
-    let s = particle_seen(in);
+fn fs_particle_oit(in: PartOut, @builtin(front_facing) front: bool) -> OitOut {
+    let s = particle_seen(in, front);
     return oit_out(s.colour, s.additive, in.world);
 }

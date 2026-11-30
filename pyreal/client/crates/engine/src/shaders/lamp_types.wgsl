@@ -10,9 +10,10 @@ struct Lamp {
     // magic, the dats' light of a colour no lamp burns (a portal's, a spell's); bit 13 an acid
     // body's glow; bit 14 a strike of lightning; bit 15 a portal's own light (`gates::lamp`); bit
     // 16 a held thing's light (`glow::HELD_SHARE`); bit 17 a moving object's light, not burned in;
-    // bit 18 a swamp vent's faint firelight (`lamps::LampKind::Vent`).
+    // bit 18 a swamp vent's faint firelight (`lamps::LampKind::Vent`); bit 19 a beam's
+    // (`lamps::LampKind::Beam`), its brightness in `intensity`.
     flags: u32,
-    // The client's light: colour times intensity.
+    // The client's light: colour times intensity; a beam's, its rod's half (`lamp_retail`).
     retail: vec3<f32>,
     // Bits 0-7 its ray-traced shadow's slot (255 none); above, a seed.
     slot: u32,
@@ -23,6 +24,32 @@ struct Lamp {
     rooms_count: u32,
     // The client's intensity, which `retail`'s colour is multiplied by.
     intensity: f32,
+}
+
+// A beam's lamp (`lamps::LampKind::Beam`, bit 19): its rod's half in place of the client's light.
+const LAMP_BEAM: u32 = 524288u;
+
+// Where lamp `l` lights `p` from: its place, or a beam's rod's nearest point.
+fn lamp_at(l: Lamp, p: vec3<f32>) -> vec3<f32> {
+    if ((l.flags & LAMP_BEAM) == 0u) {
+        return l.position;
+    }
+    let t = clamp(dot(p - l.position, l.retail) / max(dot(l.retail, l.retail), 1e-6), -1.0, 1.0);
+    return l.position + l.retail * t;
+}
+
+// How far from its place a lamp reaches: its range, past either end of a beam's rod.
+fn lamp_reach(l: Lamp) -> f32 {
+    return l.range + select(0.0, length(l.retail), (l.flags & LAMP_BEAM) != 0u);
+}
+
+// The client's light of `l`: colour times intensity; a beam's, its own colour at its strength.
+fn lamp_retail(l: Lamp) -> vec3<f32> {
+    if ((l.flags & LAMP_BEAM) == 0u) {
+        return l.retail;
+    }
+    let top = max(max(l.colour.r, max(l.colour.g, l.colour.b)), 1e-8);
+    return l.colour / top * MAGIC_INTENSITY * l.intensity;
 }
 
 // The most lamps a cluster holds.
@@ -52,8 +79,9 @@ const EMBER: vec3<f32> = vec3<f32>(1.0, 0.2, 0.04);
 const OUTDOOR_GAIN: f32 = 12.0;
 // How bright an acid body's glow is outdoors, of a full lamp's.
 const ACID_LAMP: f32 = 0.45;
-// How bright a portal's own light is outdoors.
+// How bright a portal's own light is outdoors, and a beam's at its brightest.
 const PORTAL_LAMP: f32 = 0.5;
+const BEAM_LAMP: f32 = 0.025;
 // A held thing's light's share of its kind's outdoors (`glow::HELD_SHARE`).
 const HELD_SHARE: f32 = 0.25;
 const OUTDOOR_CORE: f32 = 0.6;
@@ -78,28 +106,30 @@ fn magic(l: Lamp) -> bool {
 
 // An outdoor lamp's colour, its brightest channel one.
 fn outdoor_colour(l: Lamp) -> vec3<f32> {
-    let top = max(max(l.retail.r, max(l.retail.g, l.retail.b)), 1e-4);
+    let retail = lamp_retail(l);
+    let top = max(max(retail.r, max(retail.g, retail.b)), 1e-4);
     if ((l.flags & 16384u) != 0u) {
-        return l.retail.rgb / top;
+        return retail.rgb / top;
     }
     if ((l.flags & 2048u) != 0u) {
         // A blue fire's (a creature of blue fire) keeps its own colour.
-        if (l.retail.b > l.retail.r) {
-            return l.retail.rgb / top;
+        if (retail.b > retail.r) {
+            return retail.rgb / top;
         }
-        return toward(l.retail.rgb / top, FIRE, 0.6);
+        return toward(retail.rgb / top, FIRE, 0.6);
     } else if ((l.flags & 255u) == 2u) {
         return EMBER;
     } else if (magic(l)) {
         // Its own colour as paled, not lamplight's.
         return l.colour / max(max(l.colour.r, max(l.colour.g, l.colour.b)), 1e-8);
     }
-    return toward(l.retail.rgb / top, LAMPLIGHT, 0.75);
+    return toward(retail.rgb / top, LAMPLIGHT, 0.75);
 }
 
 // An outdoor lamp's light `d` metres off, before its gain, flicker and the face it falls on.
 fn outdoor_lamp(l: Lamp, d: f32) -> vec3<f32> {
-    let top = max(max(l.retail.r, max(l.retail.g, l.retail.b)), 1e-4);
+    let retail = lamp_retail(l);
+    let top = max(max(retail.r, max(retail.g, retail.b)), 1e-4);
     let falloff = l.range / 1.5;
     let colour = outdoor_colour(l);
     var bright = clamp(top / 100.0, 0.3, 1.0);
@@ -127,6 +157,11 @@ fn outdoor_lamp(l: Lamp, d: f32) -> vec3<f32> {
         // A strike of lightning: as bright as its flash, for a moment.
         bright = top / LIGHTNING_UNITS * LIGHTNING_GAIN;
         reach = clamp(falloff, 4.0, 16.0);
+    }
+    if ((l.flags & LAMP_BEAM) != 0u) {
+        // A beam's light, a strip along it as bright as the beam is.
+        bright = BEAM_LAMP * l.intensity;
+        reach = clamp(falloff, 1.5, 3.0);
     }
     if ((l.flags & 65536u) != 0u) {
         bright *= HELD_SHARE;

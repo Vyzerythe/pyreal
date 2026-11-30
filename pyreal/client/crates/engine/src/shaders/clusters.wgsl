@@ -47,7 +47,8 @@ fn build(@builtin(workgroup_id) wg: vec3<u32>, @builtin(local_invocation_index) 
         let l = lamps[i];
         let c = (frame.view * vec4<f32>(l.position, 1.0)).xyz;
         let d = max(max(lo - c, c - hi), vec3<f32>(0.0));
-        if (dot(d, d) <= l.range * l.range) {
+        let r = lamp_reach(l);
+        if (dot(d, d) <= r * r) {
             let k = atomicAdd(&found, 1u);
             if (k < CLUSTER_MOST) {
                 cluster_lamps[cluster * CLUSTER_MOST + k] = i;

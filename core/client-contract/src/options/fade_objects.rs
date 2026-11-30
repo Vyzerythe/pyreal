@@ -1,5 +1,6 @@
-//! Fade Objects In and Out: things coming into view ease in, portals open, and spell bolts and
-//! arrows that miss fade as they are taken away. This client's own check box, a boolean in the option value store, on at every preset.
+//! Fade Objects In and Out: things coming into view ease in, portals open, spell bolts and
+//! arrows that miss fade as they are taken away, and spell pieces that end with no impact of
+//! their own (a ring's waves) fade out. This client's own check box, a boolean in the option value store, on at every preset.
 
 use crate::view::PrefValue;
 
@@ -12,8 +13,9 @@ pub const CAPTION: &str = "Fade Objects In and Out";
 /// What the check box does, for the row's tooltip.
 pub const NOTE: &str =
     "Eases things into view as they come near, opens portals as they appear and \
-     fades spell bolts and arrows that miss as they are taken away. The original game showed and \
-     removed them at once and had no such setting.";
+     fades spell bolts and arrows that miss as they are taken away. The waves of ring spells \
+     and the pieces of wall spells fade out as they end. The original game showed and removed \
+     them at once and had no such setting.";
 
 /// Register the check box in the option value store, on.
 pub fn register() -> usize {

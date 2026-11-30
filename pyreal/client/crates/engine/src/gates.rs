@@ -574,6 +574,15 @@ pub fn mote_word(dust: Vec3, purple: f32, alpha: f32) -> u32 {
         | q(g(dust.x), 15.0) << 28
 }
 
+/// A mote's word with its alpha scaled by `shown`, its colour and purple kept.
+#[must_use]
+pub fn faded_mote_word(word: u32, shown: f32) -> u32 {
+    #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)] // 0 to 255
+    let alpha =
+        (f32::from(u8::try_from(word & 0xFF).unwrap_or(0)) * shown.clamp(0.0, 1.0)).round() as u32;
+    word & !0xFF | alpha
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -655,6 +664,9 @@ mod tests {
         assert_eq!(w & 0xFF, 255);
         assert_eq!((w >> 8) & 0xFF, 255);
         assert_eq!(w >> 20, 0xFFF);
+        let faded = faded_mote_word(w, 0.2);
+        assert_eq!(faded & 0xFF, 51);
+        assert_eq!(faded & !0xFF, w & !0xFF);
     }
 
     /// The portal's colour and its reach ride in its ball's empty entries.

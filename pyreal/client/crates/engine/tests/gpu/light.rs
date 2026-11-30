@@ -658,6 +658,7 @@ fn cluster_lists_hold_the_lamps_that_touch_them() {
             flash: false,
             held: false,
             seed: 0,
+            line: Vec3::ZERO,
         });
     }
     let size = (320u32, 180u32);

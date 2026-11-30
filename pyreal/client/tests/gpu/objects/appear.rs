@@ -1,10 +1,14 @@
 //! Objects ease into view when they come while the character plays, and not when they come with
 //! the land at log-in; a missile the server deletes in flight goes as a ghost, and one that hit
-//! does not. Fixture: the retail dats and a graphics device.
+//! does not; a spell piece hidden by an impact with no effect of its own dissolves out, and with
+//! the setting off goes at once. Fixture: the retail dats and a graphics device.
 
 use std::time::{Duration, Instant};
 
 use pyreal_client::app::App;
+use pyreal_client_contract::options::fade_objects::FADE_OBJECTS;
+use pyreal_client_contract::options::store;
+use pyreal_client_contract::PrefValue;
 use pyreal_client_net::client_session::SessionEvent;
 use pyreal_client_runtime::config::Config;
 use pyreal_client_runtime::scene::SceneConfig;
@@ -18,15 +22,23 @@ use pyreal_protocol::Message;
 
 use crate::common::gpu_lock;
 
-/// The academy door's setup, and Flame Bolt's.
+/// The academy door's setup, Flame Bolt's and its script table (with its Explode), and Bed of
+/// Blades' piece (a whirling blade the server sends with no script table).
 const DOOR: u32 = 0x0200_05DA;
 const BOLT: u32 = 0x0200_040D;
+const BOLT_SCRIPTS: u32 = 0x3400_0005;
+const BLADE: u32 = 0x0200_03FC;
 /// `PhysicsState`'s missile, no-draw and ethereal bits.
 const MISSILE: u32 = 0x40;
 const NODRAW: u32 = 0x20;
 const ETHEREAL: u32 = 0x4;
 
 fn app() -> App {
+    app_with(true)
+}
+
+/// The app with Fade Objects In and Out `fade` (a store value, read as the world is loaded).
+fn app_with(fade: bool) -> App {
     let mut app = App::new(Config {
         headless: true,
         width: 320,
@@ -37,6 +49,9 @@ fn app() -> App {
         ..Default::default()
     })
     .expect("a headless App over the retail dats");
+    // A headless app without its interface registers no preferences: the setting reads on.
+    let _ = pyreal_client_contract::options::fade_objects::register();
+    assert!(store::set_value(FADE_OBJECTS, PrefValue::Bool(fade)));
     app.load_static_scene(SceneConfig {
         character: true,
         land_radius: 1,
@@ -47,8 +62,9 @@ fn app() -> App {
     app
 }
 
-/// Server object `id` of `setup` with state word `state`, `ahead` metres in front of the camera.
-fn create(app: &mut App, id: ObjectId, setup: u32, state: u32, ahead: f32) {
+/// Server object `id` of `setup` with state word `state` and script table `scripts`, `ahead`
+/// metres in front of the camera.
+fn create(app: &mut App, id: ObjectId, setup: u32, scripts: Option<u32>, state: u32, ahead: f32) {
     let (block, camera) = {
         let w = app.world_state().expect("a world");
         (
@@ -62,6 +78,10 @@ fn create(app: &mut App, id: ObjectId, setup: u32, state: u32, ahead: f32) {
     };
     p.physicsdesc.bitfield |= flags::SETUP | flags::POSITION;
     p.physicsdesc.setup_id = Some(setup);
+    if scripts.is_some() {
+        p.physicsdesc.bitfield |= flags::PETABLE;
+        p.physicsdesc.phstable_id = scripts;
+    }
     p.physicsdesc.state = state;
     p.physicsdesc.position = Some(pyreal_protocol::types::PositionWire {
         objcell_id: (u32::try_from(block.0).expect("a block") << 24)
@@ -81,6 +101,45 @@ fn create(app: &mut App, id: ObjectId, setup: u32, state: u32, ahead: f32) {
         },
         LocalTime(1.0),
     );
+}
+
+/// The server's state word `state` for `id`.
+fn set_state(app: &mut App, id: ObjectId, state: u32, at: f64) {
+    let timestamps = pyreal_protocol::types::physicsdesc::PhysicsEventStamp {
+        instance: 1,
+        event: 1,
+    };
+    app.probe_mut().objects_mut().apply_event(
+        &SessionEvent::WorldObject {
+            opcode: ItemSetState::OPCODE,
+            body: pyreal_protocol::write_body(&ItemSetState {
+                state,
+                id,
+                timestamps,
+            })
+            .expect("a state"),
+        },
+        LocalTime(at),
+    );
+}
+
+/// The server's delete of `id`.
+fn delete(app: &mut App, id: ObjectId, at: f64) {
+    app.probe_mut().objects_mut().apply_event(
+        &SessionEvent::WorldObject {
+            opcode: ItemDeleteObject::OPCODE,
+            body: pyreal_protocol::write_body(&ItemDeleteObject {
+                id,
+                instance_sequence: 1,
+            })
+            .expect("a delete"),
+        },
+        LocalTime(at),
+    );
+}
+
+fn ghosts(app: &App) -> usize {
+    app.renderer().bridge.as_ref().map_or(0, |b| b.ghosts())
 }
 
 fn showing(app: &App, id: ObjectId) -> Option<Show> {
@@ -108,7 +167,7 @@ fn what_comes_with_the_land_shows_at_once_and_what_comes_later_eases_in() {
     }
     // A create with the log-in's land: drawn whole from its first frame.
     let early = ObjectId(0x7000_0050);
-    create(&mut app, early, DOOR, 0, 8.0);
+    create(&mut app, early, DOOR, None, 0, 8.0);
     assert!(app.frame());
     assert_eq!(
         showing(&app, early),
@@ -120,7 +179,7 @@ fn what_comes_with_the_land_shows_at_once_and_what_comes_later_eases_in() {
     let quiet = Duration::from_secs_f64(ARRIVAL_QUIET + 0.3);
     let _ = frames_until(&mut app, quiet, |_| false);
     let later = ObjectId(0x7000_0051);
-    create(&mut app, later, DOOR, 0, 6.0);
+    create(&mut app, later, DOOR, None, 0, 6.0);
     assert!(app.frame());
     let first = showing(&app, later);
     assert!(
@@ -153,20 +212,10 @@ fn a_missile_deleted_in_flight_goes_as_a_ghost() {
         assert!(app.frame());
     }
     let bolt = ObjectId(0x7000_0060);
-    create(&mut app, bolt, BOLT, MISSILE, 6.0);
+    create(&mut app, bolt, BOLT, Some(BOLT_SCRIPTS), MISSILE, 6.0);
     assert!(app.frame());
     assert!(showing(&app, bolt).is_some(), "the bolt is drawn");
-    app.probe_mut().objects_mut().apply_event(
-        &SessionEvent::WorldObject {
-            opcode: ItemDeleteObject::OPCODE,
-            body: pyreal_protocol::write_body(&ItemDeleteObject {
-                id: bolt,
-                instance_sequence: 1,
-            })
-            .expect("a delete"),
-        },
-        LocalTime(2.0),
-    );
+    delete(&mut app, bolt, 2.0);
     assert!(app.frame());
     let bridge = app.renderer().bridge.as_ref().expect("a bridge");
     assert_eq!(bridge.showing(bolt), None, "the world let it go");
@@ -184,7 +233,7 @@ fn a_missile_deleted_in_flight_goes_as_a_ghost() {
 }
 
 /// A spell that hits is hidden by its impact (the server's state word with no-draw, beside its
-/// Explode script) before its delete, and ends as it did: no ghost.
+/// Explode script, which its script table has) before its delete, and ends as it did: no ghost.
 #[test]
 fn a_missile_that_hit_goes_at_its_delete() {
     let _gpu = gpu_lock();
@@ -193,38 +242,89 @@ fn a_missile_that_hit_goes_at_its_delete() {
         assert!(app.frame());
     }
     let bolt = ObjectId(0x7000_0061);
-    create(&mut app, bolt, BOLT, MISSILE, 6.0);
+    create(&mut app, bolt, BOLT, Some(BOLT_SCRIPTS), MISSILE, 6.0);
     assert!(app.frame());
-    let timestamps = pyreal_protocol::types::physicsdesc::PhysicsEventStamp {
-        instance: 1,
-        event: 1,
-    };
-    app.probe_mut().objects_mut().apply_event(
-        &SessionEvent::WorldObject {
-            opcode: ItemSetState::OPCODE,
-            body: pyreal_protocol::write_body(&ItemSetState {
-                state: MISSILE | NODRAW | ETHEREAL,
-                id: bolt,
-                timestamps,
-            })
-            .expect("a state"),
-        },
-        LocalTime(2.0),
-    );
+    set_state(&mut app, bolt, MISSILE | NODRAW | ETHEREAL, 2.0);
     assert!(app.frame());
-    app.probe_mut().objects_mut().apply_event(
-        &SessionEvent::WorldObject {
-            opcode: ItemDeleteObject::OPCODE,
-            body: pyreal_protocol::write_body(&ItemDeleteObject {
-                id: bolt,
-                instance_sequence: 1,
-            })
-            .expect("a delete"),
-        },
-        LocalTime(3.0),
+    assert_eq!(
+        ghosts(&app),
+        0,
+        "its Explode stands for its going: no dissolve"
     );
+    delete(&mut app, bolt, 3.0);
     assert!(app.frame());
     let bridge = app.renderer().bridge.as_ref().expect("a bridge");
     assert_eq!(bridge.showing(bolt), None, "the world let it go");
     assert_eq!(bridge.ghosts(), 0, "a missile that hit leaves no ghost");
+}
+
+/// A spell piece whose impact has no effect of its own (Bed of Blades' blade, which the server
+/// sends with no script table) is hidden by its impact's state word: its model dissolves out
+/// where it was, nothing picks it, and its delete five seconds later leaves nothing behind.
+#[test]
+fn a_spell_piece_hidden_with_no_impact_of_its_own_dissolves() {
+    let _gpu = gpu_lock();
+    let mut app = app();
+    for _ in 0..4 {
+        assert!(app.frame());
+    }
+    let blade = ObjectId(0x7000_0062);
+    create(&mut app, blade, BLADE, None, MISSILE, 6.0);
+    assert!(app.frame());
+    let number = app
+        .renderer()
+        .bridge
+        .as_ref()
+        .and_then(|b| b.number_of(blade))
+        .expect("the blade is drawn");
+    set_state(&mut app, blade, MISSILE | NODRAW | ETHEREAL, 2.0);
+    assert!(app.frame());
+    let bridge = app.renderer().bridge.as_ref().expect("a bridge");
+    assert_eq!(bridge.ghosts(), 1, "its model dissolves as a ghost");
+    assert!(
+        bridge.showing(blade).is_some(),
+        "the hidden piece is still in the world"
+    );
+    assert_ne!(
+        bridge.number_of(blade),
+        Some(number),
+        "nothing picks what dissolves"
+    );
+    let most = Duration::from_secs_f32(VANISH_SECONDS + 2.0);
+    assert!(
+        frames_until(&mut app, most, |a| ghosts(a) == 0),
+        "the model is gone once dissolved"
+    );
+    delete(&mut app, blade, 7.0);
+    assert!(
+        frames_until(&mut app, most, |a| ghosts(a) == 0
+            && a.renderer()
+                .bridge
+                .as_ref()
+                .is_some_and(|b| b.showing(blade).is_none())),
+        "its delete leaves nothing behind"
+    );
+}
+
+/// With Fade Objects In and Out off, a spell piece hidden by its impact goes at once, as retail's.
+#[test]
+fn with_the_setting_off_a_quiet_impact_goes_at_once() {
+    let _gpu = gpu_lock();
+    let mut app = app_with(false);
+    for _ in 0..4 {
+        assert!(app.frame());
+    }
+    assert!(
+        app.renderer().bridge.as_ref().is_some_and(|b| !b.appear),
+        "the setting is off"
+    );
+    let blade = ObjectId(0x7000_0063);
+    create(&mut app, blade, BLADE, None, MISSILE, 6.0);
+    assert!(app.frame());
+    set_state(&mut app, blade, MISSILE | NODRAW | ETHEREAL, 2.0);
+    assert!(app.frame());
+    assert_eq!(ghosts(&app), 0, "hidden at once");
+    delete(&mut app, blade, 7.0);
+    assert!(app.frame());
+    assert_eq!(ghosts(&app), 0, "and deleted at once");
 }
