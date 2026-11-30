@@ -173,8 +173,62 @@ fn unproject(p: vec2<f32>, d: f32) -> vec3<f32> {
     return h.xyz / h.w;
 }
 
+// A value noise over the plane, 0 to 1, for the ambience's swirl.
+fn swirl_noise(p: vec2<f32>) -> f32 {
+    let i = floor(p);
+    let f = fract(p);
+    let u = f * f * (3.0 - 2.0 * f);
+    let h = vec4<f32>(
+        dot(i, vec2<f32>(127.1, 311.7)),
+        dot(i + vec2<f32>(1.0, 0.0), vec2<f32>(127.1, 311.7)),
+        dot(i + vec2<f32>(0.0, 1.0), vec2<f32>(127.1, 311.7)),
+        dot(i + vec2<f32>(1.0, 1.0), vec2<f32>(127.1, 311.7)),
+    );
+    let r = fract(sin(h) * 43758.5453);
+    return mix(mix(r.x, r.y, u.x), mix(r.z, r.w, u.x), u.y);
+}
+
+// The sky seen along `dir` under the ambience the eye stands in: its colours overhead and at the
+// horizon at the sky's own brightness, turning slowly about the zenith in billows when it swirls.
+fn ambience_sky(dir: vec3<f32>, sky: vec3<f32>) -> vec3<f32> {
+    let share = frame.ambience_zenith.w;
+    if (share <= 0.0) {
+        return sky;
+    }
+    let up = clamp(dir.z, 0.0, 1.0);
+    var tint = mix(frame.ambience_horizon.rgb, frame.ambience_zenith.rgb, smoothstep(0.0, 0.7, up));
+    let swirl = frame.ambience_horizon.w;
+    if (swirl > 0.0) {
+        // A spiral: the turn grows toward the horizon, so the billows wind about the zenith.
+        let r = length(dir.xy) / (dir.z + 0.35);
+        let turn = frame.sun_light.w * 0.012 + r * 1.6;
+        let c = cos(turn);
+        let s = sin(turn);
+        let q = vec2<f32>(c * dir.x - s * dir.y, s * dir.x + c * dir.y) / (dir.z + 0.35);
+        let n = swirl_noise(q * 2.2) * 0.65 + swirl_noise(q * 5.1 + 7.0) * 0.35;
+        tint *= mix(1.0, 0.35 + 1.3 * n, swirl);
+    }
+    return mix(sky, tint * luma(sky), share);
+}
+
+// How far the upscaler should trust this frame over its history at the pixel being lit: the drops'
+// rings on wet ground, which come and go within a few frames.
+var<private> drop_mark: f32 = 0.0;
+
+struct LitOut {
+    @location(0) colour: vec4<f32>,
+    @location(1) reactive: vec4<f32>,
+}
+
 @fragment
-fn fs_lighting(in: FsIn) -> @location(0) vec4<f32> {
+fn fs_lighting(in: FsIn) -> LitOut {
+    var out: LitOut;
+    out.colour = lit_pixel(in);
+    out.reactive = vec4<f32>(drop_mark);
+    return out;
+}
+
+fn lit_pixel(in: FsIn) -> vec4<f32> {
     let px = vec2<i32>(in.pos.xy);
     let d = textureLoad(g_depth, px, 0);
     let dir = view_line(pixel_ndc(in.pos.xy));
@@ -189,13 +243,14 @@ fn fs_lighting(in: FsIn) -> @location(0) vec4<f32> {
             var sky: vec3<f32>;
             if (air.cloud.x > 0.0) {
                 let cl = cloud_cover(in.pos.xy);
-                sky = heavens_behind(dir, pixel) * (1.0 - clamp(cl.a, 0.0, 1.0)) + cl.rgb;
+                sky = ambience_sky(dir, heavens_behind(dir, pixel)) * (1.0 - clamp(cl.a, 0.0, 1.0))
+                    + cl.rgb * frame.ambience_clouds.rgb;
             } else {
-                sky = heavens(dir, pixel);
+                sky = ambience_sky(dir, heavens(dir, pixel));
             }
             return vec4<f32>(min(sky * pre_exposure(), vec3<f32>(HDR_MOST)), 1.0);
         }
-        return vec4<f32>(sky_colour(dir) * pre_exposure(), 1.0);
+        return vec4<f32>(ambience_sky(dir, sky_colour(dir)) * pre_exposure(), 1.0);
     }
     let world = unproject(in.pos.xy, d);
     let surface = textureLoad(g_albedo, px, 0);
@@ -231,6 +286,12 @@ fn fs_lighting(in: FsIn) -> @location(0) vec4<f32> {
     // Wet where the water reaches: darker, and shining; under it, the water does the mirroring,
     // taking it over across the water's thin edge.
     var covered = 0.0;
+    // How much of a film of rain smooths the surface, 0 to 1, and the film's own face: level where
+    // the surface faces up, ringed by the drops landing on it near the eye, runnelled down a slope.
+    var film = 0.0;
+    var film_n = n;
+    // How much of the light the drops' rings on it catch.
+    var drops = 0.0;
     // How snowy the land is, and what the prints in it keep of the sun.
     var snowy = 0.0;
     var print_sun = 1.0;
@@ -243,16 +304,69 @@ fn fs_lighting(in: FsIn) -> @location(0) vec4<f32> {
         if (covered >= 1.0) {
             bits |= G_NO_MIRROR;
         }
-        // The rain's, where no roof keeps it off: soaked darker and deeper in colour and a little
-        // glossier, and puddles on the open ground whose mirror the puddles' pass lays on.
+        // The rain's, where no roof keeps it off: soaked darker and deeper in colour, hard ground
+        // under a film that smooths it to a soft sheen, and puddles on the open ground whose
+        // mirror the puddles' pass lays on.
         if (frame.jitter.z > 0.0 || frame.rain.w > 0.0) {
             // A wall is read a step out from its face, clear of its own top.
             open = 1.0 - shelter_share(world + vec3<f32>(n.xy * 0.35, 0.0), 0.4);
-            // Snow takes up the rain: no soak and no puddles on it.
+            // Snow takes up the rain: no soak and no puddles on it; water takes none.
             let soak = rain_soak(n) * open * (1.0 - snowy);
-            albedo = max(mix(vec3<f32>(luma(albedo)), albedo, 1.0 + 0.25 * soak), vec3<f32>(0.0))
-                * (1.0 - 0.4 * soak);
-            m.r = mix(m.r, min(m.r, max(m.r * 0.7, 0.55)), soak);
+            if (soak > 0.0 && (bits & G_WATER) == 0u) {
+                var share: f32;
+                if ((bits & G_TERRAIN) != 0u) {
+                    share = land_wet_share(world.xy);
+                } else {
+                    share = KIND_WET[materials[textureLoad(g_ids, px, 0).r].kind];
+                }
+                let dark = soak * sqrt(share);
+                // No sheen far off, where the film would only wash the hills grey.
+                film = sqrt(soak) * share * (1.0 - smoothstep(WET_FAR.x, WET_FAR.y, dist));
+                albedo = max(mix(vec3<f32>(luma(albedo)), albedo, 1.0 + 0.25 * dark), vec3<f32>(0.0))
+                    * (1.0 - WET_DARKER * dark);
+                // A roof or a wall sheds the rain: runnels down it while it rains, damp between,
+                // and a roof, above the land, at most half the ground's sheen.
+                var flat = smoothstep(0.6, 0.9, n.z);
+                if ((bits & G_TERRAIN) == 0u && film > 0.0) {
+                    var raised = 0.0;
+                    if (has_land()) {
+                        raised = smoothstep(1.0, 2.5, world.z - land_height(world.xy).x);
+                    }
+                    film *= 1.0 - WET_ROOF_LESS * raised;
+                    flat = smoothstep(0.88, 0.97, n.z) * (1.0 - raised);
+                    let run_part = (1.0 - flat) * smoothstep(-0.2, 0.0, n.z);
+                    if (run_part > 0.0) {
+                        let near = frame.rain.z * (1.0 - smoothstep(15.0, 30.0, dist));
+                        var held = 0.25;
+                        if (near > 0.0 && dot(n.xy, n.xy) > 1e-6) {
+                            let run = film_runoff(world, n, pixel_foot(dist));
+                            held = mix(held, run.y, near);
+                            let down = normalize(n.xy);
+                            film_n = normalize(n - vec3<f32>(-down.y, down.x, 0.0) * run.x * WET_RUN_BEND * near * run_part);
+                            drop_mark = max(drop_mark, run.y * 0.6 * near * run_part);
+                        }
+                        film *= mix(1.0, mix(WET_RUN_DRY, 1.0, held), run_part);
+                    }
+                }
+                m.r = mix(m.r, min(m.r, WET_FILM_ROUGH), film);
+                let level = film * flat;
+                if (level > 0.0) {
+                    film_n = normalize(mix(film_n, vec3<f32>(0.0, 0.0, 1.0), level * 0.8));
+                    // Stirred while it rains, near enough to see it.
+                    let stir = level * frame.rain.z * (1.0 - smoothstep(30.0, 60.0, dist));
+                    if (stir > 0.0) {
+                        film_n = normalize(film_n - vec3<f32>(film_stir(world.xy) * WET_STIR * stir, 0.0));
+                    }
+                    // Only while it rains, and near enough to see.
+                    let near = level * frame.rain.z * (1.0 - smoothstep(8.0, 22.0, dist));
+                    if (near > 0.0) {
+                        let dr = film_drops(world.xy, pixel_foot(dist));
+                        film_n = normalize(film_n - vec3<f32>(dr.xy * WET_DROP_BEND * near, 0.0));
+                        drops = dr.z * near;
+                        drop_mark = min(drops * 2.0, 0.8);
+                    }
+                }
+            }
             if ((bits & G_TERRAIN) != 0u && wet.x < 0.01 && open > 0.0) {
                 let pd = puddle_at(world, n) * open * (1.0 - snowy);
                 puddle = pd.x;
@@ -309,7 +423,14 @@ fn fs_lighting(in: FsIn) -> @location(0) vec4<f32> {
     }
     var lamp = LampLight(vec3<f32>(0.0), vec3<f32>(0.0), vec3<f32>(0.0));
     if (has(F_LAMPS)) {
-        lamp = lamp_light(world, n, v, m.r, mix(vec3<f32>(0.04), albedo, m.g), bits, depth, in.pos.xy, true);
+        // A film of rain mirrors the lamps more sharply than the sun or the sky.
+        let lamp_rough = min(m.r, mix(m.r, WET_LAMP_ROUGH, film));
+        // The mirrored lamps are the night's: by day they fade as the lamps' glow does.
+        if (film > 0.0) {
+            lamp_wet = film * lamp_day_share();
+            lamp_film_n = film_n;
+        }
+        lamp = lamp_light(world, n, v, lamp_rough, mix(vec3<f32>(0.04), albedo, m.g), bits, depth, in.pos.xy, true);
     } else if ((bits & G_INDOOR) != 0u && has(F_PHYSICAL)) {
         lamp.diffuse = max(room_floor(vec3<f32>(0.0), vec3<f32>(0.0)), vec3<f32>(0.0));
     }
@@ -353,10 +474,11 @@ fn fs_lighting(in: FsIn) -> @location(0) vec4<f32> {
     }
     // Smooth ground (ice) shows a soft sheen of the sky, mostly at a glance; smooth room walls a
     // soft sheen of the room's light, and of the probes' where they are trusted.
-    let sheen = sheen_of(own_rough) * sheen_of(m.r);
+    // A film of rain shows a fainter one.
+    let sheen = sheen_of(own_rough) * sheen_of(m.r) + film * WET_SHEEN;
     if (sheen > 0.0 && m.g <= 0.5 && has(F_PHYSICAL) && (bits & (G_NO_MIRROR | G_WATER)) == 0u) {
-        let r = reflect(dir, n);
-        let k = env_brdf(vec3<f32>(0.04), m.r, max(dot(n, v), 0.0)) * sheen * ao;
+        let r = reflect(dir, film_n);
+        let k = env_brdf(vec3<f32>(0.04), m.r, max(dot(film_n, v), 0.0)) * sheen * ao;
         if ((bits & G_INDOOR) != 0u) {
             // The ray spread by the roughness, a new way each frame for the smoothing to blend.
             let turn = frame.wind.w * 7.31;
@@ -377,7 +499,7 @@ fn fs_lighting(in: FsIn) -> @location(0) vec4<f32> {
             room = mix(room, hit.rgb, hit.a);
             // In place of the plain room light `shade_lit` mirrored.
             c += k * (room * ROOM_SHEEN - ambient);
-        } else if ((bits & G_TERRAIN) != 0u && has(F_ATMOSPHERE)) {
+        } else if (((bits & G_TERRAIN) != 0u || film > 0.0) && has(F_ATMOSPHERE)) {
             let up = smoothstep(-0.3, 0.5, r.z);
             let flat = frame.sky_light.rgb * mix(0.35, 1.0, up);
             let seen = sky_radiance(normalize(vec3<f32>(r.xy, max(r.z, 0.05))));
@@ -408,6 +530,14 @@ fn fs_lighting(in: FsIn) -> @location(0) vec4<f32> {
         let crystals = min(snowy, max(land_typed(world.xy, bitcast<u32>(frame.trail.w)), frame.snow.y));
         let g = snow_glint(world.xy, v, foot) * crystals * (1.0 - smoothstep(12.0, 25.0, dist));
         c += frame.sun_light.rgb * g * sun_vis * 4.0;
+    }
+    // The drops' rings on a film of rain catch the overcast's light, and a lamp's near by.
+    if (drops > 0.0) {
+        var air_light = frame.fog.rgb;
+        if (has(F_PHYSICAL)) {
+            air_light = frame.sky_light.rgb;
+        }
+        c += (air_light + lamp.diffuse) * drops * WET_DROP_LIGHT * 0.25;
     }
     // Drops splashing on the open ground near the eye, lit by the overcast.
     if (open > 0.0 && frame.rain.z > 0.0 && dist < 16.0 && n.z > 0.3) {

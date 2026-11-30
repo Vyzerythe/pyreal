@@ -91,7 +91,10 @@ fn weather_rain_and_snow_change_the_frame() {
     let dry_next = frames(&mut engine, &region, &cam, 0.5, 1);
     engine.renderer.weather.falls(Fall::Rain, false);
     let rain = frames(&mut engine, &region, &cam, 0.5, 300);
-    assert!(engine.renderer.weather.wet > 0.4, "the ground soaks");
+    assert!(
+        engine.renderer.weather.wet > 0.05,
+        "the ground starts to soak"
+    );
     // Weather Effects off: on the next frame nothing falls and nothing is wet.
     engine.renderer.weather.on = false;
     let rain_off = frames(&mut engine, &region, &cam, 0.5, 1);

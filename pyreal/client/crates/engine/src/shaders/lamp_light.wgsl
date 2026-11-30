@@ -90,7 +90,7 @@ fn retail_lamp(l: Lamp, n: vec3<f32>, to: vec3<f32>, d: f32) -> vec3<f32> {
         return vec3<f32>(0.0);
     }
     if ((l.flags & 131072u) != 0u) {
-        return l.retail * max(dot(n, to / d), 0.0) / d;
+        return lamp_retail(l) * max(dot(n, to / d), 0.0) / d;
     }
     let reach = l.range * (1.3 / 1.5);
     let n_dot = (dot(n, to) + d * 0.5) * 0.6666667;
@@ -98,8 +98,8 @@ fn retail_lamp(l: Lamp, n: vec3<f32>, to: vec3<f32>, d: f32) -> vec3<f32> {
         return vec3<f32>(0.0);
     }
     let denom = select(d, d * d * d, d > 1.0);
-    let colour = l.retail / max(l.intensity, 1e-6);
-    return min(l.retail * (1.0 - d / reach) * (n_dot / denom), colour);
+    let retail = lamp_retail(l);
+    return min(retail * (1.0 - d / reach) * (n_dot / denom), retail / max(l.intensity, 1e-6));
 }
 
 // Whether `l` lights `p`: inside one of its rooms' boxes, so no wall passes its light.
@@ -118,6 +118,14 @@ const ROOM_SLACK: f32 = 0.15;
 
 // `traced`: the point is the G-buffer's at `px`, so the ray-traced shadows there are its own
 // (a translucent surface's are not).
+// How much of a film of rain the surface `lamp_light` lights carries, 0 to 1, faded by day as the
+// lamps' glow is: outdoors only a wet surface mirrors the lamps, and only where this is above a
+// trace. The lighting sets it for each pixel; no other caller does.
+var<private> lamp_wet: f32 = 0.0;
+// The face of that film, which mirrors them.
+var<private> lamp_film_n: vec3<f32> = vec3<f32>(0.0, 0.0, 1.0);
+const LAMP_WET_LEAST: f32 = 0.01;
+
 fn lamp_light(world: vec3<f32>, n: vec3<f32>, v: vec3<f32>, rough: f32, f0: vec3<f32>,
               bits: u32, depth: f32, px: vec2<f32>, traced: bool) -> LampLight {
     var out: LampLight;
@@ -160,15 +168,17 @@ fn lamp_light(world: vec3<f32>, n: vec3<f32>, v: vec3<f32>, rough: f32, f0: vec3
     var summed = vec3<f32>(0.0);
     // Magic lights' share of it, whitened by retail's clamp rather than held to their hue.
     var magic_summed = vec3<f32>(0.0);
-    // Outdoors, the same sum of the client's lamp light (its colour over the distance).
+    // Outdoors, the same sum of the client's lamp light (its colour over the distance), and what
+    // a wet surface mirrors of it.
     var outdoors = vec3<f32>(0.0);
+    var mirrored = vec3<f32>(0.0);
     for (var k = 0u; k < count; k++) {
         let l = lamps[cluster_lamps[cluster * CLUSTER_MOST + k]];
         // A lamp in a room lights the rooms; one outdoors, the outdoors.
         if (((l.flags & 256u) != 0u) != indoor || !lamp_reaches(l, world)) {
             continue;
         }
-        let to = l.position - world;
+        let to = lamp_at(l, world) - world;
         let d2 = max(dot(to, to), 1e-4);
         let d = sqrt(d2);
         if (d >= l.range) {
@@ -204,6 +214,12 @@ fn lamp_light(world: vec3<f32>, n: vec3<f32>, v: vec3<f32>, rough: f32, f0: vec3
             // Grass over the ground takes no more of it than the ground's darker face would.
             let share = select(1.0, 0.45, foliage);
             outdoors += outdoor_lamp(l, d) * flame * took * vis * share;
+            if (lamp_wet > LAMP_WET_LEAST) {
+                let fdl = dot(lamp_film_n, dir);
+                if (fdl > 0.0) {
+                    mirrored += ggx(lamp_film_n, v, dir, rough, f0) * fdl * outdoor_lamp(l, d) * flame * vis;
+                }
+            }
             // Its glass and flame, a hand round it (render-hifi's glowing part).
             let part = select(0.5, 0.35, (l.flags & 2048u) != 0u) * select(1.0, 0.0, (l.flags & 255u) == 2u);
             if (d < part) {
@@ -212,8 +228,9 @@ fn lamp_light(world: vec3<f32>, n: vec3<f32>, v: vec3<f32>, rough: f32, f0: vec3
             }
         } else if (has(F_PHYSICAL)) {
             // Its colour in retail's colour space, its brightest channel one.
-            let top = max(max(l.retail.r, max(l.retail.g, l.retail.b)), 1e-4);
-            let tint = pow(l.retail.rgb / top, vec3<f32>(1.0 / 2.2));
+            let retail = lamp_retail(l);
+            let top = max(max(retail.r, max(retail.g, retail.b)), 1e-4);
+            let tint = pow(retail.rgb / top, vec3<f32>(1.0 / 2.2));
             let e = room_lamp(l, d2) * flame * vis;
             {
                 // The client's burn of a cell's lights: wrapped half way round, over the square
@@ -234,13 +251,14 @@ fn lamp_light(world: vec3<f32>, n: vec3<f32>, v: vec3<f32>, rough: f32, f0: vec3
             }
         } else if (volume) {
             // A volume takes the client's light as its colour over the distance, to its range.
-            out.diffuse += l.retail * flame * (lit / max(d, 1.0)) * (1.0 - smoothstep(0.85, 1.0, d / l.range)) * vis;
+            out.diffuse += lamp_retail(l) * flame * (lit / max(d, 1.0)) * (1.0 - smoothstep(0.85, 1.0, d / l.range)) * vis;
         } else {
             out.diffuse += retail_lamp(l, n, to, d);
         }
     }
     if (!indoor && has(F_PHYSICAL)) {
         out.diffuse += outdoors * outdoor_lamp_scale();
+        out.specular += mirrored * lamp_wet * outdoor_lamp_scale();
     }
     if (indoor && has(F_PHYSICAL)) {
         out.diffuse = max(out.diffuse, room_floor(summed, magic_summed));

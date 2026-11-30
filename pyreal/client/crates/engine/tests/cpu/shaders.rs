@@ -108,6 +108,32 @@ fn the_shaders_know_each_kinds_roughness() {
     );
 }
 
+/// The shaders' wet share for each surface kind is the kind's own, in `SurfaceKind::ALL`'s order.
+#[test]
+fn the_shaders_know_each_kinds_wet_share() {
+    use pyreal_engine::asset::material::SurfaceKind;
+    let share = SurfaceKind::ALL
+        .iter()
+        .map(|k| format!("{:?}", k.wet_share()))
+        .collect::<Vec<_>>()
+        .join(", ");
+    let n = SurfaceKind::ALL.len();
+    assert!(source::lighting().contains(&format!("const KIND_WET = array<f32, {n}>({share});")));
+}
+
+/// Only the lighting tells the lamps a surface is wet: outdoors nothing else mirrors them.
+#[test]
+fn only_the_lighting_wets_what_the_lamps_light() {
+    assert!(source::lighting().contains("lamp_wet = film * lamp_day_share();"));
+    // The forward module is the lamps' other reader: translucent surfaces, particles, falls.
+    let forward = source::forward();
+    assert!(forward.contains("var<private> lamp_wet"));
+    assert!(
+        !forward.contains("lamp_wet = "),
+        "the forward module leaves the lamps dry"
+    );
+}
+
 /// The teleport mark stays a few pixels wide however far off it is, and never smaller than a
 /// person near by.
 #[test]

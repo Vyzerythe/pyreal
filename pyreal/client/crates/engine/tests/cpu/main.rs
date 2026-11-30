@@ -3,6 +3,7 @@
 //! frame's jitter, upscaler and dynamic resolution, and every shader.
 
 mod adapter;
+mod ambience;
 mod backends;
 mod cells;
 mod clusters;
@@ -25,3 +26,4 @@ mod temporal;
 mod water;
 mod water_heights;
 mod water_patches;
+mod wet;

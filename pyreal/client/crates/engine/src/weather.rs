@@ -16,10 +16,16 @@
 //!   storm's snow is a blizzard, driven near flat;
 //! - fresh snow gathers on the open snowy ground and the tops of what stands on it while it snows
 //!   ([`Weather::cover`]), and melts back over a quarter of an hour once it stops;
-//! - the ground outdoors darkens and grows a little glossier, more where it faces up, and gathers
-//!   puddles in its hollows and on the flat (a noise laid on the world, the land's lie) that grow
-//!   while it rains, mirror the sky and their surroundings and ring with the drops; it dries over a
-//!   minute or two once the rain stops; none of it under a roof or a porch;
+//! - the ground outdoors soaks over a minute ([`soaked`]), as wet as the rain is hard
+//!   ([`wet_target`]): darker and glossier, with a soft sheen of the sky and the nearby lamps'
+//!   light mirrored in it at night, ringed by the drops and stirred while it rains so what it
+//!   mirrors shimmers, most on stone and roads
+//!   ([`hard_types`], [`crate::asset::material::SurfaceKind::wet_share`]) and where it faces up,
+//!   runnelled down roofs and walls, half as glossy on a roof, and no sheen far off,
+//!   and gathers puddles in its hollows and on the flat (a noise laid on the world, the land's lie)
+//!   that grow while it rains, mirror the sky and their surroundings and ring with the drops; it
+//!   dries over a few minutes once the rain stops; none of it under a roof or a porch, indoors, or
+//!   on snow, ice and water;
 //! - the water's ripples take the drops;
 //! - on a stormy day lightning flashes now and then, lighting the sky and the land for a moment.
 //!
@@ -29,8 +35,12 @@ use crate::gpu::Gpu;
 
 /// How long rain or snow takes to come or go, seconds.
 pub const EASE_SECONDS: f32 = 3.0;
-/// How long the ground takes to dry once the rain stops, seconds.
-pub const DRY_SECONDS: f32 = 60.0;
+/// How long the ground takes to soak while it rains, and to dry once it stops, seconds (from
+/// none to wholly wet and back).
+pub const WET_SECONDS: f32 = 60.0;
+pub const DRY_SECONDS: f32 = 240.0;
+/// How wet a day's steady rain leaves the ground, where a storm's soaks it wholly.
+pub const RAIN_WET: f32 = 0.85;
 /// How long the puddles take to fill while it rains, and to dry once it stops, seconds.
 pub const PUDDLE_SECONDS: f32 = 30.0;
 pub const PUDDLE_DRY_SECONDS: f32 = 90.0;
@@ -103,6 +113,43 @@ pub fn soft_types(region: &crate::world::Region) -> u32 {
     types_named(region, &["snow"])
 }
 
+/// The terrain types whose ground is hard (rock, obsidian, lava rock and the road's), which the
+/// rain wets most; sand strewn with rocks is not.
+#[must_use]
+pub fn hard_types(region: &crate::world::Region) -> u32 {
+    types_named(region, &["rock", "obsidian", "volcano", "road"]) & !types_named(region, &["sand"])
+}
+
+/// How wet the rain leaves the ground: `rain` (0 to 1) as hard as a storm (`storminess`) makes it.
+#[must_use]
+pub fn wet_target(rain: f32, storminess: f32) -> f32 {
+    (rain * (RAIN_WET + (1.0 - RAIN_WET) * storminess)).clamp(0.0, 1.0)
+}
+
+/// The ground's wetness `wet` after `dt` seconds more toward `target`: soaking over
+/// [`WET_SECONDS`], drying over [`DRY_SECONDS`].
+#[must_use]
+pub fn soaked(wet: f32, target: f32, dt: f32) -> f32 {
+    if target > wet {
+        (wet + dt / WET_SECONDS).min(target)
+    } else {
+        (wet - dt / DRY_SECONDS).max(target)
+    }
+}
+
+/// How wet the rain leaves a surface open to the sky by `open` (0 under a roof), snowy by `snowy`,
+/// facing up by `rise` (its normal's height), of wet share `share`, with the ground's wetness
+/// `wet`: as `rain.wgsl`'s `rain_soak` reckons it. None indoors.
+#[must_use]
+pub fn surface_wet(wet: f32, share: f32, open: f32, snowy: f32, rise: f32, indoor: bool) -> f32 {
+    if indoor {
+        return 0.0;
+    }
+    let t = ((rise - 0.2) / 0.6).clamp(0.0, 1.0);
+    let facing = 0.3 + 0.7 * t * t * (3.0 - 2.0 * t);
+    wet * facing * share * open.clamp(0.0, 1.0) * (1.0 - snowy.clamp(0.0, 1.0))
+}
+
 fn types_named(region: &crate::world::Region, words: &[&str]) -> u32 {
     region
         .terrain_types
@@ -132,9 +179,10 @@ pub struct Weather {
     /// How much falls now, whatever its form, 0 to 1.
     pub precip: f32,
     /// The terrain types whose ground is snowy ([`snowy_types`]), and of them the soft snow
-    /// that takes prints ([`soft_types`]).
+    /// that takes prints ([`soft_types`]); the hard ground the rain wets most ([`hard_types`]).
     pub snowy_types: u32,
     pub soft_types: u32,
+    pub hard_types: u32,
     /// The share of the land round the eye that is snowy, 0 to 1, which the client works out.
     pub snow_share: f32,
     /// How much fresh snow covers the open snowy ground, 0 to 1.
@@ -407,6 +455,7 @@ impl Weather {
             precip: 0.0,
             snowy_types: 0,
             soft_types: 0,
+            hard_types: 0,
             snow_share: 0.0,
             cover: 0.0,
             snowfall: 0.0,
@@ -503,10 +552,12 @@ impl Weather {
         };
         self.rain = self.precip * (1.0 - snow_part);
         self.snow = self.precip * snow_part;
-        self.wet = if self.rain > self.wet {
-            toward(self.wet, self.rain, EASE_SECONDS * 3.0)
+        // A world entered while it rains has its ground already wet.
+        let wet = wet_target(self.rain, self.storminess());
+        self.wet = if first {
+            wet
         } else {
-            toward(self.wet, self.rain.max(0.0), DRY_SECONDS)
+            soaked(self.wet, wet, dt)
         };
         self.puddles = if self.rain > 0.001 {
             toward(self.puddles, self.rain, PUDDLE_SECONDS)
