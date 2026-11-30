@@ -143,10 +143,13 @@ fn translucent_seen(in: VsOut, front: bool) -> Seen {
     // Its object's own fade, seen through rather than screened (a shadow's smoke is its body).
     let shown = 1.0 - f32(in.fade & 0xFFu) / 255.0;
     if (out.additive) {
-        out.colour = vec4<f32>(additive_light(c.rgb, m.emissive.x, in.world) * shown, c.a);
+        let glow = night_lit(c.rgb, m.emissive.x, m.flags).w;
+        out.colour = vec4<f32>(additive_light(c.rgb, glow, in.world) * shown, c.a);
         return out;
     }
-    var emissive = m.emissive.x;
+    let windowed = night_lit(c.rgb, m.emissive.x, m.flags);
+    c = vec4<f32>(windowed.rgb, c.a);
+    var emissive = windowed.w;
     if ((m.flags & M_SMOKE) != 0u) {
         if ((m.flags & M_CUTOUT) != 0u && c.a < m.alpha_cutoff) {
             discard;
@@ -291,7 +294,7 @@ struct Faded {
 fn faded_seen(in: VsOut, front: bool) -> Faded {
     var g = object_surface(faded_unscreened(in), front, in.extra);
     let m = materials[in.material];
-    let albedo = g.albedo.rgb * (1.0 - INSIDE_SHADE * in.shade);
+    let albedo = g.albedo.rgb * (1.0 - INSIDE_SHADE * inside_shade(in.shade));
     let n = oct_decode(g.normal);
     var bits = u32(g.material.w * 255.0 + 0.5) & ~G_GLOWS;
     // A face's metal channel carries its skin.
@@ -558,10 +561,16 @@ fn fs_ice(in: VsOut, @builtin(front_facing) front: bool) -> @location(0) vec4<f3
     let tint = mix(ICE_GLOW_PALE, ICE_GLOW_DEEP, saturate(thick / ICE_DEEPEST + 0.4 * (0.5 - tone)));
     let glow = tint * world * ICE_NIGHT_GLOW * night * pre * select(1.0, 0.0, tinted);
     var body = seen * through + inner + glow;
+    // A lit window's lamplight from within, by night.
+    if ((m.flags & M_NIGHT_GLOW) != 0u) {
+        let lamp = night_lit(pic_rgb, m.emissive.x, m.flags);
+        body += glow_of(lamp.rgb, lamp.w) * pre;
+    }
     if (tinted) {
         // Clouded as retail's half see-through ice is: its picture lit, its cracks and grain kept.
         // Its luminosity glows as a see-through surface's does.
-        let own = pic_rgb * light_in * 0.31831 + glow_of(pic_rgb, m.emissive.x);
+        let own = pic_rgb * light_in * 0.31831
+            + glow_of(pic_rgb, select(m.emissive.x, 0.0, (m.flags & M_NIGHT_GLOW) != 0u));
         body = mix(body, own * pre, milk);
     }
     // What of the world behind comes through, which came through the air already.
@@ -594,6 +603,47 @@ fn fs_ice(in: VsOut, @builtin(front_facing) front: bool) -> @location(0) vec4<f3
         c += ggx(n, v, frame.sun_dir.xyz, shine, vec3<f32>(f0)) * ndl * sun * sun_vis * pre * (1.0 - solid);
     }
     c += lamp_spec * pre * (1.0 - solid);
+    // A cut gem's sparkle: each flat facet (one normal) throws back the light of a way of its own
+    // from inside, some facets bright and some dark as the gem or the eye moves, parted into colours.
+    if (tinted && (m.flags & M_SPARKLE) != 0u) {
+        let k = m.emissive.w * (1.0 - solid);
+        let facet = floor(n * 9.0 + 0.5);
+        let h = fract(sin(vec3<f32>(dot(facet, vec3<f32>(12.99, 78.23, 37.72)),
+                                    dot(facet, vec3<f32>(39.35, 11.13, 83.16)),
+                                    dot(facet, vec3<f32>(73.17, 52.71, 19.89)))) * 43758.55);
+        let tilt = normalize(n + (h - 0.5) * 1.4);
+        let r2 = reflect(dir, tilt);
+        var flash = mirrored;
+        if (!indoor) {
+            flash += sun * sun_vis * pow(max(dot(r2, frame.sun_dir.xyz), 0.0), 40.0) * 6.0;
+        }
+        let lit = smoothstep(0.4, 0.6, fract(h.x * 3.7 + dot(dir, tilt) * 2.5));
+        // Mostly in the gem's own colour, a little of the rainbow (its fire).
+        let own = clamp(pic_rgb / max(max(pic_rgb.r, max(pic_rgb.g, pic_rgb.b)), 1e-3), vec3<f32>(0.0), vec3<f32>(1.0));
+        let fire = 0.5 + 0.5 * cos(6.2831853 * (h.y + dot(dir, n) * 1.5) + vec3<f32>(0.0, 2.094, 4.189));
+        let tint = mix(own, fire, 0.3);
+        c = c * mix(1.0, 0.7, k * (1.0 - lit)) + flash * tint * lit * k * 0.4 * pre;
+    }
+    // A sugar coating: grains fixed to the body, about 5 mm across, a third of them frosted white
+    // in its own light, and each catching the sun or a lamp at a tilt of its own.
+    if (tinted && (m.flags & M_SUGAR) != 0u) {
+        let k = m.emissive.w * (1.0 - solid);
+        let grain = floor(in.local * 200.0);
+        let g = fract(sin(vec3<f32>(dot(grain, vec3<f32>(12.99, 78.23, 37.72)),
+                                    dot(grain, vec3<f32>(39.35, 11.13, 83.16)),
+                                    dot(grain, vec3<f32>(73.17, 52.71, 19.89)))) * 43758.55);
+        let frost = k * smoothstep(0.6, 0.75, g.z);
+        let sugar = mix(pic_rgb, vec3<f32>(1.0), 0.6) * light_in * 0.318 * pre;
+        c = mix(c, sugar, frost * 0.7);
+        let tilt = normalize(n + (g - 0.5) * 1.8);
+        let r3 = reflect(dir, tilt);
+        var glint = lamp_spec * step(0.82, g.x);
+        if (!indoor) {
+            glint += sun * sun_vis * pow(max(dot(r3, frame.sun_dir.xyz), 0.0), 120.0) * 30.0
+                * step(0.55, g.x);
+        }
+        c += glint * k * pre;
+    }
     // A metal part mirrors the sky and glints in its own colour.
     if (metal > 0.0) {
         var shone = mirrored * pic_rgb * pre + pic_rgb * light_in * 0.08 * pre + lamp_spec * pic_rgb * pre;

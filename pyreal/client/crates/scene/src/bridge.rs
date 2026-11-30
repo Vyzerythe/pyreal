@@ -37,6 +37,10 @@ use pyreal_client_runtime::world_state::WorldState;
 /// statics, which the engine numbers itself.
 pub const SERVER_NUMBERS: u32 = 0x8000_0000;
 
+/// The time a frame gives to dressing objects first seen, nearest first; the rest wait for the
+/// next frame. A dungeon's next rooms bring dozens of dressed people at once.
+pub const DRESS_BUDGET: std::time::Duration = std::time::Duration::from_millis(3);
+
 /// How far the loaded world reaches.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Reach {
@@ -44,11 +48,17 @@ pub struct Reach {
     pub radius: i32,
     /// Blocks of far terrain each way; no further than `radius` for none.
     pub far: i32,
+    /// Which far statics are drawn past `radius` ([`pyreal_engine::landmarks`]).
+    pub landmarks: pyreal_engine::landmarks::Rule,
 }
 
 impl Default for Reach {
     fn default() -> Self {
-        Self { radius: 4, far: 12 }
+        Self {
+            radius: 4,
+            far: 12,
+            landmarks: pyreal_engine::landmarks::Rule::default(),
+        }
     }
 }
 
@@ -66,11 +76,21 @@ struct Drawn {
     /// Its setup, where an older world draws its parts from End of Retail's files
     /// ([`AssetLoader::later_part`]).
     later: Option<DataId>,
+    /// The pack matter its parts are made of and its own translucency, which the matter stands for.
+    matter: Option<(usize, f32)>,
     /// How it is coming into view or going ([`pyreal_engine::appear`]).
     show: Show,
-    /// A missile's driver while it is in flight ([`in_flight`]), kept to draw it as a ghost after
-    /// its delete.
+    /// A missile's driver while it is in flight ([`in_flight`]) or once a quiet impact has hidden
+    /// it, kept to draw it as a ghost after its delete.
     missile: Option<Rc<RefCell<pyreal_animation::MotionDriver>>>,
+    /// Drawn as a missile last frame: its state word says missile and nothing hides it.
+    flying: bool,
+    /// Hidden by an impact with no effect of its own ([`pyreal_engine::appear::has_impact`]).
+    quiet: bool,
+    /// A creature, drawn with the built-in pack's models alone.
+    creature: bool,
+    /// Its setup and that setup's one part at rest, for a whole model that follows the part.
+    rest: Option<(DataId, Option<Affine3A>)>,
     /// Where it was last drawn: its frame, the offset into engine space and its cell slot.
     last: (Frame, Vec3, u32),
 }
@@ -84,8 +104,13 @@ impl Drawn {
             whole: None,
             skinned: None,
             later: None,
+            matter: None,
             show: Show::Whole,
             missile: None,
+            flying: false,
+            quiet: false,
+            creature: false,
+            rest: None,
             last: (Frame::default(), Vec3::ZERO, OUTSIDE),
         }
     }
@@ -125,10 +150,11 @@ impl Drawn {
 }
 
 /// A missile the server deleted, drawn on until its effects are done: no collision (the
-/// world has let it go) and no pick (its number is let go).
+/// world has let it go) and no pick (its number is let go). Without a driver, the model of a
+/// spell piece a quiet impact hid, dissolving where it was.
 struct Ghost {
     drawn: Drawn,
-    driver: Rc<RefCell<pyreal_animation::MotionDriver>>,
+    driver: Option<Rc<RefCell<pyreal_animation::MotionDriver>>>,
     setup: Option<DataId>,
     /// The viewer's block it was drawn round; it goes when that moves.
     viewer: (i32, i32),
@@ -180,6 +206,8 @@ pub struct Bridge {
     pub settle: bool,
     /// Portal space covers the world: a jump is placed over several frames.
     pub staged: bool,
+    /// [`DRESS_BUDGET`]; none dresses every new object at once (as a capture and an arrival do).
+    pub dress_budget: Option<std::time::Duration>,
     /// Landscape Smoothing's strength (0 off): the ground drawn smoothed and what stands on it
     /// moved with it.
     pub smoothing: u8,
@@ -243,6 +271,7 @@ impl Bridge {
             nudge: (0, 0),
             settle: false,
             staged: false,
+            dress_budget: Some(DRESS_BUDGET),
             smoothing: 0,
             held_launchers: std::collections::HashSet::new(),
             last_sync: None,
@@ -260,6 +289,7 @@ impl Bridge {
             nudge: self.nudge,
             settle: self.settle,
             staged: self.staged,
+            dress_budget: self.dress_budget,
             smoothing: self.smoothing,
             appear: self.appear,
             ..Self::new_with(
@@ -389,6 +419,7 @@ impl Bridge {
             );
             s.set_smoothing(smoothing);
             s.keep_ground(kept);
+            s.landmarks = reach.landmarks;
             s.budget = pyreal_engine::evict::Budget::for_device(kind);
             // `PYREAL_POOL_BUDGET=<share>`: a smaller share of the pools before eviction, for a
             // journey measured offline.
@@ -454,6 +485,15 @@ impl Bridge {
             engine.heavens = Some(h);
             self.heavens = true;
         }
+        if changed.loaded {
+            let zones = loader
+                .pack()
+                .map(|p| p.pack.ambiences.clone())
+                .unwrap_or_default();
+            if engine.ambience.zones != zones {
+                engine.set_ambiences(zones, &self.store);
+            }
+        }
         self.static_lamps = engine.lamps.len();
         self.counts.prepare_ms = started.elapsed().as_secs_f64() * 1e3;
     }
@@ -462,6 +502,12 @@ impl Bridge {
     #[must_use]
     pub fn showing(&self, id: ObjectId) -> Option<Show> {
         self.objects.get(&id).map(|d| d.show)
+    }
+
+    /// Whether what is first seen now comes with the land, drawn at once.
+    #[must_use]
+    pub fn arriving(&self) -> bool {
+        self.arrivals.quiet()
     }
 
     /// How many deleted missiles are drawn on as ghosts.
@@ -506,18 +552,60 @@ impl Bridge {
         });
         self.last_sync = Some(now);
         self.arrivals.tick(f64::from(dt));
+        engine.particles.fade_out = self.appear;
         // Who holds a launcher now.
         for o in ws.objects.values().filter(|o| o.launcher) {
             if let Some((holder, _)) = o.sim.parent {
                 self.held_launchers.insert(holder);
             }
         }
-        // Server objects.
-        let mut seen: Vec<ObjectId> = Vec::with_capacity(ws.objects.len());
-        for (&id, o) in &ws.objects {
-            if !o.drawn {
+        // Server objects: those drawn already, then those first seen, holders before what they
+        // hold and nearest first, within the frame's budget unless they come with the land.
+        let budget = self
+            .dress_budget
+            .filter(|_| !self.settle && !self.arrivals.quiet());
+        let mut order: Vec<ObjectId> = ws
+            .objects
+            .iter()
+            .filter(|(_, o)| o.drawn)
+            .map(|(&id, _)| id)
+            .collect();
+        if budget.is_some() {
+            let mut keyed: Vec<(ObjectId, Option<(bool, f32)>)> = order
+                .iter()
+                .map(|id| {
+                    let o = &ws.objects[id];
+                    let at = frame_point(&o.frame) + offset;
+                    let new = !self.objects.contains_key(id);
+                    (*id, new.then(|| (o.sim.parent.is_some(), at.distance(eye))))
+                })
+                .collect();
+            keyed.sort_by(|(_, a), (_, b)| match (a, b) {
+                (Some(a), Some(b)) => a.0.cmp(&b.0).then(a.1.total_cmp(&b.1)),
+                _ => a.is_some().cmp(&b.is_some()),
+            });
+            order = keyed.into_iter().map(|(id, _)| id).collect();
+        }
+        let mut dressing = std::time::Duration::ZERO;
+        let mut seen: Vec<ObjectId> = Vec::with_capacity(order.len());
+        for id in order {
+            let o = &ws.objects[&id];
+            let first = !self.objects.contains_key(&id);
+            if first && budget.is_some_and(|b| dressing > b) {
                 continue;
             }
+            // What it holds waits for its holder.
+            if first && budget.is_some() {
+                if let Some((holder, _)) = o.sim.parent {
+                    let waits = ws.player_object_id() != Some(holder)
+                        && ws.objects.contains_key(&holder)
+                        && !self.objects.contains_key(&holder);
+                    if waits {
+                        continue;
+                    }
+                }
+            }
+            let began = first.then(std::time::Instant::now);
             seen.push(id);
             let cell = ws
                 .object_draw_cell(o)
@@ -543,6 +631,27 @@ impl Bridge {
                 }
             };
             let mut drawn = self.objects.remove(&id).expect("inserted above");
+            // A spell piece hidden by an impact with no effect of its own: its model dissolves
+            // out where it was, as a ghost of its own.
+            if drawn.flying && o.sim.state.is_nodraw() {
+                drawn.quiet = !pyreal_engine::appear::has_impact(&driver);
+                if drawn.quiet && self.appear {
+                    // Its number goes with the shell, let go, so nothing picks it.
+                    let mut shell = Drawn::new(drawn.number);
+                    self.numbers.remove(&drawn.number);
+                    drawn.number = self.new_number(id);
+                    shell.instances = std::mem::take(&mut drawn.instances);
+                    shell.parts = std::mem::take(&mut drawn.parts);
+                    shell.last = drawn.last;
+                    shell.show = Show::Going { age: 0.0 };
+                    self.ghosts.push(Ghost {
+                        drawn: shell,
+                        driver: None,
+                        setup: None,
+                        viewer: self.viewer,
+                    });
+                }
+            }
             let smoke = pyreal_engine::body::shadow_parts(engine, loader, &self.store, &driver);
             let kept = loader.keeps(o.wcid, self.held_launchers.contains(&id));
             let setup = self.setups.get(&id).copied();
@@ -553,23 +662,47 @@ impl Bridge {
                 &mut drawn,
                 setup.filter(|_| !kept),
                 &driver,
+                o.wcid,
             );
-            // A thing the pack has a model for (no body, not a creature, nor held) is drawn as
-            // that model.
+            // A thing the pack has a model for (no body, not the player, nor held) is drawn as
+            // that model; a creature (retail's crafting forges and trees are) by the built-in
+            // pack's alone.
+            drawn.creature = o.is_creature;
             let whole = setup
-                .filter(|_| {
-                    drawn.skinned.is_none()
-                        && !o.is_creature
-                        && !o.is_player
-                        && o.sim.parent.is_none()
-                })
-                .and_then(|s| Some((s, loader.pack_object(engine, &self.store, s)?)));
+                .filter(|_| drawn.skinned.is_none() && !o.is_player && o.sim.parent.is_none())
+                .and_then(|s| {
+                    let mesh =
+                        loader.pack_object_for(engine, &self.store, s, id.0, o.is_creature)?;
+                    Some((s, mesh))
+                });
+            // A pack model may be drawn larger than the server's scale for the object.
+            let scale = whole.map_or(driver.scale, |(s, _)| {
+                driver.scale.max(loader.pack_least_scale(s, id.0))
+            });
+            // A one-part object's model follows its part as its motion table turns it.
+            let follows = whole.and_then(|(s, _)| {
+                if drawn.rest.map(|r| r.0) != Some(s) {
+                    drawn.rest = Some((s, pyreal_engine::body::resting_part(&self.store, s)));
+                }
+                let rest = drawn.rest.and_then(|r| r.1)?;
+                pyreal_engine::body::whole_with_part(&driver, rest, scale)
+            });
             let frame = Affine3A::from_translation(offset)
-                * pyreal_engine::asset::object::frame_affine(&o.frame)
-                * Affine3A::from_scale(Vec3::splat(driver.scale));
+                * follows.unwrap_or_else(|| {
+                    pyreal_engine::asset::object::frame_affine(&o.frame)
+                        * Affine3A::from_scale(Vec3::splat(scale))
+                });
             let word = pyreal_engine::scene::faded(cell, 0.0);
             Self::pose_whole(engine, &mut drawn, whole, frame, word);
+            // A brew turning through the rainbow colours its smoke, fire and light with it.
+            let colour = whole
+                .and_then(|(s, _)| loader.pack()?.rainbow(s))
+                .map(|p| pyreal_engine::pack::brew_colour(engine.renderer.clock, p));
             drawn.later = setup.filter(|&s| pyreal_engine::later_models::listed(s) == Some(false));
+            drawn.matter = setup
+                .filter(|_| !kept)
+                .and_then(|s| loader.matter_for(s, o.wcid))
+                .map(|k| (k, driver.translucency_original));
             if whole.is_none_or(|(s, _)| pyreal_engine::pack::lays_over(s)) {
                 let parts = &driver.part_array;
                 self.pose(
@@ -597,10 +730,16 @@ impl Bridge {
                 drawn.show = Show::Whole;
             }
             drawn.show_in(engine);
-            drawn.missile = in_flight(ws, o).then(|| Rc::clone(&o.sim.driver));
+            drawn.missile = (in_flight(ws, o) || drawn.quiet).then(|| Rc::clone(&o.sim.driver));
+            let s = o.sim.state;
+            drawn.flying = s.is_missile() && !s.is_nodraw() && !s.is_hidden();
             drawn.last = (o.frame, offset, cell);
             let held = o.sim.parent.is_some();
             engine.particles.show = drawn.show;
+            engine.particles.colour = colour;
+            let own_lights = whole.is_some()
+                && setup.is_some_and(|s| loader.pack().is_some_and(|p| p.lights(s)));
+            engine.particles.own_lights = own_lights;
             self.gather(
                 engine,
                 loader,
@@ -613,6 +752,8 @@ impl Bridge {
                 held,
             );
             engine.particles.show = Show::Whole;
+            engine.particles.colour = None;
+            engine.particles.own_lights = false;
             if at.distance(eye) < 40.0 {
                 engine.bodies.push(at);
             }
@@ -625,26 +766,42 @@ impl Bridge {
             }
             // Its setup's lamps, less those its emitters' own lamps stand for (its fire's, its glow's).
             if let Some(&setup) = self.setups.get(&id) {
-                let t = Affine3A::from_translation(offset)
-                    * pyreal_engine::asset::object::frame_affine(&o.frame);
-                let lamps = loader.lamps_at(&self.store, setup, &t, cell, number, o.is_creature);
-                let shown = drawn.show.light();
-                engine.lamps.extend(
-                    engine
-                        .particles
-                        .setup_lamps(&driver, lamps)
-                        .into_iter()
-                        .map(|mut l| {
-                            pyreal_engine::appear::dim(&mut l, shown);
-                            l
-                        }),
+                // A whole model that follows its part carries its lamps with it.
+                let t = follows.map_or_else(
+                    || {
+                        Affine3A::from_translation(offset)
+                            * pyreal_engine::asset::object::frame_affine(&o.frame)
+                    },
+                    |w| Affine3A::from_translation(offset) * w,
                 );
+                let mut lamps =
+                    loader.lamps_at(&self.store, setup, &t, cell, number, o.is_creature);
+                if let Some(c) = colour {
+                    for l in &mut lamps {
+                        l.colour = c;
+                    }
+                }
+                let shown = drawn.show.light();
+                // The pack's own lights stand for its emitters' fire and glow.
+                let lamps = if own_lights {
+                    lamps
+                } else {
+                    engine.particles.setup_lamps(&driver, lamps)
+                };
+                engine.lamps.extend(lamps.into_iter().map(|mut l| {
+                    pyreal_engine::appear::dim(&mut l, shown);
+                    l
+                }));
             }
             drop(driver);
             drawn.show.step(dt);
             self.objects.insert(id, drawn);
+            if let Some(t) = began {
+                dressing += t.elapsed();
+            }
         }
-        // Objects gone from the world (`seen` is in the world map's order, sorted).
+        // Objects gone from the world; those waiting to be dressed were never drawn.
+        seen.sort_unstable();
         let gone: Vec<ObjectId> = self
             .objects
             .keys()
@@ -655,7 +812,7 @@ impl Bridge {
             if let Some(mut d) = self.objects.remove(&id) {
                 self.numbers.remove(&d.number);
                 self.held_launchers.remove(&id);
-                // A missile goes as a ghost, its effects finishing.
+                // A missile goes as a ghost, its effects finishing; so does a quiet impact's.
                 match d.missile.take().filter(|_| self.appear) {
                     Some(driver) => {
                         pyreal_engine::appear::let_go(&mut driver.borrow_mut());
@@ -664,7 +821,7 @@ impl Bridge {
                         let viewer = self.viewer;
                         self.ghosts.push(Ghost {
                             drawn: d,
-                            driver,
+                            driver: Some(driver),
                             setup,
                             viewer,
                         });
@@ -703,7 +860,8 @@ impl Bridge {
                 let mut drawn = self.player.take().expect("made above");
                 let kept = loader.keeps(0, self.held_launchers.contains(&id));
                 let setup = (!kept).then(|| c.setup_id());
-                let skip = Self::take_skin(engine, loader, &self.store, &mut drawn, setup, &driver);
+                let skip =
+                    Self::take_skin(engine, loader, &self.store, &mut drawn, setup, &driver, 0);
                 self.pose(
                     engine,
                     loader,
@@ -782,21 +940,29 @@ impl Bridge {
     fn draw_ghosts(&mut self, engine: &mut Engine, loader: &mut AssetLoader, eye: Vec3, dt: f32) {
         for mut g in std::mem::take(&mut self.ghosts) {
             g.drawn.show.step(dt);
-            let particles = !g.driver.borrow().particles.is_empty();
+            let particles = g
+                .driver
+                .as_ref()
+                .is_some_and(|d| !d.borrow().particles.is_empty());
             if g.viewer != self.viewer || g.drawn.show.gone(particles) {
                 g.drawn.remove(engine);
                 continue;
             }
+            let Some(driver) = g.driver.clone() else {
+                g.drawn.show_in(engine);
+                self.ghosts.push(g);
+                continue;
+            };
             let (frame, offset, cell) = g.drawn.last;
             {
-                let mut d = g.driver.borrow_mut();
+                let mut d = driver.borrow_mut();
                 d.cur_time = pyreal_primitives::ServerTime(d.cur_time.0 + f64::from(dt));
                 engine
                     .particles
                     .step_object(&mut d, frame_point(&frame) + offset, eye);
             }
             g.drawn.show_in(engine);
-            let driver = g.driver.borrow();
+            let driver = driver.borrow();
             engine.particles.show = g.drawn.show;
             self.gather(
                 engine, loader, &driver, g.setup, cell, offset, eye, false, false,
@@ -887,17 +1053,21 @@ impl Bridge {
         drawn: &mut Drawn,
         setup: Option<DataId>,
         driver: &pyreal_animation::MotionDriver,
+        wcid: u32,
     ) -> Vec<bool> {
         let want = setup.and_then(|s| {
             let palettes = pyreal_engine::skin::palettes_of(driver);
-            loader.skin_for(Some(store), s, &palettes).map(|(k, _)| k)
+            loader
+                .skin_for(Some(store), s, &palettes, wcid)
+                .map(|(k, _)| k)
         });
         if drawn.skinned.as_ref().map(|b| b.skin) != want {
             if let Some(old) = drawn.skinned.take() {
                 old.remove(engine);
             }
-            drawn.skinned =
-                want.and_then(|k| pyreal_engine::skin::SkinnedBody::new(engine, loader, k));
+            drawn.skinned = want.and_then(|k| {
+                pyreal_engine::skin::SkinnedBody::new(engine, loader, k, Some(store))
+            });
         }
         let named = drawn
             .skinned
@@ -993,6 +1163,12 @@ impl Bridge {
             drawn.parts = vec![None; n];
             drawn.instances = vec![None; n];
         }
+        // A part with several looks in the pack takes one by the server's id for the object.
+        let pick = self
+            .numbers
+            .get(&drawn.number)
+            .map_or(drawn.number, |o| o.0);
+        let creature = drawn.creature;
         for (k, p) in parts.parts.iter().enumerate() {
             let hidden =
                 pyreal_engine::body::part_hidden(p) || skip.get(k).copied().unwrap_or(false);
@@ -1007,6 +1183,7 @@ impl Bridge {
             let want = (!hidden).then(|| {
                 let mut dress = Dress::of(p.surface_overrides.as_ref());
                 dress.smoke = smoke.and_then(|s| s.get(k)).copied().unwrap_or(false);
+                dress.matter = drawn.matter.map(|m| m.0);
                 if let (Some(d), true) = (
                     face_at,
                     pyreal_engine::face_detail::is_bare_head(&self.store, p.gfxobj_id),
@@ -1024,7 +1201,10 @@ impl Bridge {
                 }
                 (p.gfxobj_id, dress, head.map(|h| h.1))
             });
-            let word = pyreal_engine::body::part_cell(p, cell);
+            let word = match drawn.matter {
+                Some((_, own)) => pyreal_engine::body::part_cell_made(p, cell, own),
+                None => pyreal_engine::body::part_cell(p, cell),
+            };
             if want != drawn.parts[k] {
                 if let Some(i) = drawn.instances[k].take() {
                     engine.scene.remove_instance(i);
@@ -1032,7 +1212,9 @@ impl Bridge {
                 if let Some((gfx, dress, _)) = &want {
                     let mesh = head
                         .map(|h| h.0)
-                        .or_else(|| loader.pack_object(engine, &self.store, *gfx))
+                        .or_else(|| {
+                            loader.pack_object_for(engine, &self.store, *gfx, pick, creature)
+                        })
                         .or_else(|| {
                             let setup = drawn.later?;
                             loader.later_part(engine, &self.store, setup, *gfx)

@@ -276,11 +276,13 @@ pub enum FidelityFeature {
     DynamicResolution,
     /// `Fidelity.RenderScale`.
     RenderScale,
+    /// `Fidelity.DistantLandmarks`.
+    DistantLandmarks,
 }
 
 impl FidelityFeature {
     /// Every option, in the order the names list them.
-    pub const ALL: [Self; 24] = [
+    pub const ALL: [Self; 25] = [
         Self::Shadows,
         Self::GlobalIllumination,
         Self::AmbientOcclusion,
@@ -305,6 +307,7 @@ impl FidelityFeature {
         Self::LandscapeSmoothing,
         Self::DynamicResolution,
         Self::RenderScale,
+        Self::DistantLandmarks,
     ];
 
     /// The option's preference name.
@@ -335,6 +338,7 @@ impl FidelityFeature {
             Self::LandscapeSmoothing => fidelity::LANDSCAPE_SMOOTHING,
             Self::DynamicResolution => fidelity::DYNAMIC_RESOLUTION,
             Self::RenderScale => fidelity::RENDER_SCALE,
+            Self::DistantLandmarks => fidelity::DISTANT_LANDMARKS,
         }
     }
 
@@ -363,7 +367,7 @@ impl FidelityFeature {
             Self::FogDensity => pyreal_client_contract::options::fog_density::MOST,
             Self::ObjectDetail => pyreal_client_contract::options::object_detail::MOST,
             Self::GrassHeight => pyreal_client_contract::options::grass_height::MOST,
-            Self::WaterDetail => 2,
+            Self::WaterDetail | Self::DistantLandmarks => 2,
             _ => 4,
         }
     }
@@ -385,6 +389,7 @@ impl FidelityFeature {
             Self::ObjectDetail => u32::try_from(o::object_detail::DEFAULT).ok(),
             Self::GrassHeight => u32::try_from(o::grass_height::DEFAULT).ok(),
             Self::WaterDetail => u32::try_from(o::water_detail::DEFAULT).ok(),
+            Self::DistantLandmarks => u32::try_from(o::distant_landmarks::DEFAULT).ok(),
             Self::RenderScale => Some(o::fidelity::SCALE_DEFAULT),
             Self::DynamicResolution => u32::try_from(o::dynamic_resolution::DEFAULT).ok(),
             _ => o::fidelity::find(self.name())
@@ -524,6 +529,16 @@ impl FidelityPreferences {
                         )
                     })
                     .and_then(|v| u32::try_from(v).ok()),
+                // A level by its name or stored number.
+                FidelityFeature::DistantLandmarks => prefs
+                    .get(feature.name())
+                    .and_then(|v| {
+                        pyreal_client_contract::options::distant_landmarks::parse_value(
+                            feature.name(),
+                            v,
+                        )
+                    })
+                    .and_then(|v| u32::try_from(v).ok()),
                 // A level by its name or stored number, or the box it once was.
                 FidelityFeature::LandscapeSmoothing => prefs
                     .get(feature.name())
@@ -632,11 +647,14 @@ impl FidelityPreferences {
             } else {
                 format!("Fidelity.{}", name.trim())
             };
-            // Cloud Detail and Water Detail store their levels in orders of their own; Fog
-            // Density's Off is 1.
+            // Cloud Detail, Water Detail and Distant Landmarks store their levels in orders of
+            // their own; Fog Density's Off is 1.
             let level = pyreal_client_contract::options::cloud_detail::parse_value(&full, value)
                 .or_else(|| {
                     pyreal_client_contract::options::water_detail::parse_value(&full, value)
+                })
+                .or_else(|| {
+                    pyreal_client_contract::options::distant_landmarks::parse_value(&full, value)
                 })
                 .or_else(|| pyreal_client_contract::options::fog_density::parse_value(&full, value))
                 .and_then(|v| u32::try_from(v).ok());
@@ -712,6 +730,7 @@ mod tests {
             } else if f == FidelityFeature::GodRays
                 || f == FidelityFeature::CloudDetail
                 || f == FidelityFeature::WaterDetail
+                || f == FidelityFeature::DistantLandmarks
             {
                 1
             } else if f == FidelityFeature::LightDrawDistance {

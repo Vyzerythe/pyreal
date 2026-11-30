@@ -24,6 +24,8 @@ pub const DISPLAY_REFRESH_RATE: &str = "Display.RefreshRate";
 pub const DISPLAY_RENDER_SCALE: &str = "Display.RenderScale";
 /// `Display.Resolution`.
 pub const DISPLAY_RESOLUTION: &str = "Display.Resolution";
+/// `Display.SlowDownInBackground`.
+pub const DISPLAY_SLOW_DOWN_IN_BACKGROUND: &str = "Display.SlowDownInBackground";
 /// `Display.SyncToRefresh`.
 pub const DISPLAY_SYNC_TO_REFRESH: &str = "Display.SyncToRefresh";
 /// `Display.UIBlur`.
@@ -153,6 +155,9 @@ pub mod fidelity {
     /// `Fidelity.LandscapeSmoothing`: how strongly the landscape is drawn rounded, a level stored
     /// as [`crate::options::landscape_smoothing`] says; Off, retail's exact triangles.
     pub const LANDSCAPE_SMOOTHING: &str = "Fidelity.LandscapeSmoothing";
+    /// `Fidelity.DistantLandmarks`: which large objects are drawn past the nearby land, a level
+    /// stored as 0 Off, 1 Landmarks, 2 All Buildings.
+    pub const DISTANT_LANDMARKS: &str = "Fidelity.DistantLandmarks";
     /// `Fidelity.DynamicResolution`: the frame rate a Dynamic render scale moves to hold, frames a
     /// second.
     pub const DYNAMIC_RESOLUTION: &str = "Fidelity.DynamicResolution";
@@ -203,5 +208,6 @@ pub mod fidelity {
         LANDSCAPE_SMOOTHING,
         DYNAMIC_RESOLUTION,
         RENDER_SCALE,
+        DISTANT_LANDMARKS,
     ];
 }

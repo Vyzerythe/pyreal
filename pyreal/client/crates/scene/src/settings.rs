@@ -122,6 +122,11 @@ impl Settings {
             0 => 60,
             v => v.clamp(30, 240),
         };
+        let landmarks = match f.effective(F::DistantLandmarks) {
+            0 => pyreal_engine::landmarks::Rule::Off,
+            1 => pyreal_engine::landmarks::Rule::Landmarks,
+            _ => pyreal_engine::landmarks::Rule::Buildings,
+        };
         let distance = i32::try_from(prefs.landscape_draw_distance).unwrap_or(0);
         let radius = 4;
         let far = if distance <= 0 {
@@ -178,7 +183,11 @@ impl Settings {
             render_scale,
             frame_rate,
             vsync: on(F::VSync),
-            reach: Reach { radius, far },
+            reach: Reach {
+                radius,
+                far,
+                landmarks,
+            },
         }
     }
 

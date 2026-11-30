@@ -10,6 +10,9 @@
 //! **What plays.** The object's motion picks a slot ([`slot_of`]); the body plays its clip for
 //! it, or for the first fallback it has. With no clip for it, the joints that name parts follow
 //! the parts as the game animates them, and the body's own bones hang from them at rest.
+//!
+//! **Soft bodies** ([`Wobble`]): a body the pack calls soft is bent after it is posed, by springs
+//! that follow its first followed part, so it wobbles and settles as the object moves.
 
 use glam::{Affine3A, Mat4, Vec3};
 use pyreal_animation::{MotionCommand, MotionDriver};
@@ -263,6 +266,165 @@ pub struct SkinnedBody {
     bytes: Vec<u8>,
     /// Where the body stood last frame, for how far it walked.
     last_at: Option<Vec3>,
+    /// Its springs, for a soft body.
+    wobble: Wobble,
+    /// Room for a soft body's normals.
+    sums: Vec<Vec3>,
+}
+
+/// A soft body's springs ([`pyreal_assets::art_pack::Jiggle`]): a point sprung to where the top
+/// of its part would be, whose lag in the part's space is the top's lean (x, y) and squash or
+/// stretch (z), and a heading sprung to the part's, whose lag is its twist.
+#[derive(Debug, Clone, Default)]
+pub struct Wobble {
+    /// The point (world) and its speed.
+    point: Option<Vec3>,
+    speed: Vec3,
+    /// The sprung heading and its turning speed.
+    heading: f32,
+    turning: f32,
+    /// The part's top and heading last frame, and their speeds eased over the animation's steps.
+    last: Option<(Vec3, f32)>,
+    top_speed: Vec3,
+    top_turning: f32,
+    /// The lag now, in the part's space and units, and the twist, radians.
+    pub lean: Vec3,
+    pub twist: f32,
+    /// The body's height in its part's space, bottom and top.
+    span: Option<(f32, f32)>,
+}
+
+/// Seconds the part's speeds are eased over: the game animates parts at its own frame rate.
+const EASE_SECONDS: f32 = 0.06;
+/// The longest step the springs take at once, seconds.
+const SPRING_STEP: f32 = 1.0 / 240.0;
+/// Farther than this in one frame, metres, the part was put somewhere new (a portal, or render
+/// space moving): the springs start again there.
+const JUMP: f32 = 5.0;
+
+/// `d` turned into -pi..pi.
+fn wrapped(d: f32) -> f32 {
+    (d + std::f32::consts::PI).rem_euclid(std::f32::consts::TAU) - std::f32::consts::PI
+}
+
+impl Wobble {
+    /// Steps the springs `dt` seconds with the part at `part` (world) as `jiggle` says.
+    pub fn step(&mut self, part: Affine3A, dt: f32, jiggle: &pyreal_assets::art_pack::Jiggle) {
+        let Some((_, top_z)) = self.span else {
+            return;
+        };
+        let scale = part.matrix3.x_axis.length().max(1e-4);
+        let turn = glam::Mat3::from(part.matrix3) * (1.0 / scale);
+        let top = part.transform_point3(Vec3::new(0.0, 0.0, top_z));
+        let ahead = turn * Vec3::X;
+        let heading = pyreal_primitives::num::math::atan2f(ahead.y, ahead.x);
+        let dt = dt.clamp(1e-4, 0.1);
+        if self.last.is_some_and(|(was, _)| was.distance(top) > JUMP) {
+            *self = Self {
+                span: self.span,
+                ..Self::default()
+            };
+        }
+        let ease = 1.0 - pyreal_primitives::num::math::expf(-dt / EASE_SECONDS);
+        if let Some((was, was_heading)) = self.last {
+            self.top_speed += ((top - was) / dt - self.top_speed) * ease;
+            self.top_turning += (wrapped(heading - was_heading) / dt - self.top_turning) * ease;
+        } else {
+            self.heading = heading;
+        }
+        self.last = Some((top, heading));
+        let point = self.point.get_or_insert(top);
+        let (k, c) = (jiggle.stiffness, jiggle.damping);
+        let steps = (dt / SPRING_STEP).ceil().max(1.0);
+        let h = dt / steps;
+        #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+        for _ in 0..steps as u32 {
+            let pull = -k * (*point - top) - c * (self.speed - self.top_speed);
+            self.speed += pull * h;
+            *point += self.speed * h;
+            let twist =
+                -k * wrapped(self.heading - heading) - c * (self.turning - self.top_turning);
+            self.turning += twist * h;
+            self.heading += self.turning * h;
+        }
+        let lag = turn.transpose() * (*point - top) / scale;
+        let most = Vec3::new(jiggle.lean, jiggle.lean, jiggle.lean * 0.6);
+        self.lean = lag.clamp(-most, most);
+        self.twist = wrapped(self.heading - heading).clamp(-jiggle.twist, jiggle.twist);
+    }
+
+    /// Bends `posed` (object space) as the springs stand: `into` takes object space to the
+    /// part's. The bottom holds, the top leans and twists most, and a squash widens the middle
+    /// so the body keeps about its volume.
+    pub fn bend(&self, posed: &mut [Posed], into: Affine3A) {
+        let Some((bottom, top)) = self.span else {
+            return;
+        };
+        let height = (top - bottom).max(1e-3);
+        let squash = (self.lean.z / height).clamp(-0.45, 0.45);
+        let back = into.inverse();
+        for v in posed.iter_mut() {
+            let l = into.transform_point3(v.position);
+            let h = ((l.z - bottom) / height).clamp(0.0, 1.0);
+            let w = h * h * (3.0 - 2.0 * h);
+            // Widest at the middle, by about the share it lost in height (sin's mean is 2/pi).
+            let wide =
+                1.0 - 0.75 * squash * pyreal_primitives::num::math::sinf(std::f32::consts::PI * h);
+            let (sin, cos) = pyreal_primitives::num::math::sin_cosf(self.twist * w);
+            let (x, y) = (l.x * wide, l.y * wide);
+            let bent = Vec3::new(
+                x * cos - y * sin + w * self.lean.x,
+                x * sin + y * cos + w * self.lean.y,
+                bottom + (l.z - bottom) * (1.0 + squash),
+            );
+            v.position = back.transform_point3(bent);
+        }
+    }
+
+    /// Takes the body's height from `posed` (object space) seen in its part's space (`into`),
+    /// once.
+    fn measure(&mut self, posed: &[Posed], into: Affine3A) {
+        if self.span.is_some() || posed.is_empty() {
+            return;
+        }
+        let (mut low, mut high) = (f32::MAX, f32::MIN);
+        for v in posed {
+            let z = into.transform_point3(v.position).z;
+            low = low.min(z);
+            high = high.max(z);
+        }
+        self.span = Some((low, high));
+    }
+}
+
+/// Each posed vertex's normal again from the faces of `model` as `posed` bends them.
+fn renormal(model: &SkinModel, posed: &mut [Posed], sums: &mut Vec<Vec3>) {
+    let mut at = 0usize;
+    for p in &model.primitives {
+        let n = p.positions.len();
+        sums.clear();
+        sums.resize(n, Vec3::ZERO);
+        let Some(here) = posed.get_mut(at..at + n) else {
+            return;
+        };
+        for t in p.indices.as_chunks::<3>().0 {
+            let [a, b, c] = [t[0] as usize, t[1] as usize, t[2] as usize];
+            if a >= n || b >= n || c >= n {
+                continue;
+            }
+            let f =
+                (here[b].position - here[a].position).cross(here[c].position - here[a].position);
+            sums[a] += f;
+            sums[b] += f;
+            sums[c] += f;
+        }
+        for (v, s) in here.iter_mut().zip(sums.iter()) {
+            if let Some(n) = s.try_normalize() {
+                v.normal = n;
+            }
+        }
+        at += n;
+    }
 }
 
 impl SkinnedBody {
@@ -271,8 +433,9 @@ impl SkinnedBody {
         engine: &mut Engine,
         loader: &mut crate::world::AssetLoader,
         skin: usize,
+        store: Option<&pyreal_dat::RetailDatStore>,
     ) -> Option<Self> {
-        let mesh = loader.skin_mesh(engine, skin)?;
+        let mesh = loader.skin_mesh(engine, skin, store)?;
         engine.renderer.rays.deforming.insert(mesh.0);
         Some(Self {
             skin,
@@ -283,6 +446,8 @@ impl SkinnedBody {
             posed: Vec::new(),
             bytes: Vec::new(),
             last_at: None,
+            wobble: Wobble::default(),
+            sums: Vec::new(),
         })
     }
 
@@ -325,6 +490,19 @@ impl SkinnedBody {
         }
         let globals = model.rig.globals(&locals, &fixed);
         model.pose(&model.rig.joint_matrices(&globals), &mut self.posed);
+        let followed = model
+            .rig
+            .joints
+            .iter()
+            .find_map(|j| j.part)
+            .and_then(|p| parts.get(usize::from(p)));
+        if let (Some(jiggle), Some(part)) = (skin.jiggle.as_ref(), followed) {
+            let into = (root.inverse() * *part).inverse();
+            self.wobble.measure(&self.posed, into);
+            self.wobble.step(*part, dt, jiggle);
+            self.wobble.bend(&mut self.posed, into);
+            renormal(model, &mut self.posed, &mut self.sums);
+        }
         let first = self.last.len() != self.posed.len();
         self.bytes.clear();
         for (k, v) in self.posed.iter().enumerate() {
@@ -419,4 +597,104 @@ pub fn half_bits(v: f32) -> u32 {
 #[must_use]
 pub fn alive(scene: &Scene, body: &SkinnedBody) -> bool {
     scene.mesh(body.mesh).is_some_and(|m| m.live)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use pyreal_assets::art_pack::Jiggle;
+
+    /// A slab 1 m across and 0.45 m tall about its part's origin, as a K'nath's.
+    fn slab() -> Vec<Posed> {
+        let mut out = Vec::new();
+        for z in [-0.225, 0.0, 0.225] {
+            for (x, y) in [(-0.5, -0.5), (0.5, -0.5), (0.5, 0.5), (-0.5, 0.5)] {
+                out.push(Posed {
+                    position: Vec3::new(x, y, z),
+                    normal: Vec3::Z,
+                    uv: [0.0; 2],
+                });
+            }
+        }
+        out
+    }
+
+    /// Steps a wobble with its part at heights `zs`, one a frame at 60 frames a second.
+    fn run(wobble: &mut Wobble, zs: impl IntoIterator<Item = f32>) {
+        let jiggle = Jiggle::default();
+        wobble.measure(&slab(), Affine3A::IDENTITY);
+        for z in zs {
+            let part = Affine3A::from_translation(Vec3::new(0.0, 0.0, z));
+            wobble.step(part, 1.0 / 60.0, &jiggle);
+        }
+    }
+
+    /// A body that lands squashes, then settles back to its shape within a second.
+    #[test]
+    fn a_soft_body_squashes_as_it_lands_and_settles() {
+        let mut w = Wobble::default();
+        // Falling a metre in half a second, then held on the ground.
+        let fall = (0..30).map(|k| 1.0 - (k as f32 / 30.0).powi(2));
+        run(&mut w, fall.chain(std::iter::repeat_n(0.0, 3)));
+        assert!(w.lean.z < -0.05, "squashed on landing: {}", w.lean.z);
+        run(&mut w, std::iter::repeat_n(0.0, 60));
+        assert!(
+            w.lean.length() < 0.01 && w.twist.abs() < 0.01,
+            "settled: {:?}",
+            w.lean
+        );
+    }
+
+    /// Bent, the bottom stays where it was, a squash lowers the top and widens the middle, and a
+    /// lean carries the top over.
+    #[test]
+    fn a_bend_keeps_the_bottom_and_moves_the_top() {
+        let mut w = Wobble::default();
+        w.measure(&slab(), Affine3A::IDENTITY);
+        w.lean = Vec3::new(0.1, 0.0, -0.09);
+        let mut bent = slab();
+        w.bend(&mut bent, Affine3A::IDENTITY);
+        for (a, b) in slab().iter().zip(&bent).take(4) {
+            assert!(
+                (a.position - b.position).length() < 1e-5,
+                "the bottom holds"
+            );
+        }
+        let top = &bent[8..];
+        assert!(
+            top.iter().all(|v| v.position.z < 0.225 - 0.05),
+            "the top lowers"
+        );
+        let middle = bent[4..8]
+            .iter()
+            .map(|v| v.position.x.abs())
+            .fold(0.0, f32::max);
+        assert!(middle > 0.5, "the middle widens: {middle}");
+        let shift: f32 = top.iter().map(|v| v.position.x).sum::<f32>() / 4.0;
+        assert!((shift - 0.1).abs() < 1e-3, "the top leans over: {shift}");
+    }
+
+    /// A body put a long way off at once, as when render space moves, holds its shape there.
+    #[test]
+    fn a_body_put_far_off_at_once_holds_its_shape() {
+        let mut w = Wobble::default();
+        run(&mut w, std::iter::repeat_n(0.21, 60));
+        let jiggle = Jiggle::default();
+        for _ in 0..6 {
+            let part = Affine3A::from_translation(Vec3::new(1536.0, 0.0, 0.21));
+            w.step(part, 1.0 / 60.0, &jiggle);
+        }
+        assert!(w.lean.length() < 0.01, "held: {:?}", w.lean);
+    }
+
+    /// A body that holds its place never bends.
+    #[test]
+    fn a_still_body_holds_its_shape() {
+        let mut w = Wobble::default();
+        run(&mut w, std::iter::repeat_n(0.21, 120));
+        assert_eq!(w.lean, Vec3::ZERO);
+        let mut posed = slab();
+        w.bend(&mut posed, Affine3A::IDENTITY);
+        assert_eq!(posed, slab());
+    }
 }

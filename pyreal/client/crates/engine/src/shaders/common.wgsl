@@ -107,6 +107,17 @@ struct Frame {
     tele: vec4<f32>,
     // x: its pillar's radius; y: the pillar's height.
     tele_beam: vec4<f32>,
+    // The ambience the eye stands in (ambience.rs): the sky overhead against mid grey (w its
+    // share, 0: none) and at the horizon (w its swirl); the grade's colour (w its saturation);
+    // the clouds' colour against mid grey (w the cover they close to).
+    ambience_zenith: vec4<f32>,
+    ambience_horizon: vec4<f32>,
+    ambience_grade: vec4<f32>,
+    ambience_clouds: vec4<f32>,
+    // Its fog: rgb its colour in scene units, w how thick it is per metre (0: none).
+    ambience_fog: vec4<f32>,
+    // x: the hard terrain types the rain wets most (u32 bits, one a type).
+    rain_ground: vec4<f32>,
 }
 
 const F_PHYSICAL: u32 = 1u;
@@ -256,6 +267,18 @@ const M_PROJECTED: u32 = 8388608u;
 const M_HAS_CLEAR: u32 = 16777216u;
 // Polished metal (`flags::POLISHED`): what it mirrors shines off it in its own colour.
 const M_POLISHED: u32 = 33554432u;
+// A cut gem's sparkle (`flags::SPARKLE`), how much in `emissive.w`.
+const M_SPARKLE: u32 = 67108864u;
+// A sugar coating (`flags::SUGAR`), how much in `emissive.w`.
+const M_SUGAR: u32 = 268435456u;
+// A lit window (`flags::NIGHT_GLOW`): its emissive glows from dusk to dawn alone (`night_lit`).
+const M_NIGHT_GLOW: u32 = 536870912u;
+// A model's water (`flags::BODY`), its terrain type in the views word; running (`flags::STREAM`).
+const M_BODY: u32 = 1073741824u;
+const M_STREAM: u32 = 2147483648u;
+// A liquid that moves (`VIEWS_BREW` in its views word): emissive.y seconds a turn of the rainbow,
+// .z swirl, .w boil.
+const VIEWS_BREW: u32 = 16777216u;
 const NO_TEXTURE: u32 = 0xFFFFFFFFu;
 
 // The G-buffer's shading bits, in the material target's alpha.
@@ -498,6 +521,20 @@ const GLOW_SCREEN: vec2<f32> = vec2<f32>(1.6, 12.0);
 fn glow_of(albedo: vec3<f32>, emissive: f32) -> vec3<f32> {
     let e = max(pre_exposure(), 1e-6);
     return albedo * emissive * clamp(EMISSIVE_UNITS * e, GLOW_SCREEN.x, GLOW_SCREEN.y) / e;
+}
+
+// A lit window's lamplight, linear: a candle's and a hearth's warm colour.
+const NIGHT_WARM: vec3<f32> = vec3<f32>(1.0, 0.58, 0.26);
+
+// The colour and glow of a surface of `flags`: a lit window's (`M_NIGHT_GLOW`) from dusk to dawn
+// is its picture's brightness in lamplight, glowing by `emissive`; by day its own, unlit.
+fn night_lit(c: vec3<f32>, emissive: f32, flags: u32) -> vec4<f32> {
+    if ((flags & M_NIGHT_GLOW) == 0u) {
+        return vec4<f32>(c, emissive);
+    }
+    let night = 1.0 - smoothstep(0.05, 0.4, saturate(frame.sun_dir.w));
+    let warm = NIGHT_WARM * sqrt(max(luma(c), 0.0));
+    return vec4<f32>(mix(c, warm, night), emissive * night);
 }
 
 // The outdoor lamps' light `extra` on a face that has `own` from the sun and sky, eased under the

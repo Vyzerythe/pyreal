@@ -47,6 +47,8 @@ fn plain_target(
     })
 }
 
+/// A model's water this near the eye, metres, keeps the ripples stepping.
+const POOLS_NEAR: f32 = 40.0;
 const COMMON: &str = concat!(
     include_str!("shaders/common.wgsl"),
     "\n",
@@ -118,7 +120,7 @@ pub mod source {
     #[must_use]
     pub fn forward() -> String {
         format!(
-            "{}\n{}\n{}\n{}\n{}\n{}\n{}\n{}\n{}\n{}\n{}\n{}\n{}\n{}\n{}\n{}\n{}\n{}\n{}\n{}",
+            "{}\n{}\n{}\n{}\n{}\n{}\n{}\n{}\n{}\n{}\n{}\n{}\n{}\n{}\n{}\n{}\n{}\n{}\n{}\n{}\n{}",
             gbuffer(),
             include_str!("shaders/sun_shadow.wgsl"),
             include_str!("shaders/lamp_types.wgsl"),
@@ -137,6 +139,7 @@ pub mod source {
             include_str!("shaders/smoke.wgsl"),
             include_str!("shaders/gates.wgsl"),
             include_str!("shaders/beacons.wgsl"),
+            include_str!("shaders/beams.wgsl"),
             include_str!("shaders/bolts.wgsl"),
             include_str!("shaders/haze.wgsl")
         )
@@ -414,7 +417,7 @@ pub fn graph_decl() -> GraphDecl {
                     "shelter",
                     "trails",
                 ])
-                .writes(&["hdr"]),
+                .writes(&["hdr", "reactive"]),
             PassDecl::new("water depth", PassKind::Render)
                 .reads(&["depth", "surface", "ids", "land"])
                 .writes(&["water-depth", "motion"]),
@@ -430,6 +433,7 @@ pub fn graph_decl() -> GraphDecl {
                     "shadow-atlas",
                     "probes",
                     "materials",
+                    "reactive",
                 ])
                 .writes(&["hdr", "reactive"]),
             PassDecl::new("water merge", PassKind::Render)
@@ -637,6 +641,11 @@ pub struct View<'a> {
     pub bodies: &'a [glam::Vec3],
     /// How far the waves lift the water over its level where each of `bodies` stands.
     pub body_water: &'a [f32],
+    /// The placed models' waters, which the ripples take for water ([`crate::water::ModelWater`]).
+    pub model_water: &'a [crate::water::ModelWater],
+    /// The models' ground round the eye the cover grows on ([`crate::model_ground::grid`]), and
+    /// how many times it has been laid (it changed when that did).
+    pub model_ground: (u64, &'a [f32]),
     /// Where the shadows stand (their feet), nearest first: each pools darkness round it.
     pub umbrae: &'a [glam::Vec3],
     /// What the objects standing on the land clear of cover (x, y and radius).
@@ -773,7 +782,7 @@ pub fn lamps_held(lamps: f32, own: f32, ceiling: f32) -> f32 {
 }
 
 /// The frame uniform's bytes.
-pub const FRAME_SIZE: u64 = 1312;
+pub const FRAME_SIZE: u64 = 1408;
 /// Where the waypoint's ring lies in the frame uniform: after the shadows' pools of darkness.
 const WAYPOINT_AT: usize = 1216;
 /// The most shadows' pools of darkness a frame lays.
@@ -1106,6 +1115,10 @@ pub struct Renderer {
     /// What the HDR image is multiplied by before the tone curve; the retail calibration fixes
     /// it at 1 unless it is given.
     pub exposure: Exposure,
+    /// The ambience the eye stands in this frame ([`crate::ambience`]).
+    pub ambience: Option<crate::ambience::Now>,
+    /// The ground's height under the eye, which an ambience's mist lies on.
+    pub mist_floor: f32,
     /// The bloom's strength (none under the retail calibration).
     pub bloom: f32,
     /// The seconds between frames the eye adapts by; measured when `None`.
@@ -1371,6 +1384,9 @@ pub struct Renderer {
     puff_pipeline: wgpu::RenderPipeline,
     /// Glacier ice ([`PipelineKind::Ice`]).
     ice_pipeline: wgpu::RenderPipeline,
+    /// Ice that leaves its depth unwritten ([`flags::SEE_THROUGH`](crate::asset::material::flags)),
+    /// so the glows inside it show.
+    see_through_pipeline: wgpu::RenderPipeline,
     /// A basin's water ([`PipelineKind::Pool`]) and a fountain's jets, drawn with the ice.
     pool_pipeline: wgpu::RenderPipeline,
     jet_pipeline: wgpu::RenderPipeline,
@@ -2343,6 +2359,8 @@ impl Renderer {
                 texture(14, wgpu::TextureSampleType::Float { filterable: true }),
                 storage(15, true, S::VERTEX_FRAGMENT),
                 storage(16, true, S::VERTEX_FRAGMENT),
+                texture(17, wgpu::TextureSampleType::Float { filterable: true }),
+                texture(18, wgpu::TextureSampleType::Float { filterable: true }),
             ],
         });
         // The translucent surfaces' and particles' pipelines: lit as the opaque world is, their
@@ -2652,6 +2670,54 @@ impl Renderer {
                 depth_stencil: Some(wgpu::DepthStencilState {
                     format: DEPTH,
                     depth_write_enabled: Some(true),
+                    depth_compare: Some(wgpu::CompareFunction::GreaterEqual),
+                    stencil: Default::default(),
+                    bias: Default::default(),
+                }),
+                multisample: Default::default(),
+                fragment: Some(wgpu::FragmentState {
+                    module: &forward_module,
+                    entry_point: Some("fs_ice"),
+                    compilation_options: Default::default(),
+                    targets: &[
+                        Some(wgpu::ColorTargetState {
+                            format: HDR,
+                            blend: None,
+                            write_mask: wgpu::ColorWrites::ALL,
+                        }),
+                        // The reactive mask, which only the vapour marks.
+                        Some(wgpu::ColorTargetState {
+                            format: wgpu::TextureFormat::R8Unorm,
+                            blend: None,
+                            write_mask: wgpu::ColorWrites::empty(),
+                        }),
+                    ],
+                }),
+                multiview_mask: None,
+                cache: None,
+            })
+        );
+        // See-through ice: as the ice, its depth left unwritten.
+        let see_through_pipeline = job!(
+            jobs,
+            [gpu, forward_layout, forward_module, vertex_layout],
+            gpu.render_pipeline(wgpu::RenderPipelineDescriptor {
+                label: Some("see-through ice"),
+                layout: Some(&forward_layout),
+                vertex: wgpu::VertexState {
+                    module: &forward_module,
+                    entry_point: Some("vs_main"),
+                    compilation_options: Default::default(),
+                    buffers: &[Some(vertex_layout.clone())],
+                },
+                primitive: wgpu::PrimitiveState {
+                    front_face: wgpu::FrontFace::Ccw,
+                    cull_mode: Some(wgpu::Face::Back),
+                    ..Default::default()
+                },
+                depth_stencil: Some(wgpu::DepthStencilState {
+                    format: DEPTH,
+                    depth_write_enabled: Some(false),
                     depth_compare: Some(wgpu::CompareFunction::GreaterEqual),
                     stencil: Default::default(),
                     bias: Default::default(),
@@ -3062,7 +3128,7 @@ impl Renderer {
                           src: String,
                           fs: &'static str,
                           layouts: &[&wgpu::BindGroupLayout],
-                          format: wgpu::TextureFormat| {
+                          targets: Vec<Option<wgpu::ColorTargetState>>| {
             let layouts: Vec<wgpu::BindGroupLayout> = std::iter::once(&frame_layout)
                 .chain(layouts.iter().copied())
                 .cloned()
@@ -3093,7 +3159,7 @@ impl Renderer {
                         module: &module,
                         entry_point: Some(fs),
                         compilation_options: Default::default(),
-                        targets: &[Some(format.into())],
+                        targets: &targets,
                     }),
                     multiview_mask: None,
                     cache: None,
@@ -3105,14 +3171,22 @@ impl Renderer {
             source::lighting(),
             "fs_lighting",
             &[&lighting_layout, &materials.layout, &light_layout],
-            HDR,
+            // The lit picture, and the reactive mask it begins: the drops' rings on wet ground.
+            vec![
+                Some(HDR.into()),
+                Some(wgpu::ColorTargetState {
+                    format: wgpu::TextureFormat::R8Unorm,
+                    blend: None,
+                    write_mask: wgpu::ColorWrites::ALL,
+                }),
+            ],
         );
         let tonemap_pipeline = fullscreen(
             "tonemap",
             source::tonemap(),
             "fs_tonemap",
             &[&tonemap_layout],
-            crate::temporal::LDR,
+            vec![Some(crate::temporal::LDR.into())],
         );
         let oit_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
             label: Some("oit"),
@@ -3593,6 +3667,8 @@ impl Renderer {
             clock: 0.0,
             calibration: Calibration::Physical,
             exposure: Exposure::default(),
+            ambience: None,
+            mist_floor: 0.0,
             bloom: crate::post::BLOOM_STRENGTH,
             frame_seconds: None,
             last_frame: None,
@@ -3751,6 +3827,7 @@ impl Renderer {
             fall_pipelines,
             bolt_pipelines,
             ice_pipeline: ice_pipeline.wait(),
+            see_through_pipeline: see_through_pipeline.wait(),
             pool_pipeline: pool_pipeline.wait(),
             jet_pipeline: jet_pipeline.wait(),
             blob_pipeline: blob_pipeline.wait(),
@@ -4185,6 +4262,8 @@ impl Renderer {
                         view(14, self.trails.view()),
                         entire(15, &self.fall_buffer),
                         entire(16, &self.jet_buffer),
+                        view(17, &self.water.sim_views[0]),
+                        view(18, &self.water.sim_views[1]),
                     ],
                 })
             });
@@ -4488,7 +4567,8 @@ impl Renderer {
                     self.weather.storm,
                     light.weather.haze().1,
                     self.atmosphere.storm,
-                ),
+                )
+                .max(self.ambience.map_or(0.0, |a| a.frame_words()[3][3])),
                 flash: self.weather.flash,
                 close: self.weather.rain.max(self.weather.snow),
                 height: (height * 2).div_ceil(3).max(1),
@@ -4543,7 +4623,7 @@ impl Renderer {
             {
                 if k < 4
                     && l.shadows
-                    && l.position.distance(camera.position) - l.range < RAY_SHADOW_REACH
+                    && l.position.distance(camera.position) - l.reach() < RAY_SHADOW_REACH
                 {
                     slots[k] = u32::try_from(i).unwrap_or(u32::MAX);
                     k += 1;
@@ -4633,10 +4713,13 @@ impl Renderer {
         let storm = self.weather.storminess();
         let close = self.weather.rain.max(self.weather.snow);
         // Falling snow's cloud is thicker still: the sun's shadows all but go.
+        // An ambience's closed cloud hides the sun as a storm's does.
+        let veiled = self.ambience.map_or(0.0, |a| a.frame_words()[3][3]);
         let sun_light = light.sun_light
             * (1.0 - 0.55 * close)
             * (1.0 - 0.35 * storm)
-            * (1.0 - 0.35 * self.weather.snow);
+            * (1.0 - 0.35 * self.weather.snow)
+            * (1.0 - 0.8 * veiled);
         let sky_light = light.sky_light
             * (1.0 - 0.2 * close)
             * (1.0 - 0.25 * storm)
@@ -4740,7 +4823,14 @@ impl Renderer {
             &[wind.x * sway, wind.y * sway, gust, last_clock],
         );
         self.last_clock = Some(self.clock);
-        let water_on = physical && self.water_on && view.outside && (near_water || far_water);
+        // A model's water near the eye stirs too, with no land water about it.
+        let eye = camera.position.truncate();
+        let pools_near = view
+            .model_water
+            .iter()
+            .any(|w| (eye.clamp(w.min, w.max) - eye).length() < POOLS_NEAR);
+        let water_on =
+            physical && self.water_on && view.outside && (near_water || far_water || pools_near);
         if water_on && near_water {
             self.water
                 .update(gpu, camera.position, &camera.frustum(aspect));
@@ -4756,13 +4846,18 @@ impl Renderer {
                 view.bodies,
                 view.body_water,
                 self.weather.rain,
-                near_water,
+                near_water || pools_near,
+                view.model_water,
             )
         } else {
             0
         };
+        // Its w says which of the simulation's two pictures this frame's steps leave current:
+        // 1 the first, 2 the second.
+        #[allow(clippy::cast_precision_loss)]
+        let current = ((self.water.current + ripple_steps) % 2) as f32;
         let ripples = match (water_on, self.water.area) {
-            (true, Some(a)) => [a[0], a[1], a[2], 1.0],
+            (true, Some(a)) => [a[0], a[1], a[2], 1.0 + current],
             _ => [0.0; 4],
         };
         f32s(&mut frame, &ripples);
@@ -4916,6 +5011,20 @@ impl Renderer {
         });
         f32s(&mut frame, &tele);
         f32s(&mut frame, &beam);
+        // The ambience the eye stands in: its sky, grade and clouds.
+        let words = self
+            .ambience
+            .map_or_else(crate::ambience::Now::none_words, |a| a.frame_words());
+        for row in words {
+            f32s(&mut frame, &row);
+        }
+        let fog = self.ambience.map_or([0.0; 4], |a| a.fog_row(light));
+        f32s(&mut frame, &fog);
+        // The hard ground the rain wets most.
+        f32s(
+            &mut frame,
+            &[f32::from_bits(self.weather.hard_types), 0.0, 0.0, 0.0],
+        );
         frame.resize(usize::try_from(FRAME_SIZE).unwrap_or(0), 0);
         gpu.queue.write_buffer(&self.frame_buffer, 0, &frame);
 
@@ -4928,9 +5037,11 @@ impl Renderer {
             (false, Exposure::Auto { .. }) => Exposure::Manual(1.0),
             // The eye does not wholly adapt to a storm's gloom: it reads darker than rain.
             // Falling snow's bright overcast reads white, not grey.
+            // An ambience darkens what the eye adapts to by its own stops.
             (true, Exposure::Auto { compensation }) if view.outside => Exposure::Auto {
                 compensation: compensation - 0.6 * self.weather.storminess()
-                    + 0.5 * self.weather.snow,
+                    + 0.5 * self.weather.snow
+                    + self.ambience.map_or(0.0, |a| a.stops()),
             },
             (_, e) => e,
         };
@@ -5184,6 +5295,7 @@ impl Renderer {
             c.fit(gpu, &self.cover_pipelines, self.cover_reach, detail);
             c.height = self.cover_height;
             c.set_objects(gpu, view.clearings);
+            c.set_model_ground(gpu, view.model_ground);
         }
         let cover = self
             .cover
@@ -5729,7 +5841,15 @@ impl Renderer {
             }
         }
         {
-            let mut pass = rec.render("lighting", &[clear(&t.views[T_HDR], black)], None);
+            // The reactive mask begins here, the drops' rings on wet ground marking it first.
+            let mut pass = rec.render(
+                "lighting",
+                &[
+                    clear(&t.views[T_HDR], black),
+                    clear(&t.reactive_view, wgpu::Color::TRANSPARENT),
+                ],
+                None,
+            );
             pass.set_pipeline(&self.lighting_pipeline);
             pass.set_bind_group(0, &self.frame_group, &[]);
             pass.set_bind_group(1, &t.lighting_group, &[]);
@@ -5788,13 +5908,10 @@ impl Renderer {
                     },
                 })
             };
-            // The reactive mask begins here, the water marking it first.
+            // The water marks the reactive mask the lighting began.
             let mut pass = rec.render(
                 "water",
-                &[
-                    keep(&t.views[T_HDR]),
-                    clear(&t.reactive_view, wgpu::Color::TRANSPARENT),
-                ],
+                &[keep(&t.views[T_HDR]), keep(&t.reactive_view)],
                 None,
             );
             if water_patches {
@@ -5908,9 +6025,23 @@ impl Renderer {
             if ice_drawn {
                 draw(&mut pass, false);
                 pass.set_bind_group(3, &t.ice_group, &[]);
-                pass.set_pipeline(&self.ice_pipeline);
+                let mut see_now = None;
                 for (k, (_, d, _)) in sorted.iter().enumerate() {
                     if d.pipeline == PipelineKind::Ice {
+                        // The record's index is the word's low 24 bits.
+                        let see = materials
+                            .material(d.material & 0x00FF_FFFF)
+                            .is_some_and(|m| {
+                                m.flags & crate::asset::material::flags::SEE_THROUGH != 0
+                            });
+                        if see_now != Some(see) {
+                            see_now = Some(see);
+                            pass.set_pipeline(if see {
+                                &self.see_through_pipeline
+                            } else {
+                                &self.ice_pipeline
+                            });
+                        }
                         let entry = sorted_base + u32::try_from(k).unwrap_or(0);
                         pass.draw_indexed(
                             d.first_index..d.first_index + d.index_count,
@@ -6202,7 +6333,13 @@ impl Renderer {
             .max(self.weather.snow * (0.6 + 0.4 * self.weather.storminess()));
         let air = self.air.drawn(physical, view.sealed);
         if air {
-            self.air.prepare(gpu, camera.near, camera.position.z);
+            self.air.prepare(
+                gpu,
+                camera.near,
+                camera.position.z,
+                self.ambience.and_then(|a| a.mist()),
+                self.mist_floor,
+            );
         }
         {
             let mut pass = rec.compute("air");

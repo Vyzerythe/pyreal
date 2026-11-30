@@ -3,7 +3,8 @@
 //! Cloud Detail menu ([`super::cloud_detail`]), the Water Detail menu ([`super::water_detail`]),
 //! the Landscape Smoothing menu
 //! ([`super::landscape_smoothing`]), the Ground Cover menu ([`super::draw_distance`]), the Grass
-//! Height menu ([`super::grass_height`]), the Light
+//! Height menu ([`super::grass_height`]), the Distant Landmarks menu
+//! ([`super::distant_landmarks`]), the Light
 //! Draw Distance menu ([`super::light_distance`]) and the Shadow Distance menu
 //! ([`super::shadow_distance`]) on the Horizon interface's Graphics page, among its topics'
 //! headings.
@@ -187,6 +188,7 @@ pub const MENUS: &[(&str, Needs)] = &[
     (fidelity::SHADOW_DISTANCE, Needs::Nothing),
     (fidelity::GROUND_COVER_DRAW_DISTANCE, Needs::Nothing),
     (fidelity::GRASS_HEIGHT, Needs::Nothing),
+    (fidelity::DISTANT_LANDMARKS, Needs::Nothing),
     (fidelity::FOG_DENSITY, Needs::Nothing),
     (fidelity::OBJECT_DETAIL, Needs::Nothing),
 ];
@@ -348,10 +350,12 @@ pub const PRESET_VALUES: &[(&str, [PrefValue; PRESET_NAMES.len()])] = &[
 /// The Graphics tab's options no preset sets: looks, comfort and the display's own settings.
 pub const LEFT_TO_THE_PLAYER: &[&str] = &[
     fidelity::VSYNC,
+    super::names::DISPLAY_SLOW_DOWN_IN_BACKGROUND,
     fidelity::HDR,
     fidelity::NO_FLAME_FLICKER,
     fidelity::FOG_DENSITY,
     fidelity::GRASS_HEIGHT,
+    fidelity::DISTANT_LANDMARKS,
     super::names::GROUND_COLORING,
     super::names::SCREEN_BRIGHTNESS,
     super::names::FIELD_OF_VIEW,
@@ -549,6 +553,11 @@ pub fn register() -> usize {
         PrefValue::Int(super::grass_height::DEFAULT),
         super::store::DataType::UInt,
     );
+    let landmarks = super::store::register_preference(
+        fidelity::DISTANT_LANDMARKS,
+        PrefValue::Int(super::distant_landmarks::DEFAULT),
+        super::store::DataType::UInt,
+    );
     let menus = [fidelity::RENDER_SCALE, fidelity::DYNAMIC_RESOLUTION]
         .into_iter()
         .filter_map(|name| Some((name, menu_default(name)?)))
@@ -568,6 +577,7 @@ pub fn register() -> usize {
         + usize::from(fog)
         + usize::from(detail)
         + usize::from(grass)
+        + usize::from(landmarks)
         + menus
 }
 
@@ -609,6 +619,9 @@ pub fn left_out_of_save(
         }
         None if super::grass_height::is_grass_height(name) => {
             *value == PrefValue::Int(super::grass_height::DEFAULT)
+        }
+        None if super::distant_landmarks::is_distant_landmarks(name) => {
+            *value == PrefValue::Int(super::distant_landmarks::DEFAULT)
         }
         None if super::draw_distance::is_a_distance(name) => {
             *value == PrefValue::Int(super::draw_distance::default_of(name))
@@ -856,6 +869,9 @@ mod tests {
             }
             None if name == fidelity::GRASS_HEIGHT => {
                 Some(Int(super::super::grass_height::DEFAULT))
+            }
+            None if name == fidelity::DISTANT_LANDMARKS => {
+                Some(Int(super::super::distant_landmarks::DEFAULT))
             }
             None if super::super::draw_distance::is_a_distance(name) => {
                 Some(Int(super::super::draw_distance::default_of(name)))

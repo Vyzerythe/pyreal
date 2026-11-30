@@ -60,6 +60,131 @@ pub struct Material {
     pub alpha_cutoff: Option<f32>,
     /// Whether both faces are drawn.
     pub double_sided: bool,
+    /// How brightly it glows in its own colour, 0 to 1: the largest part of glTF's `emissiveFactor`.
+    pub emissive: f32,
+    /// Drawn with the setup's own retail surface instead of its own pictures.
+    pub retail: Option<RetailSurface>,
+    /// A liquid that moves (`extras.brew`).
+    pub brew: Option<Brew>,
+}
+
+/// A liquid that moves (a material's `extras.brew`): how fast its picture swirls, how hard it
+/// boils (bubbles rising and bursting), and the seconds its colour takes to turn once through the
+/// rainbow (0 for never).
+#[derive(Debug, Clone, Copy, PartialEq, Default)]
+pub struct Brew {
+    pub swirl: f32,
+    pub boil: f32,
+    pub rainbow: f32,
+}
+
+/// The brew a material's `extras` name, if any.
+fn brew_of(extras: Option<&Value>) -> Option<Brew> {
+    let b = extras?.get("brew")?;
+    let rainbow = num(b, "rainbow", 0.0);
+    Some(Brew {
+        swirl: num(b, "swirl", 0.0).clamp(0.0, 4.0),
+        boil: num(b, "boil", 0.0).clamp(0.0, 1.0),
+        rainbow: if rainbow >= 1.0 {
+            rainbow.min(600.0)
+        } else {
+            0.0
+        },
+    })
+}
+
+/// A body's primitive drawn with its setup's own retail surface, so it keeps the object's colour
+/// or picture: the surface at `surface` on the part at `part` (`extras.retail_surface`,
+/// `extras.retail_part`), made of what [`Self::matter`] says.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct RetailSurface {
+    pub part: u16,
+    pub surface: u16,
+    pub matter: SkinMatter,
+}
+
+/// What a body's retail surface is made of (its material's `extras`).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct SkinMatter {
+    /// Clear in the surface's colour, this share of the world behind seen through (`clear`).
+    pub clear: Option<f32>,
+    /// Its index of refraction where clear (`refraction`).
+    pub refraction: f32,
+    /// How smooth it is, 0 to 1 (`gloss`).
+    pub gloss: Option<f32>,
+    /// How much of its colour it gives off by itself (`glow`), in place of the surface's own
+    /// luminosity; none keeps the surface's.
+    pub glow: Option<f32>,
+    /// Opaque, drawn before the clear parts so they bend it (`solid`).
+    pub solid: bool,
+    /// A cut gem's sparkle where clear, 0 to 2 (`sparkle`).
+    pub sparkle: f32,
+    /// A sugar coating where clear, 0 to 1 (`sugar`), in place of a sparkle.
+    pub sugar: f32,
+    /// The colour it is drawn in instead of the surface's pictures, linear; none keeps them.
+    pub colour: Option<[f32; 3]>,
+}
+
+impl Default for SkinMatter {
+    fn default() -> Self {
+        Self {
+            clear: None,
+            refraction: 1.33,
+            gloss: None,
+            glow: None,
+            solid: false,
+            sparkle: 0.0,
+            sugar: 0.0,
+            colour: None,
+        }
+    }
+}
+
+/// The retail surface a material's `extras` bind it to, if any.
+fn retail_of(extras: Option<&Value>) -> Option<RetailSurface> {
+    let e = extras?;
+    let index = |key: &str| {
+        e.get(key)
+            .and_then(Value::as_u64)
+            .and_then(|v| u16::try_from(v).ok())
+    };
+    let surface = index("retail_surface")?;
+    let share = |key: &str| {
+        e.get(key)
+            .and_then(Value::as_f64)
+            .map(|v| {
+                #[allow(clippy::cast_possible_truncation)] // a model's own small number
+                let v = v as f32;
+                v
+            })
+            .filter(|v| v.is_finite())
+    };
+    Some(RetailSurface {
+        part: index("retail_part").unwrap_or(0),
+        surface,
+        matter: SkinMatter::of(
+            share,
+            e.get("solid").and_then(Value::as_bool).unwrap_or(false),
+        ),
+    })
+}
+
+impl SkinMatter {
+    /// The matter `word` names (`clear`, `refraction`, `gloss`, `glow`, `sparkle`, `sugar`), each
+    /// kept in its range.
+    pub fn of(word: impl Fn(&str) -> Option<f32>, solid: bool) -> Self {
+        let d = Self::default();
+        Self {
+            clear: word("clear").map(|c| c.clamp(0.0, 1.0)),
+            refraction: word("refraction").map_or(d.refraction, |r| r.clamp(1.0, 3.0)),
+            gloss: word("gloss").map(|g| g.clamp(0.0, 1.0)),
+            glow: word("glow").map(|g| g.clamp(0.0, 8.0)),
+            solid,
+            sparkle: word("sparkle").map_or(0.0, |s| s.clamp(0.0, 2.0)),
+            sugar: word("sugar").map_or(0.0, |s| s.clamp(0.0, 1.0)),
+            colour: None,
+        }
+    }
 }
 
 impl Default for Material {
@@ -76,6 +201,9 @@ impl Default for Material {
             occlusion_strength: 1.0,
             alpha_cutoff: None,
             double_sided: false,
+            emissive: 0.0,
+            retail: None,
+            brew: None,
         }
     }
 }
@@ -369,6 +497,11 @@ fn material(doc: &Value, at: &str, i: Option<usize>) -> Result<Material, Refusal
             .get("doubleSided")
             .and_then(Value::as_bool)
             .unwrap_or(false),
+        emissive: floats::<3>(m, "emissiveFactor").map_or(0.0, |e| {
+            e.into_iter().fold(0.0f32, f32::max).clamp(0.0, 1.0)
+        }),
+        retail: retail_of(m.get("extras")),
+        brew: brew_of(m.get("extras")),
     })
 }
 
@@ -1176,6 +1309,82 @@ mod tests {
         ));
         assert!(decode(b"glTF\x02\0\0\0", "m.glb", &mut |_| Ok(Vec::new())).is_err());
         assert!(decode(json.as_bytes(), "m.gltf", &mut |_| Err("missing".into())).is_err());
+    }
+
+    /// A material's extras may draw its primitive with the setup's own retail surface, made of
+    /// what they say; a material without them draws its own pictures.
+    /// A material glows by the largest part of its `emissiveFactor`, held to 1, and not without one.
+    #[test]
+    fn a_material_glows_by_its_emissive_factor() {
+        let doc = serde_json::json!({"materials": [
+            {"emissiveFactor": [1.0, 0.2, 0.1]},
+            {"emissiveFactor": [0.0, 3.0, 0.0]},
+            {}
+        ]});
+        let glow = |i| material(&doc, "m.gltf", Some(i)).expect("reads").emissive;
+        assert_eq!((glow(0), glow(1), glow(2)), (1.0, 1.0, 0.0));
+    }
+
+    /// A material's `extras.brew` makes it a liquid that moves, its swirl, boil and rainbow held
+    /// to their ranges; a rainbow under a second turns not at all.
+    #[test]
+    fn a_brew_swirls_boils_and_turns_through_the_rainbow() {
+        let doc = serde_json::json!({"materials": [
+            {"extras": {"brew": {"swirl": 1.0, "boil": 0.7, "rainbow": 30.0}}},
+            {"extras": {"brew": {"swirl": 9.0, "boil": 3.0, "rainbow": 0.5}}},
+            {"extras": {"gloss": 0.5}}
+        ]});
+        let brew = |i| material(&doc, "m.gltf", Some(i)).expect("reads").brew;
+        assert_eq!(
+            brew(0),
+            Some(Brew {
+                swirl: 1.0,
+                boil: 0.7,
+                rainbow: 30.0
+            })
+        );
+        assert_eq!(
+            brew(1),
+            Some(Brew {
+                swirl: 4.0,
+                boil: 1.0,
+                rainbow: 0.0
+            })
+        );
+        assert_eq!(brew(2), None);
+    }
+
+    #[test]
+    fn a_material_may_be_drawn_with_the_setups_retail_surface() {
+        let doc = serde_json::json!({"materials": [
+            {"extras": {"retail_surface": 1, "retail_part": 2, "clear": 0.5, "refraction": 1.34,
+                        "gloss": 0.85, "glow": 0.15, "sparkle": 0.6}},
+            {"extras": {"retail_surface": 0, "solid": true, "clear": 7}},
+            {"extras": {"gloss": 0.5}}
+        ]});
+        let gel = material(&doc, "m.gltf", Some(0))
+            .expect("reads")
+            .retail
+            .expect("retail");
+        assert_eq!((gel.part, gel.surface), (2, 1));
+        assert_eq!(gel.matter.clear, Some(0.5));
+        assert_eq!(gel.matter.gloss, Some(0.85));
+        assert!((gel.matter.refraction - 1.34).abs() < 1e-6 && !gel.matter.solid);
+        assert!((gel.matter.sparkle - 0.6).abs() < 1e-6);
+        assert_eq!(gel.matter.glow, Some(0.15));
+        assert_eq!(gel.matter.sugar, 0.0);
+        let core = material(&doc, "m.gltf", Some(1))
+            .expect("reads")
+            .retail
+            .expect("retail");
+        assert_eq!((core.part, core.surface), (0, 0));
+        assert!(core.matter.solid);
+        assert_eq!(core.matter.glow, None, "the surface's own luminosity kept");
+        assert_eq!(core.matter.clear, Some(1.0), "a share at most one");
+        assert_eq!(
+            material(&doc, "m.gltf", Some(2)).expect("reads").retail,
+            None
+        );
     }
 
     #[test]

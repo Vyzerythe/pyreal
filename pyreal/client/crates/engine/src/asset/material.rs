@@ -71,7 +71,28 @@ pub mod flags {
     pub const HAS_CLEAR: u32 = 1 << 24;
     /// Polished metal ([`crate::spell_blade`]): what it mirrors shines off it in its own colour.
     pub const POLISHED: u32 = 1 << 25;
+    /// A cut gem's sparkle: clear ice whose flat facets each throw back light from a way of their
+    /// own, bright or dark and parted into colours; how much in the record's `emissive.w`.
+    pub const SPARKLE: u32 = 1 << 26;
+    /// Clear ice drawn without writing its depth, so a glow inside it (a creature's light) shows.
+    pub const SEE_THROUGH: u32 = 1 << 27;
+    /// A sugar coating on clear ice: frosted grains fixed to the body that whiten it and glint;
+    /// how much in the record's `emissive.w` (in place of [`SPARKLE`]'s).
+    pub const SUGAR: u32 = 1 << 28;
+    /// A lit window (a pack material's `night_glow`): its glow, in a lamp's warm colour, shows
+    /// from dusk to dawn alone.
+    pub const NIGHT_GLOW: u32 = 1 << 29;
+    /// A model's water (a pack material's `ground`, a water type), drawn with [`POOL`] as water:
+    /// waves, its bed seen through it and foam along its edge; its type in the record's views word.
+    pub const BODY: u32 = 1 << 30;
+    /// A [`BODY`] of running water (type 16), carried along its picture's height (v).
+    pub const STREAM: u32 = 1 << 31;
 }
+
+/// Retail's water terrain types: running water, the lakes, the swamps and the sea.
+pub const WATER_GROUNDS: std::ops::RangeInclusive<u8> = 16..=20;
+/// Retail's running water.
+pub const RUNNING_WATER: u8 = 16;
 
 /// How much darker a surface under a film of water is drawn, and the film's roughness.
 const WET_DARKER: f32 = 0.55;
@@ -128,6 +149,21 @@ impl SurfaceKind {
             Self::Snow => (0.55, 0.0),
             Self::Molten => (0.8, 0.0),
             Self::Ice => (0.3, 0.0),
+        }
+    }
+
+    /// How much of the rain's wetness a surface of this kind takes, 0 to 1: stone and metal
+    /// most, cloth, earth and leaves least, and none on water, snow, ice or molten rock.
+    #[must_use]
+    pub fn wet_share(self) -> f32 {
+        match self {
+            Self::Stone => 1.0,
+            Self::Metal => 0.85,
+            Self::Plain | Self::Wood => 0.7,
+            Self::Earth => 0.45,
+            Self::Cloth => 0.4,
+            Self::Foliage => 0.35,
+            Self::Water | Self::Snow | Self::Molten | Self::Ice => 0.0,
         }
     }
 
@@ -384,6 +420,8 @@ pub struct MaterialDesc {
     pub face: Option<[TextureKey; 3]>,
     /// The metres one repeat of a projected material covers ([`flags::PROJECTED`]).
     pub projected: Option<f32>,
+    /// A model's water's terrain type ([`flags::BODY`]).
+    pub water: Option<u8>,
 }
 
 /// The solid colour (ARGB) of a surface drawn with no picture, `None` for one with a picture.
@@ -485,6 +523,17 @@ pub fn describe_surface(
     if !ice && !additive && is_pool(surface) {
         flags |= flags::POOL;
     }
+    // A model's surface the pack names as water ground is drawn as that water.
+    let water = pack
+        .matter
+        .ground
+        .filter(|g| !ice && WATER_GROUNDS.contains(g));
+    if let Some(g) = water {
+        flags |= flags::POOL | flags::BODY;
+        if g == RUNNING_WATER {
+            flags |= flags::STREAM;
+        }
+    }
     // A metal's dark picture brightened toward what a metal mirrors; with a metal map, only
     // where it is a metal (the record's `emissive.w`).
     let brighten = pack.matter.metal.unwrap_or(1.0);
@@ -522,14 +571,18 @@ pub fn describe_surface(
     if pack.packed_surface {
         flags |= flags::PACKED_SURFACE;
     }
-    // Emissive: the pack's map, else the dat's luminosity over the base colour (retail's material
-    // emissive, the luminous flag or not).
-    let emissive = if surface.luminosity > 0.0 {
+    // Emissive: the dat's luminosity over the base colour (retail's material emissive, the
+    // luminous flag or not), or the pack's glow; a lit window's by night alone.
+    let mut emissive = surface
+        .luminosity
+        .min(1.0)
+        .max(pack.matter.glow.unwrap_or(0.0));
+    if let Some(night) = pack.matter.night_glow {
+        flags |= flags::NIGHT_GLOW;
+        emissive = night;
+    } else if emissive > 0.0 {
         flags |= flags::LUMINOUS;
-        surface.luminosity.min(1.0)
-    } else {
-        0.0
-    };
+    }
     MaterialDesc {
         base_color,
         emissive,
@@ -552,6 +605,7 @@ pub fn describe_surface(
         },
         face: None,
         projected: pack.projected.filter(|_| grain),
+        water,
     }
 }
 
@@ -571,6 +625,11 @@ pub struct MaterialRecord {
     /// An impostor's views: how many, and (shifted by 8) how many to a row of its atlas.
     pub pad: u32,
 }
+
+/// A liquid that moves, in a pack model's record's views word (`pad`): its picture swirls and
+/// boils and its colour turns through the rainbow, by the record's `emissive.y` (seconds a turn),
+/// `.z` (swirl) and `.w` (boil).
+pub const VIEWS_BREW: u32 = 1 << 24;
 
 /// The bytes of one material record.
 pub const MATERIAL_RECORD_SIZE: u64 = 80;
@@ -607,7 +666,11 @@ impl MaterialRecord {
         ];
         // A face's two slots share the views word, which only an impostor reads otherwise.
         // The shared tile takes the metal map's slot, which a face has none for.
-        let mut pad = 0;
+        // A model's water's type rides in the views word, which only an impostor and a face read.
+        let mut pad = desc
+            .water
+            .filter(|_| flags & flags::BODY != 0)
+            .map_or(0, u32::from);
         let mut textures = textures;
         if flags & flags::FACE != 0 {
             match desc

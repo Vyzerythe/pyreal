@@ -207,6 +207,8 @@
 //! where = "outdoors"         # where it is placed: outdoors, indoors or both; both unless named
 //! offset = [0.0, 0.0, 0.0]   # metres from where retail's light stood, east, north and up
 //! kelvin = 1900              # its colour temperature: 1500 is a deep flame, 6500 daylight
+//! colour = [1.0, 0.1, 0.1]   # or its own colour, linear red, green and blue from 0 to 1, in
+//!                            # place of its temperature's (readers before 0.4.1 take the kelvin)
 //! brightness = 800           # lumens: a candle is about 12, a torch about 800
 //! size = 0.3                 # metres across the light: how soft its shadows are
 //! reach = 12.0               # metres its light reaches
@@ -221,7 +223,10 @@
 //! license = "..."
 //! ```
 //!
-//! Only `object`, `kelvin`, `brightness`, `reach` and the credit are required.
+//! Only `object`, `kelvin`, `brightness`, `reach` and the credit are required. An object has one
+//! `[[light]]` in each place. Several lights for one object, each written as `[[light]]` is (a
+//! tree's coloured bulbs), go under `[variant]` as `[[variant.light]]`: Pyreal 0.4.1 on draws them
+//! in place of the object's `[[light]]`, and readers before it draw the `[[light]]` alone.
 //!
 //! A pack may let the wind move a retail object it draws no model for (`[[sway]]`): retail's own
 //! parts sway as a pack model's growth does, outdoors alone. A `[[model]]` drawn for the object
@@ -295,6 +300,42 @@
 //! from an attack's start to its blow, which lands when the object's own attack does. A key
 //! `"0x03000044"` names a clip for that retail animation, as older packs did.
 //!
+//! A body's glTF material may draw its primitive with the setup's own retail surface
+//! (`extras.retail_surface`, its place on the part `extras.retail_part`, else part 0), so the body
+//! keeps the object's colour or picture, made of what the material's extras say (`clear`,
+//! `refraction`, `gloss`, `glow`, and `solid` for a part drawn opaque behind a clear one). Such a
+//! body goes under `[variant]` (`[[variant.skin]]`), read after the `[[skin]]` tables: readers
+//! that draw no retail surfaces on bodies don't read it and draw the setup's own parts.
+//!
+//! A body may be drawn only for some weenies' objects (`weenies`, class ids), ahead of the
+//! setup's other bodies, and may be soft (`jiggle`, [`Jiggle`]): it wobbles and settles as its
+//! object steps, turns, leaps and lands. The main `[[skin]]` tables hold at most one body naming
+//! no palettes for a setup, as readers that know no variants (Dereth) require: a body for some
+//! weenies, or for another era's record, goes under `[variant]`.
+//!
+//! ```toml
+//! [[variant.skin]]
+//! setup = "0x02000C77"
+//! weenies = [80084]
+//! file = "knath/jelly.gltf"
+//! jiggle = { stiffness = 350, damping = 6, lean = 0.25, twist = 0.6 }
+//! ```
+//!
+//! A creature may keep its own parts and be drawn made of something else (`[[variant.matter]]`):
+//! its setup, the weenies it is for (`weenies`, none for every object on the setup), and what its
+//! surfaces are made of, in a body material's words (`clear`, `refraction`, `gloss`, `glow`,
+//! `sparkle`, `sugar`), and a `colour` (`"#RRGGBB"`) it is drawn in instead of its pictures. Its own
+//! translucency is what the matter stands for, so it is drawn whole.
+//!
+//! ```toml
+//! [[variant.matter]]
+//! setup = "0x02000925"
+//! weenies = [80082]
+//! clear = 0.5
+//! gloss = 0.85
+//! colour = "#c81020"
+//! ```
+//!
 //! A pack may keep some objects as they are (`[keep]`), whatever bodies it has for their setups:
 //! the weenies it lists by class id, and with `launchers = true` any object that has held a bow,
 //! crossbow, sling or atlatl.
@@ -304,6 +345,35 @@
 //! weenies = [7, 237, 19196]
 //! launchers = true
 //! ```
+//!
+//! **Ambiences.** A `[[variant.ambience]]` gives a stretch of land a look of its own: its sky,
+//! clouds, fog and light, a mist on the ground, a grade over the picture, and the colour its
+//! lamps and candles glow. It holds on whole landblocks, or, naming setups (`around`), within
+//! `reach` metres of each place its landblocks put one, or of the one polygon through the
+//! outermost of them (`outline`, the longest side it keeps, metres); it fades in over the `edge`
+//! metres past that, so walking in darkens the land gradually. It may stand in for retail emitters (`replaces`), which are then not drawn while the
+//! pack is. Every part is optional; a colour is `"#RRGGBB"`, and mid grey (`"#808080"`) keeps the
+//! brightness of what it tints.
+//!
+//! ```toml
+//! [[variant.ambience]]
+//! name = "The Graveyard"
+//! blocks = ["0x482E", "0x482F"]
+//! around = ["0x020016AD", "0x020016AE"]
+//! reach = 30
+//! outline = 60
+//! edge = 40
+//! replaces = ["0x32000923"]
+//! sky = { zenith = "#0a0708", horizon = "#3a0c0a", swirl = 0.5 }
+//! clouds = { cover = 0.85, colour = "#2a1414" }
+//! fog = { colour = "#2a0c0a", reach = 260 }
+//! light = { dim = 0.5, colour = "#ffb8a8" }
+//! mist = { density = 0.04, height = 5, colour = "#5a1a16" }
+//! grade = { saturation = 0.6, colour = "#ffd8d0", stops = -0.3 }
+//! glow = { colour = "#ff9a50", strength = 0.8 }
+//! ```
+//!
+//! Readers that predate ambiences don't read `[variant]` and draw the land as the region does.
 //!
 //! **Which era's record an entry is for.** A `[[model]]` or `[[material]]` may name the
 //! fingerprint of the retail record it was made from ([`crate::fingerprint`]); a material for
@@ -322,6 +392,62 @@
 //! `[[variant.material]]`, so a reader that knows no fingerprints (the Dereth client) finds each
 //! id once. The variants are read after the main entries of their kind, as if listed after them,
 //! by the same rules. A pack with no `[variant]` lists every entry in the main tables.
+//!
+//! **Looks.** A `[[variant.look]]` (with its `[[variant.look.lod]]`), written as a `[[model]]` is,
+//! is another look for the objects an entry of its id and fingerprint draws. Each object is drawn
+//! as one of the looks, the same one every time: a server's object by its id, a static by where it
+//! stands. A reader that knows no looks (Dereth, and Pyreal before them) draws the entry.
+//!
+//! **Dated stand-ins.** A `[[variant.dated]]` (with its `[[variant.dated.lod]]`), written as a
+//! `[[model]]` is, stands in for the one object of its id placed in landblock `block` within
+//! `within` metres (2 unless named) of `at` (block metres east and north), on the days from `from`
+//! to `until`, both drawn, by the computer's own clock (the span running over the new year where
+//! `until` comes first). A day is `"MM-DD"`, or a month's nth weekday and days after it:
+//! `"11-thu-4+1"`, the day after the fourth Thursday of November (`mon` to `sun`, 1 to 5, `+` or
+//! `-` days, which may cross into the next or last month); on other days, and everywhere else, the object is drawn
+//! as it would be. It needs no other entry of its id. A reader that knows none (Dereth, and Pyreal
+//! before them) draws the object as usual all year.
+//!
+//! ```toml
+//! [[variant.dated]]
+//! id = "0x020012FB"
+//! block = "0x72D2"
+//! at = [76.32, 188.14]
+//! from = "11-thu-4+1"       # the day after Thanksgiving
+//! until = "12-30"
+//!
+//! [[variant.dated.light]]    # its own lights, as [[light]] is written, for that object alone
+//! offset = [0.0, 0.0, 12.0]
+//! kelvin = 2400
+//! brightness = 3000
+//! reach = 30.0
+//! ```
+//!
+//! **Bare-land looks.** A `[[variant.bare]]` (with its `[[variant.bare.lod]]`), written as a
+//! `[[model]]` is, is drawn in place of its id's entry for a static or a scenery object standing
+//! on land that is neither snow nor ice (a snowy tree's look away from the snow). A reader that
+//! knows none (Dereth, and Pyreal before them) draws the entry everywhere.
+//!
+//! **Least scale.** A `[[model]]` or look may name `least_scale`: a server's object it draws is
+//! drawn at that scale where the server gives it a smaller one (a treasure pile the server sets
+//! at 0.4, drawn at 0.8). Its own levels, distances and shape stay as they are.
+//!
+//! **Which entry draws an object.** Only entries drawn on the world's record of the id count
+//! (their `fingerprint` and `draws_on`, above), each kind in the order it is read, main tables
+//! first:
+//!
+//! 1. a static or scenery object's dated stand-in for its place and the day, the first;
+//! 2. else, for one standing on land that is neither snow nor ice, its bare-land look, the first;
+//! 3. else the id's first `[[model]]` or `[[variant.model]]`, or one of its looks.
+//!
+//! A setup's body comes from its bodies for the object's weenie, and where none of those is drawn
+//! on the record, from its bodies for no weenie. Of either set, those naming a fingerprint come
+//! first, and of them the first whose `palettes` the object's look lays, else the first naming
+//! none.
+//!
+//! A pack laid over another (the player's pack over the base) is read first: its model for an id
+//! and record replaces the other's, and its body for a setup, record and weenies the other's for
+//! the same. Its dated stand-ins and bare-land looks go ahead of the other's, which stay.
 //!
 //! This module reads the manifest only. The models and their pictures are read by whatever
 //! draws them.
@@ -366,6 +492,10 @@ pub struct ArtPackManifest {
     pub falls: Vec<ManifestFall>,
     /// The bodies it draws in place of setups' parts, in the order the manifest lists them.
     pub skins: Vec<ManifestSkin>,
+    /// The stretches of land it gives a look of their own, in the order the manifest lists them.
+    pub ambiences: Vec<ManifestAmbience>,
+    /// The creatures drawn with their own parts made of something else, in the manifest's order.
+    pub matters: Vec<ManifestMatter>,
     /// The weenies (class ids) whose objects keep their own parts (`[keep]`).
     pub keep: Vec<u32>,
     /// Whether an object that has held a launcher keeps its own parts.
@@ -418,10 +548,63 @@ pub struct ManifestSkin {
     pub clips: Vec<(String, String)>,
     /// Clips named by the retail animation (`0x03...`) they are played for.
     pub by_animation: Vec<(DataId, String)>,
+    /// The weenies (class ids) whose objects alone it is drawn for, ahead of the setup's other
+    /// bodies; none for every object built on the setup.
+    pub weenies: Vec<u32>,
+    /// How it gives as its object moves ([`Jiggle`]); none for a body that holds its shape.
+    pub jiggle: Option<Jiggle>,
     /// The fingerprint of the setup record it was made for, where it names one.
     pub fingerprint: Option<Fingerprint>,
     /// Which records it is drawn on.
     pub draws_on: DrawsOn,
+    /// Who made it, with what, and under which license.
+    pub credit: Credit,
+}
+
+/// How a soft body gives as its object moves (`jiggle` on a body): a spring follows where the
+/// top of the part its first part joint names would be, and how far it lags shows as a lean, a
+/// squash that keeps its volume and a twist, more toward the top. Lengths are the part's own units.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Jiggle {
+    /// How hard the spring pulls back, per second squared.
+    pub stiffness: f32,
+    /// How fast it settles, per second.
+    pub damping: f32,
+    /// The farthest the top leans; it squashes or stretches up to six tenths of that.
+    pub lean: f32,
+    /// The farthest the top twists, radians.
+    pub twist: f32,
+}
+
+impl Default for Jiggle {
+    fn default() -> Self {
+        Self {
+            stiffness: 350.0,
+            damping: 6.0,
+            lean: 0.25,
+            twist: 0.6,
+        }
+    }
+}
+
+/// A creature drawn with its own parts made of something else (`[[variant.matter]]`): each word
+/// as on a body's material, `None` where it leaves the surface as it is.
+#[derive(Debug, Clone, PartialEq)]
+pub struct ManifestMatter {
+    /// The setup (`0x02...`) whose objects it is for.
+    pub setup: DataId,
+    /// The weenies (class ids) whose objects alone it is for; none for every object on the setup.
+    pub weenies: Vec<u32>,
+    /// `clear`, `refraction`, `gloss` and `glow`.
+    pub clear: Option<f32>,
+    pub refraction: Option<f32>,
+    pub gloss: Option<f32>,
+    pub glow: Option<f32>,
+    /// `sparkle` and `sugar`.
+    pub sparkle: Option<f32>,
+    pub sugar: Option<f32>,
+    /// The colour it is drawn in instead of its pictures (`colour`), linear.
+    pub colour: Option<[f32; 3]>,
     /// Who made it, with what, and under which license.
     pub credit: Credit,
 }
@@ -433,6 +616,60 @@ pub struct ManifestFall {
     pub file: String,
     /// Who made it, with what, under which license.
     pub credit: Credit,
+}
+
+/// A stretch of land a pack gives a look of its own (`[[variant.ambience]]`).
+#[derive(Debug, Clone, PartialEq)]
+pub struct ManifestAmbience {
+    /// What it is called.
+    pub name: String,
+    /// The landblocks it covers, as `0xXXYY`; with [`Self::around`], those it looks in.
+    pub blocks: Vec<u16>,
+    /// The setups it holds round where its landblocks place them; none, and it holds on the
+    /// whole of them.
+    pub around: Vec<DataId>,
+    /// Metres round each of those it holds wholly.
+    pub reach: f32,
+    /// With places, the longest side, metres, of the one polygon through the outermost of them it
+    /// holds inside; nought holds round each place alone.
+    pub outline: f32,
+    /// Metres past its shape over which it fades in.
+    pub edge: f32,
+    /// The retail emitters it stands in for.
+    pub replaces: Vec<DataId>,
+    /// Its look.
+    pub look: AmbienceLook,
+    /// Who made it, with what, under which license.
+    pub credit: Credit,
+}
+
+/// How an ambience draws its land. Colours are linear; a part left out changes nothing.
+#[derive(Debug, Clone, Copy, PartialEq, Default)]
+pub struct AmbienceLook {
+    /// The sky overhead and at the horizon, against mid grey, and how much it swirls (0 to 1).
+    pub sky: Option<AmbienceSky>,
+    /// How much of the sky the clouds cover (0 to 1), and their colour.
+    pub clouds: Option<(f32, [f32; 3])>,
+    /// The fog's colour and the metres it is whole at.
+    pub fog: Option<([f32; 3], f32)>,
+    /// How much of the sun's and sky's light it takes away (0 to 1), and the colour of what is
+    /// left.
+    pub light: Option<(f32, [f32; 3])>,
+    /// A mist lying on the ground: its density per metre, its height in metres and its colour.
+    pub mist: Option<(f32, f32, [f32; 3])>,
+    /// The picture's saturation (1 as it is), its colour and its exposure in stops.
+    pub grade: Option<(f32, [f32; 3], f32)>,
+    /// The colour lamps and candles light with, at their own brightness, and their flames burn;
+    /// and how bright they are against it (1 as they are).
+    pub glow: Option<([f32; 3], f32)>,
+}
+
+/// An ambience's sky.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct AmbienceSky {
+    pub zenith: [f32; 3],
+    pub horizon: [f32; 3],
+    pub swirl: f32,
 }
 
 /// A retail moon a pack draws again as a ball.
@@ -495,6 +732,8 @@ pub struct ManifestLight {
     pub offset: [f32; 3],
     /// Its colour temperature, kelvin.
     pub kelvin: f32,
+    /// Its own colour, linear red, green and blue (`colour`), in place of its temperature's.
+    pub colour: Option<[f32; 3]>,
     /// Lumens.
     pub brightness: f32,
     /// Metres across.
@@ -511,6 +750,8 @@ pub struct ManifestLight {
     pub presence: f32,
     /// Metres: the object's lights this near each other are one light; 0 for none.
     pub gather: f32,
+    /// One of several for its object (`[[variant.light]]`), drawn in place of its `[[light]]`.
+    pub several: bool,
     /// Who made it, with what, and under which license.
     pub credit: Credit,
 }
@@ -627,13 +868,26 @@ pub struct Matter {
     pub refraction: f32,
     /// How much of a film of water lies on it, 0 to 1.
     pub wet: Option<f32>,
+    /// How brightly it glows in its own colour, by day and night: lamp glass, a fire's picture.
+    pub glow: Option<f32>,
+    /// How brightly it glows from dusk to dawn alone, in a lamp's warm colour: a lit window.
+    pub night_glow: Option<f32>,
+    /// The retail terrain type (0 to 31) a model's surface in it is drawn as: its water types
+    /// (16 to 20) as water.
+    pub ground: Option<u8>,
 }
 
 impl Matter {
     /// Whether it says nothing beyond its pictures.
     #[must_use]
     pub fn is_plain(&self) -> bool {
-        self.metal.is_none() && self.gloss.is_none() && self.clear.is_none() && self.wet.is_none()
+        self.metal.is_none()
+            && self.gloss.is_none()
+            && self.clear.is_none()
+            && self.wet.is_none()
+            && self.glow.is_none()
+            && self.night_glow.is_none()
+            && self.ground.is_none()
     }
 }
 
@@ -727,8 +981,125 @@ pub struct ManifestModel {
     pub fingerprint: Option<Fingerprint>,
     /// Which records it is drawn on.
     pub draws_on: DrawsOn,
+    /// Another look for the objects an earlier entry of its id draws (`[[variant.look]]`): each
+    /// object is drawn as one of the looks.
+    pub alike: bool,
+    /// The least scale a server's object is drawn at in this model (`least_scale`), whatever
+    /// smaller scale the server gives it; 0 where it names none.
+    pub least_scale: f32,
+    /// The one placed object and the days it stands in for it (`[[variant.dated]]`).
+    pub dated: Option<Dated>,
+    /// Drawn in place of its id's entry on land without snow (`[[variant.bare]]`).
+    pub bare: bool,
+    /// A dated stand-in's own lights (`[[variant.dated.light]]`), for that one object alone.
+    pub lights: Vec<ManifestLight>,
     /// Who made it, with what, and under which license.
     pub credit: Credit,
+}
+
+/// Where and when a `[[variant.dated]]` model stands in for one placed object.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Dated {
+    /// The landblock it stands in, as `0xXXYY`.
+    pub block: u16,
+    /// Where in the block, metres east and north of its south-west corner.
+    pub at: [f32; 2],
+    /// How near `at` the object stands, metres.
+    pub within: f32,
+    /// The first and last days drawn.
+    pub from: Day,
+    pub until: Day,
+}
+
+/// A day of the year: a date, or a month's nth weekday and days after it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Day {
+    /// Month and day.
+    Date(u8, u8),
+    /// The `nth` (1 to 5) `weekday` (0 Monday to 6 Sunday) of `month`, and `after` days after it.
+    Weekday {
+        month: u8,
+        weekday: u8,
+        nth: u8,
+        after: i8,
+    },
+}
+
+impl Day {
+    /// Its month and day in `year`.
+    #[must_use]
+    pub fn in_year(self, year: i32) -> (u8, u8) {
+        match self {
+            Self::Date(m, d) => (m, d),
+            Self::Weekday {
+                month,
+                weekday,
+                nth,
+                after,
+            } => {
+                let first = days_from_civil(year, month, 1);
+                // 1970-01-01, day 0, was a Thursday (3).
+                let lead = (i64::from(weekday) - (first + 3)).rem_euclid(7);
+                let (_, m, d) =
+                    civil_from_days(first + lead + 7 * (i64::from(nth) - 1) + i64::from(after));
+                (m, d)
+            }
+        }
+    }
+}
+
+/// Days from 1970-01-01 to `year`-`month`-`day` (Howard Hinnant's days_from_civil).
+fn days_from_civil(year: i32, month: u8, day: u8) -> i64 {
+    let y = i64::from(year) - i64::from(month <= 2);
+    let era = y.div_euclid(400);
+    let yoe = y - era * 400;
+    let m = i64::from(month);
+    let doy = (153 * (if m > 2 { m - 3 } else { m + 9 }) + 2) / 5 + i64::from(day) - 1;
+    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
+    era * 146_097 + doe - 719_468
+}
+
+/// The year, month and day `days` after 1970-01-01 (Howard Hinnant's civil_from_days).
+#[must_use]
+pub fn civil_from_days(days: i64) -> (i32, u8, u8) {
+    let z = days + 719_468;
+    let era = z.div_euclid(146_097);
+    let doe = z - era * 146_097;
+    let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let day = doy - (153 * mp + 2) / 5 + 1;
+    let month = if mp < 10 { mp + 3 } else { mp - 9 };
+    let year = yoe + era * 400 + i64::from(month <= 2);
+    #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+    // a day 1 to 31, a month 1 to 12
+    (
+        i32::try_from(year).unwrap_or(i32::MAX),
+        month as u8,
+        day as u8,
+    )
+}
+
+impl Dated {
+    /// Whether it is drawn on `year`-`month`-`day`; a span whose `until` comes first runs over the
+    /// new year.
+    #[must_use]
+    pub fn on(&self, year: i32, month: u8, day: u8) -> bool {
+        let d = (month, day);
+        let (from, until) = (self.from.in_year(year), self.until.in_year(year));
+        if from <= until {
+            from <= d && d <= until
+        } else {
+            d >= from || d <= until
+        }
+    }
+
+    /// Whether an object placed `local` (block metres) in landblock `block` is the one it stands for.
+    #[must_use]
+    pub fn stands_for(&self, block: u16, local: [f32; 2]) -> bool {
+        let (dx, dy) = (local[0] - self.at[0], local[1] - self.at[1]);
+        block == self.block && dx * dx + dy * dy <= self.within * self.within
+    }
 }
 
 /// One level of detail.
@@ -824,6 +1195,62 @@ impl ArtPackManifest {
             }
             same.push(models.len());
             models.push(model);
+        }
+        // Other looks for the objects an entry draws, each after an entry of its id and record.
+        let looks = match table.get("variant").and_then(|v| v.get("look")) {
+            None => &empty,
+            Some(toml::Value::Array(a)) => a,
+            Some(_) => return fail("`variant.look` is not a list of [[variant.look]] tables"),
+        };
+        for (i, t) in looks.iter().enumerate() {
+            let Some(t) = t.as_table() else {
+                return fail(format!("variant look {} is not a table", i + 1));
+            };
+            let mut look =
+                model(t).map_err(|e| ManifestError(format!("variant look {}: {}", i + 1, e.0)))?;
+            let same = model_at.entry(look.id).or_default();
+            if !same
+                .iter()
+                .any(|&k| !models[k].alike && models[k].fingerprint == look.fingerprint)
+            {
+                return fail(format!(
+                    "variant look {}: {:#010X} has no entry for its record to be a look of",
+                    i + 1,
+                    look.id.0
+                ));
+            }
+            look.alike = true;
+            same.push(models.len());
+            models.push(look);
+        }
+        // Dated stand-ins, each for one placed object on some days; they need no other entry.
+        let dates = match table.get("variant").and_then(|v| v.get("dated")) {
+            None => &empty,
+            Some(toml::Value::Array(a)) => a,
+            Some(_) => return fail("`variant.dated` is not a list of [[variant.dated]] tables"),
+        };
+        for (i, t) in dates.iter().enumerate() {
+            let Some(t) = t.as_table() else {
+                return fail(format!("variant dated {} is not a table", i + 1));
+            };
+            models.push(
+                dated(t).map_err(|e| ManifestError(format!("variant dated {}: {}", i + 1, e.0)))?,
+            );
+        }
+        // Bare-land looks, each drawn for its id's placed objects away from the snow.
+        let bares = match table.get("variant").and_then(|v| v.get("bare")) {
+            None => &empty,
+            Some(toml::Value::Array(a)) => a,
+            Some(_) => return fail("`variant.bare` is not a list of [[variant.bare]] tables"),
+        };
+        for (i, t) in bares.iter().enumerate() {
+            let Some(t) = t.as_table() else {
+                return fail(format!("variant bare {} is not a table", i + 1));
+            };
+            let mut m =
+                model(t).map_err(|e| ManifestError(format!("variant bare {}: {}", i + 1, e.0)))?;
+            m.bare = true;
+            models.push(m);
         }
         let mut ground_at: HashMap<(bool, Ground), Vec<usize>> = HashMap::new();
         let mut grounds: Vec<ManifestGround> = Vec::new();
@@ -982,6 +1409,21 @@ impl ArtPackManifest {
             same.push(lights.len());
             lights.push(light);
         }
+        // Several lights for one object, read by Pyreal 0.4.1 on and drawn in place of its [[light]].
+        let more = match table.get("variant").and_then(|v| v.get("light")) {
+            None => &empty,
+            Some(toml::Value::Array(a)) => a,
+            Some(_) => return fail("`variant.light` is not a list of [[variant.light]] tables"),
+        };
+        for (i, l) in more.iter().enumerate() {
+            let Some(l) = l.as_table() else {
+                return fail(format!("variant light {} is not a table", i + 1));
+            };
+            let mut light =
+                light(l).map_err(|e| ManifestError(format!("variant light {}: {}", i + 1, e.0)))?;
+            light.several = true;
+            lights.push(light);
+        }
         let listed = match table.get("sway") {
             None => &empty,
             Some(toml::Value::Array(a)) => a,
@@ -1039,30 +1481,48 @@ impl ArtPackManifest {
             }
             falls.push(one);
         }
-        let listed = match table.get("skin") {
-            None => &empty,
-            Some(toml::Value::Array(a)) => a,
-            Some(_) => return fail("`skin` is not a list of [[skin]] tables"),
-        };
+        let listed = with_variants(&table, "skin")?;
         let mut skins: Vec<ManifestSkin> = Vec::with_capacity(listed.len());
-        for (i, k) in listed.iter().enumerate() {
-            let Some(k) = k.as_table() else {
-                return fail(format!("skin {} is not a table", i + 1));
-            };
-            let one = skin(k).map_err(|e| ManifestError(format!("skin {}: {}", i + 1, e.0)))?;
+        // The main tables hold one body for any look of a setup, as readers that know no variants
+        // (Dereth) require; a variant may add one for other weenies or another record.
+        for (called, k) in listed {
+            let one = skin(k).map_err(|e| ManifestError(format!("{called}: {}", e.0)))?;
+            // The main tables come first, so a main table's are all main.
+            let in_main = !called.starts_with("variant");
             if skins.iter().any(|o| {
                 o.setup == one.setup
                     && o.palettes.is_empty()
                     && one.palettes.is_empty()
-                    && o.fingerprint == one.fingerprint
+                    && (in_main || (o.weenies == one.weenies && o.fingerprint == one.fingerprint))
             }) {
                 return fail(format!(
-                    "skin {}: {:#010X} has a skin already",
-                    i + 1,
+                    "{called}: {:#010X} has a skin already",
                     one.setup.0
                 ));
             }
             skins.push(one);
+        }
+        let mut ambiences: Vec<ManifestAmbience> = Vec::new();
+        for (called, a) in with_variants(&table, "ambience")? {
+            let one = ambience(a).map_err(|e| ManifestError(format!("{called}: {}", e.0)))?;
+            if ambiences.iter().any(|o| o.name == one.name) {
+                return fail(format!("{called}: {} is listed twice", one.name));
+            }
+            ambiences.push(one);
+        }
+        let mut matters: Vec<ManifestMatter> = Vec::new();
+        for (called, t) in with_variants(&table, "matter")? {
+            let one = matter(t).map_err(|e| ManifestError(format!("{called}: {}", e.0)))?;
+            if matters
+                .iter()
+                .any(|o| o.setup == one.setup && o.weenies == one.weenies)
+            {
+                return fail(format!(
+                    "{called}: {:#010X} has a matter already",
+                    one.setup.0
+                ));
+            }
+            matters.push(one);
         }
         let (keep, keep_launchers) = match table.get("keep") {
             None => (Vec::new(), false),
@@ -1080,6 +1540,8 @@ impl ArtPackManifest {
             moons,
             falls,
             skins,
+            ambiences,
+            matters,
             keep,
             keep_launchers,
         })
@@ -1094,29 +1556,36 @@ impl ArtPackManifest {
             .map(|w| w.wind)
     }
 
-    /// The body drawn for an object built on `setup`, whose record's fingerprint is `record`,
-    /// and whose look lays `palettes`: of the setup's bodies drawn on the record, those naming a
-    /// fingerprint first, and in each the first naming one of the palettes, else one naming none.
+    /// The body drawn for an object of weenie `wcid` (0: unknown) built on `setup`, whose
+    /// record's fingerprint is `record`, and whose look lays `palettes`: chosen from the setup's
+    /// bodies for its weenie, and where none of those is drawn, from those for no weenie. Of a
+    /// set, those drawn on the record, naming a fingerprint first, and in each the first naming
+    /// one of the palettes, else one naming none.
     #[must_use]
     pub fn skin_for(
         &self,
         setup: DataId,
         record: Option<&Fingerprint>,
         palettes: &[DataId],
+        wcid: u32,
     ) -> Option<&ManifestSkin> {
-        let drawn = |k: &&ManifestSkin| {
-            k.setup == setup && k.draws_on.draws(k.fingerprint.as_ref(), record)
+        let pick = |of: &dyn Fn(&ManifestSkin) -> bool| {
+            let drawn = |k: &&ManifestSkin| {
+                k.setup == setup && of(k) && k.draws_on.draws(k.fingerprint.as_ref(), record)
+            };
+            [true, false].into_iter().find_map(|printed| {
+                let mut rows = self
+                    .skins
+                    .iter()
+                    .filter(drawn)
+                    .filter(move |k| k.fingerprint.is_some() == printed);
+                rows.clone()
+                    .find(|k| k.palettes.iter().any(|p| palettes.contains(p)))
+                    .or_else(|| rows.find(|k| k.palettes.is_empty()))
+            })
         };
-        [true, false].into_iter().find_map(|printed| {
-            let mut rows = self
-                .skins
-                .iter()
-                .filter(drawn)
-                .filter(move |k| k.fingerprint.is_some() == printed);
-            rows.clone()
-                .find(|k| k.palettes.iter().any(|p| palettes.contains(p)))
-                .or_else(|| rows.find(|k| k.palettes.is_empty()))
-        })
+        pick(&|k| wcid != 0 && k.weenies.contains(&wcid))
+            .or_else(|| pick(&|k| k.weenies.is_empty()))
     }
 
     /// The light the pack gives `object` standing outdoors (`outdoors`) or in a room, if any.
@@ -1536,6 +2005,13 @@ fn material_with(
         clear: number("clear", 0.0, 1.0)?,
         refraction: number("refraction", 1.0, 3.0)?.unwrap_or(1.31),
         wet: number("wet", 0.0, 1.0)?,
+        glow: number("glow", 0.0, 8.0)?,
+        night_glow: number("night_glow", 0.0, 8.0)?,
+        ground: match t.get("ground") {
+            None => None,
+            Some(toml::Value::Integer(g)) if (0..32).contains(g) => u8::try_from(*g).ok(),
+            Some(v) => return fail(format!("ground {v} is not a terrain type from 0 to 31")),
+        },
     };
     Ok(ManifestMaterial {
         textures,
@@ -1622,11 +2098,27 @@ fn light(t: &toml::Table) -> Result<ManifestLight, ManifestError> {
         Some(Some("embers")) => LightFlicker::Embers,
         Some(_) => return fail("flicker is not flame, embers or steady"),
     };
+    let colour = match t.get("colour") {
+        None => None,
+        Some(toml::Value::Array(a)) if a.len() == 3 => {
+            match (part(&a[0]), part(&a[1]), part(&a[2])) {
+                (Some(r), Some(g), Some(b))
+                    if [r, g, b].iter().all(|c| (0.0..=1.0).contains(c))
+                        && r.max(g).max(b) > 0.0 =>
+                {
+                    Some([r, g, b])
+                }
+                _ => return fail("colour is not three numbers from 0 to 1, one above 0"),
+            }
+        }
+        Some(_) => return fail("colour is not three numbers from 0 to 1, one above 0"),
+    };
     Ok(ManifestLight {
         object,
         place,
         offset,
         kelvin: within("kelvin", 1000.0, 12000.0, None)?,
+        colour,
         brightness: within("brightness", 0.1, 100_000.0, None)?,
         size: within("size", 0.0, 2.0, Some(0.1))?,
         reach: within("reach", 0.5, 60.0, None)?,
@@ -1635,6 +2127,7 @@ fn light(t: &toml::Table) -> Result<ManifestLight, ManifestError> {
         haze: within("haze", 0.0, 4.0, Some(0.0))?,
         presence: within("presence", 0.0, 1.0, Some(0.0))?,
         gather: within("gather", 0.0, 30.0, Some(0.0))?,
+        several: false,
         credit: Credit {
             author: text(t, "author")?.to_owned(),
             tool: text(t, "tool")?.to_owned(),
@@ -1702,6 +2195,52 @@ fn moon(t: &toml::Table) -> Result<ManifestMoon, ManifestError> {
     })
 }
 
+/// A row's `weenies`: class ids, none where it names none.
+fn weenies_of(t: &toml::Table) -> Result<Vec<u32>, ManifestError> {
+    match t.get("weenies") {
+        None => Ok(Vec::new()),
+        Some(toml::Value::Array(a)) => {
+            let mut out = Vec::with_capacity(a.len());
+            for v in a {
+                match v.as_integer().and_then(|i| u32::try_from(i).ok()) {
+                    Some(w) if w > 0 => out.push(w),
+                    _ => return fail(format!("weenies: {v} is not a weenie's class id")),
+                }
+            }
+            Ok(out)
+        }
+        Some(_) => fail("`weenies` is not a list of class ids"),
+    }
+}
+
+/// A `[[variant.matter]]` table: each word a number from 0 up.
+fn matter(t: &toml::Table) -> Result<ManifestMatter, ManifestError> {
+    let setup = object_id(t.get("setup").and_then(toml::Value::as_str).unwrap_or(""))?;
+    if setup.0 >> 24 != 0x02 {
+        return fail(format!("{:#010X} is not a setup (0x02...)", setup.0));
+    }
+    let word = |key: &str| match number(t, key)? {
+        Some(v) if !v.is_finite() || v < 0.0 => fail(format!("{key} {v} is under 0")),
+        v => Ok(v),
+    };
+    Ok(ManifestMatter {
+        setup,
+        weenies: weenies_of(t)?,
+        clear: word("clear")?,
+        refraction: word("refraction")?,
+        gloss: word("gloss")?,
+        glow: word("glow")?,
+        sparkle: word("sparkle")?,
+        sugar: word("sugar")?,
+        colour: colour(t, "colour")?,
+        credit: Credit {
+            author: text(t, "author")?.to_owned(),
+            tool: text(t, "tool")?.to_owned(),
+            license: text(t, "license")?.to_owned(),
+        },
+    })
+}
+
 /// A `[[skin]]` table.
 fn skin(t: &toml::Table) -> Result<ManifestSkin, ManifestError> {
     let setup = object_id(t.get("setup").and_then(toml::Value::as_str).unwrap_or(""))?;
@@ -1754,12 +2293,33 @@ fn skin(t: &toml::Table) -> Result<ManifestSkin, ManifestError> {
         }
         Some(_) => return fail("`clips` is not a table of slots and animation names"),
     }
+    let jiggle = match t.get("jiggle") {
+        None => None,
+        Some(toml::Value::Table(j)) => {
+            let d = Jiggle::default();
+            let at_least = |key: &str, v: Option<f32>, low: f32, or: f32| match v {
+                Some(v) if v.is_finite() && v >= low => Ok(v),
+                Some(v) => fail(format!("jiggle: {key} {v} is under {low}")),
+                None => Ok(or),
+            };
+            Some(Jiggle {
+                stiffness: at_least("stiffness", number(j, "stiffness")?, 1.0, d.stiffness)?,
+                damping: at_least("damping", number(j, "damping")?, 0.0, d.damping)?,
+                lean: at_least("lean", number(j, "lean")?, 0.0, d.lean)?,
+                twist: at_least("twist", number(j, "twist")?, 0.0, d.twist)?,
+            })
+        }
+        Some(_) => return fail("`jiggle` is not a table"),
+    };
+    let weenies = weenies_of(t)?;
     Ok(ManifestSkin {
         setup,
         file: file.to_owned(),
         palettes,
         clips,
         by_animation,
+        weenies,
+        jiggle,
         fingerprint: fingerprints_of(t.get("fingerprint"), 1)?.remove(0),
         draws_on: draws_on(t)?,
         credit: Credit {
@@ -1768,6 +2328,167 @@ fn skin(t: &toml::Table) -> Result<ManifestSkin, ManifestError> {
             license: text(t, "license")?.to_owned(),
         },
     })
+}
+
+/// A `[[variant.ambience]]` table.
+fn ambience(t: &toml::Table) -> Result<ManifestAmbience, ManifestError> {
+    let name = text(t, "name")?.to_owned();
+    let blocks = match t.get("blocks") {
+        Some(toml::Value::Array(a)) if !a.is_empty() => a
+            .iter()
+            .map(|v| {
+                v.as_str()
+                    .and_then(|b| u16::from_str_radix(b.trim_start_matches("0x"), 16).ok())
+                    .ok_or_else(|| ManifestError(format!("{v} is not a landblock as 0xXXYY")))
+            })
+            .collect::<Result<Vec<u16>, ManifestError>>()?,
+        _ => return fail("blocks is not a list of landblocks"),
+    };
+    let replaces = match t.get("replaces") {
+        None => Vec::new(),
+        Some(toml::Value::Array(a)) => a
+            .iter()
+            .map(|v| {
+                v.as_str()
+                    .and_then(|e| u32::from_str_radix(e.trim_start_matches("0x"), 16).ok())
+                    .filter(|e| e >> 24 == 0x32)
+                    .map(DataId)
+                    .ok_or_else(|| ManifestError(format!("{v} is not an emitter (0x32...)")))
+            })
+            .collect::<Result<Vec<DataId>, ManifestError>>()?,
+        Some(_) => return fail("replaces is not a list of emitters"),
+    };
+    let around = match t.get("around") {
+        None => Vec::new(),
+        Some(toml::Value::Array(a)) => a
+            .iter()
+            .map(|v| object_id(v.as_str().unwrap_or("")))
+            .collect::<Result<Vec<DataId>, ManifestError>>()?,
+        Some(_) => return fail("around is not a list of setups"),
+    };
+    let reach = ranged(t, "reach", 0.0, 500.0)?.unwrap_or(0.0);
+    let outline = ranged(t, "outline", 0.0, 5000.0)?.unwrap_or(0.0);
+    let edge = ranged(t, "edge", 0.0, 1000.0)?.unwrap_or(0.0);
+    let part = |key: &str| -> Result<Option<&toml::Table>, ManifestError> {
+        match t.get(key) {
+            None => Ok(None),
+            Some(toml::Value::Table(p)) => Ok(Some(p)),
+            Some(_) => fail(format!("{key} is not a table")),
+        }
+    };
+    let grey = [MID_GREY; 3];
+    let look = AmbienceLook {
+        sky: part("sky")?
+            .map(|p| -> Result<AmbienceSky, ManifestError> {
+                Ok(AmbienceSky {
+                    zenith: colour(p, "zenith")?.unwrap_or(grey),
+                    horizon: colour(p, "horizon")?.unwrap_or(grey),
+                    swirl: ranged(p, "swirl", 0.0, 1.0)?.unwrap_or(0.0),
+                })
+            })
+            .transpose()?,
+        clouds: part("clouds")?
+            .map(|p| -> Result<_, ManifestError> {
+                Ok((
+                    ranged(p, "cover", 0.0, 1.0)?.unwrap_or(0.0),
+                    colour(p, "colour")?.unwrap_or(grey),
+                ))
+            })
+            .transpose()?,
+        fog: part("fog")?
+            .map(|p| -> Result<_, ManifestError> {
+                Ok((
+                    colour(p, "colour")?.unwrap_or(grey),
+                    ranged(p, "reach", 10.0, 10_000.0)?.unwrap_or(0.0),
+                ))
+            })
+            .transpose()?,
+        light: part("light")?
+            .map(|p| -> Result<_, ManifestError> {
+                Ok((
+                    ranged(p, "dim", 0.0, 1.0)?.unwrap_or(0.0),
+                    colour(p, "colour")?.unwrap_or([1.0; 3]),
+                ))
+            })
+            .transpose()?,
+        mist: part("mist")?
+            .map(|p| -> Result<_, ManifestError> {
+                Ok((
+                    ranged(p, "density", 0.0, 1.0)?.unwrap_or(0.0),
+                    ranged(p, "height", 0.1, 200.0)?.unwrap_or(4.0),
+                    colour(p, "colour")?.unwrap_or(grey),
+                ))
+            })
+            .transpose()?,
+        glow: part("glow")?
+            .map(|p| -> Result<_, ManifestError> {
+                Ok((
+                    colour(p, "colour")?.unwrap_or([1.0; 3]),
+                    ranged(p, "strength", 0.0, 4.0)?.unwrap_or(1.0),
+                ))
+            })
+            .transpose()?,
+        grade: part("grade")?
+            .map(|p| -> Result<_, ManifestError> {
+                Ok((
+                    ranged(p, "saturation", 0.0, 2.0)?.unwrap_or(1.0),
+                    colour(p, "colour")?.unwrap_or([1.0; 3]),
+                    ranged(p, "stops", -4.0, 4.0)?.unwrap_or(0.0),
+                ))
+            })
+            .transpose()?,
+    };
+    Ok(ManifestAmbience {
+        name,
+        blocks,
+        around,
+        reach,
+        outline,
+        edge,
+        replaces,
+        look,
+        credit: Credit {
+            author: text(t, "author")?.to_owned(),
+            tool: text(t, "tool")?.to_owned(),
+            license: text(t, "license")?.to_owned(),
+        },
+    })
+}
+
+/// Mid grey's linear value: an ambience colour of it keeps what it tints as bright as it was.
+pub const MID_GREY: f32 = 0.2158605;
+
+/// The number at `key` within `lo..=hi`, if there is one.
+fn ranged(t: &toml::Table, key: &str, lo: f32, hi: f32) -> Result<Option<f32>, ManifestError> {
+    match number(t, key)? {
+        Some(v) if (lo..=hi).contains(&v) => Ok(Some(v)),
+        Some(v) => fail(format!("{key} {v} is not from {lo} to {hi}")),
+        None => Ok(None),
+    }
+}
+
+/// The colour `"#RRGGBB"` at `key`, linear, if there is one.
+fn colour(t: &toml::Table, key: &str) -> Result<Option<[f32; 3]>, ManifestError> {
+    let Some(v) = t.get(key) else {
+        return Ok(None);
+    };
+    let hex = v
+        .as_str()
+        .and_then(|h| h.strip_prefix('#'))
+        .filter(|h| h.len() == 6)
+        .and_then(|h| u32::from_str_radix(h, 16).ok());
+    let Some(hex) = hex else {
+        return fail(format!("{key} is not a colour as \"#RRGGBB\""));
+    };
+    let channel = |shift: u32| {
+        let c = f32::from(u8::try_from((hex >> shift) & 0xFF).unwrap_or(0)) / 255.0;
+        if c <= 0.04045 {
+            c / 12.92
+        } else {
+            pyreal_primitives::num::math::powf((c + 0.055) / 1.055, 2.4)
+        }
+    };
+    Ok(Some([channel(16), channel(8), channel(0)]))
 }
 
 /// The `[keep]` table: the weenies listed, and whether launchers' holders keep their parts.
@@ -2039,6 +2760,10 @@ fn model_known_as(
     if !(0.0..=2.0).contains(&wind) {
         return fail(format!("wind {wind} is not from 0 to 2"));
     }
+    let least_scale = number(t, "least_scale")?.unwrap_or(0.0);
+    if !(0.0..=10.0).contains(&least_scale) {
+        return fail(format!("least_scale {least_scale} is not from 0 to 10"));
+    }
     Ok(ManifestModel {
         id,
         lods,
@@ -2046,8 +2771,123 @@ fn model_known_as(
         wind,
         fingerprint: fingerprints_of(t.get("fingerprint"), 1)?.remove(0),
         draws_on: draws_on(t)?,
+        alike: false,
+        least_scale,
+        dated: None,
+        bare: false,
+        lights: Vec::new(),
         credit,
     })
+}
+
+/// A day of the year: `"MM-DD"`, or `"MM-ddd-N"` with `+K` or `-K` days (`"11-thu-4+1"`).
+fn day_of(t: &toml::Table, key: &str) -> Result<Day, ManifestError> {
+    let raw = text(t, key)?;
+    let bad = || {
+        ManifestError(format!(
+            "{key} {raw:?} is not a day as \"MM-DD\" or \"MM-thu-4+1\""
+        ))
+    };
+    let (m, rest) = raw.split_once('-').ok_or_else(bad)?;
+    let month = m
+        .parse::<u8>()
+        .ok()
+        .filter(|m| (1..=12).contains(m))
+        .ok_or_else(bad)?;
+    if let Ok(d) = rest.parse::<u8>() {
+        return if (1..=31).contains(&d) {
+            Ok(Day::Date(month, d))
+        } else {
+            Err(bad())
+        };
+    }
+    let (name, rest) = rest.split_once('-').ok_or_else(bad)?;
+    let weekday = ["mon", "tue", "wed", "thu", "fri", "sat", "sun"]
+        .iter()
+        .position(|w| *w == name)
+        .and_then(|w| u8::try_from(w).ok())
+        .ok_or_else(bad)?;
+    let (n, after) = match rest.find(['+', '-']) {
+        Some(at) => (
+            &rest[..at],
+            rest[at..]
+                .trim_start_matches('+')
+                .parse::<i8>()
+                .map_err(|_| bad())?,
+        ),
+        None => (rest, 0),
+    };
+    let nth = n
+        .parse::<u8>()
+        .ok()
+        .filter(|n| (1..=5).contains(n))
+        .ok_or_else(bad)?;
+    if !(-31..=31).contains(&after) {
+        return Err(bad());
+    }
+    Ok(Day::Weekday {
+        month,
+        weekday,
+        nth,
+        after,
+    })
+}
+
+/// A `[[variant.dated]]` table: a model, and where and when it stands in.
+fn dated(t: &toml::Table) -> Result<ManifestModel, ManifestError> {
+    let mut m = model(t)?;
+    let block = t
+        .get("block")
+        .and_then(toml::Value::as_str)
+        .and_then(|b| u16::from_str_radix(b.trim_start_matches("0x"), 16).ok())
+        .ok_or_else(|| ManifestError("block is not a landblock as 0xXXYY".to_owned()))?;
+    let at = match t
+        .get("at")
+        .and_then(toml::Value::as_array)
+        .map(Vec::as_slice)
+    {
+        Some([x, y]) => {
+            let n = |v: &toml::Value| v.as_float().or_else(|| v.as_integer().map(|i| i as f64));
+            match (n(x), n(y)) {
+                #[allow(clippy::cast_possible_truncation)] // block metres, 0 to 192
+                (Some(x), Some(y)) if (0.0..=192.0).contains(&x) && (0.0..=192.0).contains(&y) => {
+                    [x as f32, y as f32]
+                }
+                _ => return fail("at is not two block metres from 0 to 192"),
+            }
+        }
+        _ => return fail("at is not two block metres from 0 to 192"),
+    };
+    let within = number(t, "within")?.unwrap_or(2.0);
+    if !(0.01..=50.0).contains(&within) {
+        return fail(format!("within {within} is not from 0.01 to 50"));
+    }
+    m.dated = Some(Dated {
+        block,
+        at,
+        within,
+        from: day_of(t, "from")?,
+        until: day_of(t, "until")?,
+    });
+    // Its lights, written as [[light]] tables are, their object its own.
+    if let Some(list) = t.get("light") {
+        let Some(list) = list.as_array() else {
+            return fail("light is not a list of [[variant.dated.light]] tables");
+        };
+        for (i, l) in list.iter().enumerate() {
+            let Some(l) = l.as_table() else {
+                return fail(format!("light {} is not a table", i + 1));
+            };
+            let mut l = l.clone();
+            l.insert(
+                "object".to_owned(),
+                toml::Value::String(format!("{:#010X}", m.id.0)),
+            );
+            m.lights
+                .push(light(&l).map_err(|e| ManifestError(format!("light {}: {}", i + 1, e.0)))?);
+        }
+    }
+    Ok(m)
 }
 
 #[cfg(test)]
@@ -2732,6 +3572,184 @@ license = \"CC0-1.0\"
         }
     }
 
+    /// Another look of an entry goes under [[variant.look]], after an entry of its id and record.
+    #[test]
+    fn another_look_of_an_entry_follows_it_under_variant() {
+        const HEAD: &str = "[pack]\nformat = 1\n";
+        let model = |table: &str, print: &str| {
+            format!(
+                "[[{table}]]\nid = \"0x02000001\"\nfingerprint = \"model 00000000000000{print}\"\n\
+                 author = \"a\"\ntool = \"t\"\nlicense = \"CC0-1.0\"\n\
+                 [[{table}.lod]]\nfile = \"m.gltf\"\n"
+            )
+        };
+        let text = HEAD.to_owned()
+            + &model("variant.look", "aa")
+            + &model("model", "aa")
+            + &model("variant.look", "aa");
+        let m = ArtPackManifest::parse(&text).expect("two looks of the first");
+        let looks: Vec<bool> = m.models.iter().map(|m| m.alike).collect();
+        assert_eq!(looks, [false, true, true]);
+        for text in [
+            HEAD.to_owned() + &model("variant.look", "aa"),
+            HEAD.to_owned() + &model("model", "aa") + &model("variant.look", "bb"),
+        ] {
+            let e = ArtPackManifest::parse(&text).expect_err("a look with no entry");
+            assert!(e.0.contains("no entry for its record"), "{}", e.0);
+        }
+    }
+
+    /// A bare-land look is a model of its own beside its id's entry.
+    #[test]
+    fn a_bare_land_look_is_read_apart_from_its_entry() {
+        let m = ArtPackManifest::parse(
+            "[pack]\nformat = 1\n[[model]]\nid = \"0x02000BC9\"\nauthor = \"a\"\ntool = \"t\"\n\
+             license = \"CC0-1.0\"\n[[model.lod]]\nfile = \"a.gltf\"\n[[variant.bare]]\n\
+             id = \"0x02000BC9\"\nauthor = \"a\"\ntool = \"t\"\nlicense = \"CC0-1.0\"\n\
+             [[variant.bare.lod]]\nfile = \"b.gltf\"\n",
+        )
+        .expect("a bare-land look");
+        assert_eq!(
+            m.models
+                .iter()
+                .map(|m| (m.id.0, m.bare, m.lods[0].file.as_str()))
+                .collect::<Vec<_>>(),
+            vec![
+                (0x0200_0BC9, false, "a.gltf"),
+                (0x0200_0BC9, true, "b.gltf")
+            ]
+        );
+    }
+
+    /// A dated stand-in names its block, its place, how near and its days, and needs no other
+    /// entry of its id; a span may run over the new year.
+    #[test]
+    fn a_dated_stand_in_is_read_with_its_place_and_days() {
+        let dated = |extra: &str| {
+            format!(
+                "[pack]\nformat = 1\n[[variant.dated]]\nid = \"0x020012FB\"\n{extra}\
+                 author = \"a\"\ntool = \"t\"\nlicense = \"CC0-1.0\"\n\
+                 [[variant.dated.lod]]\nfile = \"m.gltf\"\n"
+            )
+        };
+        let m = ArtPackManifest::parse(&dated(
+            "block = \"0x72D2\"\nat = [76.32, 188.14]\nfrom = \"12-01\"\nuntil = \"12-30\"\n",
+        ))
+        .expect("a dated stand-in");
+        let d = m.models[0].dated.expect("dated");
+        assert_eq!(
+            (d.block, d.within, d.from, d.until),
+            (0x72D2, 2.0, Day::Date(12, 1), Day::Date(12, 30))
+        );
+        assert!(
+            d.on(2026, 12, 1) && d.on(2026, 12, 30) && !d.on(2026, 12, 31) && !d.on(2026, 11, 30)
+        );
+        assert!(d.stands_for(0x72D2, [77.0, 189.0]) && !d.stands_for(0x72D2, [80.0, 188.0]));
+        assert!(!d.stands_for(0x72D3, [76.32, 188.14]));
+        let lit = ArtPackManifest::parse(&format!(
+            "{}[[variant.dated.light]]\nkelvin = 2400\nbrightness = 900\nreach = 20.0\n\
+             author = \"a\"\ntool = \"t\"\nlicense = \"CC0-1.0\"\n",
+            dated("block = \"0x72D2\"\nat = [1, 1]\nfrom = \"12-01\"\nuntil = \"12-30\"\n")
+        ))
+        .expect("a lit stand-in");
+        assert_eq!(lit.models[0].lights.len(), 1);
+        assert_eq!(lit.models[0].lights[0].object, DataId(0x0200_12FB));
+        assert!(
+            lit.lights.is_empty(),
+            "its lights are its own, not every spruce's"
+        );
+        let over = ArtPackManifest::parse(&dated(
+            "block = \"0x72D2\"\nat = [1, 1]\nwithin = 0.5\nfrom = \"12-20\"\nuntil = \"01-05\"\n",
+        ))
+        .expect("over the new year");
+        let d = over.models[0].dated.expect("dated");
+        assert!(d.on(2026, 12, 31) && d.on(2027, 1, 5) && !d.on(2027, 1, 6) && !d.on(2026, 6, 1));
+        // The day after Thanksgiving, the fourth Thursday of November, falls on the 23rd to the 29th.
+        let friday = ArtPackManifest::parse(&dated(
+            "block = \"0x72D2\"\nat = [1, 1]\nfrom = \"11-thu-4+1\"\nuntil = \"12-30\"\n",
+        ))
+        .expect("from the day after Thanksgiving");
+        let d = friday.models[0].dated.expect("dated");
+        assert_eq!(
+            d.from,
+            Day::Weekday {
+                month: 11,
+                weekday: 3,
+                nth: 4,
+                after: 1
+            }
+        );
+        for (year, day) in [
+            (2024, 29),
+            (2025, 28),
+            (2026, 27),
+            (2027, 26),
+            (2028, 24),
+            (2029, 23),
+        ] {
+            assert_eq!(d.from.in_year(year), (11, day), "{year}");
+            assert!(d.on(year, 11, day) && !d.on(year, 11, day - 1), "{year}");
+        }
+        let across = Day::Weekday {
+            month: 1,
+            weekday: 0,
+            nth: 1,
+            after: -4,
+        };
+        assert_eq!(
+            across.in_year(2027),
+            (12, 31),
+            "four days before the first Monday of 2027"
+        );
+        for (extra, says) in [
+            (
+                "at = [1, 1]\nfrom = \"12-01\"\nuntil = \"12-30\"\n",
+                "block",
+            ),
+            (
+                "block = \"0x72D2\"\nat = [1, 900]\nfrom = \"12-01\"\nuntil = \"12-30\"\n",
+                "at",
+            ),
+            (
+                "block = \"0x72D2\"\nat = [1, 1]\nfrom = \"13-01\"\nuntil = \"12-30\"\n",
+                "from",
+            ),
+            (
+                "block = \"0x72D2\"\nat = [1, 1]\nfrom = \"11-thursday-4\"\nuntil = \"12-30\"\n",
+                "from",
+            ),
+            (
+                "block = \"0x72D2\"\nat = [1, 1]\nfrom = \"11-thu-6\"\nuntil = \"12-30\"\n",
+                "from",
+            ),
+            (
+                "block = \"0x72D2\"\nat = [1, 1]\nfrom = \"12-01\"\n",
+                "until",
+            ),
+        ] {
+            let e = ArtPackManifest::parse(&dated(extra)).expect_err(says);
+            assert!(e.0.contains(says), "{}", e.0);
+        }
+    }
+
+    /// A model may name the least scale a server's object is drawn at.
+    #[test]
+    fn a_model_names_the_least_scale_it_is_drawn_at() {
+        let model = |extra: &str| {
+            format!(
+                "[pack]\nformat = 1\n[[model]]\nid = \"0x02000001\"\n{extra}\
+                 author = \"a\"\ntool = \"t\"\nlicense = \"CC0-1.0\"\n\
+                 [[model.lod]]\nfile = \"m.gltf\"\n"
+            )
+        };
+        let least =
+            |extra: &str| ArtPackManifest::parse(&model(extra)).map(|m| m.models[0].least_scale);
+        assert_eq!(least("least_scale = 0.8\n").expect("0.8"), 0.8);
+        assert_eq!(least("").expect("none"), 0.0);
+        let e = least("least_scale = 11\n").expect_err("too large");
+        assert!(e.0.contains("least_scale"), "{}", e.0);
+    }
+
     #[test]
     fn a_manifest_names_a_material_for_each_retail_picture_it_stands_for() {
         let m = ArtPackManifest::parse(MATERIALS).expect("the materials manifest reads");
@@ -2842,6 +3860,43 @@ license = \"CC0-1.0\"
         for bad in ["sheen = 1.5", "sheen = -0.1", "sheen = true"] {
             let e = ArtPackManifest::parse(&wall_with(bad)).expect_err(bad);
             assert!(e.0.contains("sheen"), "{bad}: {}", e.0);
+        }
+    }
+
+    #[test]
+    fn a_material_may_name_the_ground_a_models_surface_is() {
+        let ground = |lines: &str| {
+            let pack = ArtPackManifest::parse(&wall_with(lines)).expect("reads");
+            pack.material(DataId(0x0500_0001))
+                .expect("named")
+                .matter
+                .ground
+        };
+        assert_eq!(ground("ground = 17"), Some(17));
+        assert_eq!(ground("ground = 0"), Some(0));
+        assert_eq!(ground(""), None);
+        for bad in ["ground = 32", "ground = -1", "ground = \"lake\""] {
+            let e = ArtPackManifest::parse(&wall_with(bad)).expect_err(bad);
+            assert!(e.0.contains("ground"), "{bad}: {}", e.0);
+        }
+    }
+
+    #[test]
+    fn a_material_may_glow_always_or_by_night_alone() {
+        let matter = |lines: &str| {
+            let pack = ArtPackManifest::parse(&wall_with(lines)).expect("reads");
+            pack.material(DataId(0x0500_0001)).expect("named").matter
+        };
+        let lamp = matter("glow = 1.5");
+        assert_eq!((lamp.glow, lamp.night_glow), (Some(1.5), None));
+        assert!(!lamp.is_plain());
+        let window = matter("night_glow = 2");
+        assert_eq!((window.glow, window.night_glow), (None, Some(2.0)));
+        assert!(!window.is_plain());
+        assert!(matter("").is_plain(), "none unless named");
+        for bad in ["glow = 9", "night_glow = -1", "night_glow = true"] {
+            let e = ArtPackManifest::parse(&wall_with(bad)).expect_err(bad);
+            assert!(e.0.contains("glow"), "{bad}: {}", e.0);
         }
     }
 
@@ -2994,6 +4049,29 @@ license = "CC0-1.0"
         assert!(ArtPackManifest::parse(&dark).is_err());
         let odd = LIGHTS.replace("flicker = \"flame\"", "flicker = \"strobe\"");
         assert!(ArtPackManifest::parse(&odd).is_err());
+        let grey = LIGHTS.replace("kelvin = 2700", "kelvin = 2700\ncolour = [0, 0, 0]");
+        assert!(ArtPackManifest::parse(&grey).is_err());
+    }
+
+    /// Several coloured lights for one object go under [variant], beside its one [[light]].
+    #[test]
+    fn several_coloured_lights_for_an_object_go_under_variant() {
+        let bulb = |colour: &str| {
+            format!(
+                "\n[[variant.light]]\nobject = \"0x0200069D\"\noffset = [0.3, 0, 1]\nkelvin = 3000\n\
+                 colour = {colour}\nbrightness = 20\nreach = 2.0\nauthor = \"a\"\ntool = \"t\"\nlicense = \"CC0-1.0\"\n"
+            )
+        };
+        let text = LIGHTS.to_owned() + &bulb("[1, 0.1, 0.1]") + &bulb("[0.1, 1, 0.2]");
+        let m = ArtPackManifest::parse(&text).expect("two coloured lights beside the [[light]]s");
+        let several: Vec<_> = m.lights.iter().filter(|l| l.several).collect();
+        assert_eq!(several.len(), 2);
+        assert_eq!(several[0].colour, Some([1.0, 0.1, 0.1]));
+        assert!(m
+            .lights
+            .iter()
+            .filter(|l| !l.several)
+            .all(|l| l.colour.is_none()));
     }
 
     const SWAYS: &str = r#"
@@ -3204,20 +4282,189 @@ license = "CC0-1.0"
         assert_eq!(red.by_animation, [(DataId(0x0300_0044), "Old".to_owned())]);
         let human = DataId(0x0200_0001);
         assert!(std::ptr::eq(
-            m.skin_for(human, None, &[DataId(0x0400_1A2B)]).unwrap(),
+            m.skin_for(human, None, &[DataId(0x0400_1A2B)], 0).unwrap(),
             red
         ));
         assert!(std::ptr::eq(
-            m.skin_for(human, None, &[]).unwrap(),
+            m.skin_for(human, None, &[], 0).unwrap(),
             &m.skins[1]
         ));
-        assert!(m.skin_for(DataId(0x0200_0002), None, &[]).is_none());
+        assert!(m.skin_for(DataId(0x0200_0002), None, &[], 0).is_none());
         for bad in [
             row("clips = { swim = \"Swim\" }"),
             row("palettes = [\"0x02000001\"]"),
             format!("{}{}", row(""), row("")),
             row("").replace("0x02000001", "0x01000001"),
             row("").replace("human/body.gltf", "../body.gltf"),
+        ] {
+            assert!(
+                ArtPackManifest::parse(&format!("{PILOT}{bad}")).is_err(),
+                "{bad}"
+            );
+        }
+    }
+
+    /// A body under `[variant]` is read after the `[[skin]]` tables, and two for one setup and
+    /// record are refused wherever they are listed.
+    #[test]
+    fn a_body_under_variant_is_read_after_the_bodies() {
+        let row = |table: &str, setup: &str| {
+            format!(
+                "\n[[{table}]]\nsetup = \"{setup}\"\nfile = \"knath/crystal.gltf\"\n\
+                 author = \"a\"\ntool = \"t\"\nlicense = \"CC0-1.0\"\n"
+            )
+        };
+        let text = format!(
+            "{PILOT}{}{}",
+            row("variant.skin", "0x020004AF"),
+            row("skin", "0x02000001")
+        );
+        let m = ArtPackManifest::parse(&text).expect("reads");
+        assert_eq!(m.skins.len(), 2);
+        assert_eq!(
+            m.skins[0].setup,
+            DataId(0x0200_0001),
+            "the main table first"
+        );
+        assert_eq!(m.skins[1].setup, DataId(0x0200_04AF));
+        let twice = format!(
+            "{PILOT}{}{}",
+            row("skin", "0x020004AF"),
+            row("variant.skin", "0x020004AF")
+        );
+        assert!(ArtPackManifest::parse(&twice).is_err());
+    }
+
+    /// An ambience names its landblocks, edge, the emitters it stands in for and its look; a part
+    /// it leaves out is `None`, and a colour reads as linear.
+    #[test]
+    fn an_ambience_reads_its_blocks_edge_and_look() {
+        let text = format!(
+            "{PILOT}\n[[variant.ambience]]\nname = \"Gloom\"\nblocks = [\"0x482E\", \"0x482F\"]\n\
+             around = [\"0x020016AD\"]\nreach = 30\noutline = 60\nedge = 96\nreplaces = [\"0x32000923\"]\n\
+             sky = {{ zenith = \"#000000\", horizon = \"#ffffff\", swirl = 0.5 }}\n\
+             grade = {{ saturation = 0.6 }}\nglow = {{ colour = \"#ffffff\", strength = 0.5 }}\nauthor = \"a\"\ntool = \"t\"\nlicense = \"CC0-1.0\"\n"
+        );
+        let m = ArtPackManifest::parse(&text).expect("reads");
+        let a = &m.ambiences[0];
+        assert_eq!(a.name, "Gloom");
+        assert_eq!(a.blocks, vec![0x482E, 0x482F]);
+        assert_eq!(a.edge, 96.0);
+        assert_eq!(
+            (a.around.clone(), a.reach, a.outline),
+            (vec![DataId(0x0200_16AD)], 30.0, 60.0)
+        );
+        assert_eq!(a.replaces, vec![DataId(0x3200_0923)]);
+        let sky = a.look.sky.expect("a sky");
+        assert_eq!(
+            (sky.zenith, sky.horizon, sky.swirl),
+            ([0.0; 3], [1.0; 3], 0.5)
+        );
+        assert_eq!(a.look.grade, Some((0.6, [1.0; 3], 0.0)));
+        assert_eq!(a.look.glow, Some(([1.0; 3], 0.5)));
+        assert_eq!((a.look.fog, a.look.mist, a.look.clouds), (None, None, None));
+    }
+
+    /// An ambience is refused for a colour, a landblock or a number it cannot read, or a name
+    /// another has.
+    #[test]
+    fn an_ambience_is_refused_for_what_it_cannot_read() {
+        let one = |blocks: &str, extra: &str| {
+            format!(
+                "\n[[variant.ambience]]\nname = \"Gloom\"\nblocks = [{blocks}]\n{extra}\n\
+                 author = \"a\"\ntool = \"t\"\nlicense = \"CC0-1.0\"\n"
+            )
+        };
+        let block = "\"0x482E\"";
+        for (blocks, extra) in [
+            (block, "fog = { colour = \"red\" }"),
+            ("\"Graveyard\"", ""),
+            ("", ""),
+            (block, "edge = -4"),
+            (block, "light = { dim = 2 }"),
+            (block, "glow = { strength = 5 }"),
+            (block, "around = [\"0x32000923\"]"),
+            (block, "replaces = [\"0x020016D3\"]"),
+        ] {
+            let text = format!("{PILOT}{}", one(blocks, extra));
+            assert!(ArtPackManifest::parse(&text).is_err(), "{blocks} {extra}");
+        }
+        assert!(ArtPackManifest::parse(&format!("{PILOT}{}", one(block, ""))).is_ok());
+        let twice = format!("{PILOT}{}{}", one(block, ""), one(block, ""));
+        assert!(ArtPackManifest::parse(&twice).is_err());
+    }
+
+    /// A body may name the weenies it is drawn for and how it jiggles, each jiggle setting it
+    /// leaves out at its default; one for a weenie does not clash with the setup's own body.
+    #[test]
+    fn a_body_names_its_weenies_and_jiggle() {
+        let row = |extra: &str| {
+            format!(
+                "\n[[variant.skin]]\nsetup = \"0x02000C77\"\nfile = \"k.gltf\"\n{extra}\n\
+                 author = \"a\"\ntool = \"t\"\nlicense = \"CC0-1.0\"\n"
+            )
+        };
+        let text = format!(
+            "{PILOT}{}{}",
+            row(""),
+            row("weenies = [80084]\njiggle = { stiffness = 200, lean = 0.3 }")
+        );
+        let m = ArtPackManifest::parse(&text).expect("reads");
+        assert_eq!(m.skins[1].weenies, [80084]);
+        let j = m.skins[1].jiggle.expect("jiggles");
+        assert_eq!(
+            (j.stiffness, j.lean, j.damping),
+            (200.0, 0.3, Jiggle::default().damping)
+        );
+        assert_eq!((m.skins[0].jiggle, m.skins[0].weenies.len()), (None, 0));
+        for bad in [
+            row("weenies = [0]"),
+            row("weenies = 80084"),
+            row("jiggle = { stiffness = 0 }"),
+            row("jiggle = 3"),
+        ] {
+            assert!(
+                ArtPackManifest::parse(&format!("{PILOT}{bad}")).is_err(),
+                "{bad}"
+            );
+        }
+    }
+
+    /// A matter names its setup, its weenies and its words; one setup and weenies twice, or a
+    /// word under 0, is refused.
+    #[test]
+    fn a_matter_names_its_setup_weenies_and_words() {
+        let row = |setup: &str, extra: &str| {
+            format!(
+                "\n[[variant.matter]]\nsetup = \"{setup}\"\n{extra}\n\
+                 author = \"a\"\ntool = \"t\"\nlicense = \"CC0-1.0\"\n"
+            )
+        };
+        let text = format!(
+            "{PILOT}{}{}",
+            row(
+                "0x02000925",
+                "weenies = [80082]\nclear = 0.5\ngloss = 1\nsugar = 0.4\ncolour = \"#ff0000\""
+            ),
+            row("0x02000925", "")
+        );
+        let m = ArtPackManifest::parse(&text).expect("reads");
+        let g = &m.matters[0];
+        assert_eq!(
+            (g.setup, g.weenies.as_slice()),
+            (DataId(0x0200_0925), &[80082][..])
+        );
+        assert_eq!(
+            (g.clear, g.gloss, g.sugar, g.glow),
+            (Some(0.5), Some(1.0), Some(0.4), None)
+        );
+        assert_eq!(g.colour, Some([1.0, 0.0, 0.0]), "linear");
+        assert!(m.matters[1].weenies.is_empty() && m.matters[1].colour.is_none());
+        for bad in [
+            format!("{}{}", row("0x02000925", ""), row("0x02000925", "")),
+            row("0x02000925", "clear = -1"),
+            row("0x02000925", "colour = \"red\""),
+            row("0x01000925", ""),
         ] {
             assert!(
                 ArtPackManifest::parse(&format!("{PILOT}{bad}")).is_err(),
@@ -3251,46 +4498,63 @@ license = "CC0-1.0"
     }
 
     /// A body naming a fingerprint draws only on the world whose setup record matches, before
-    /// one naming none; two bodies for one setup with other fingerprints both read.
+    /// one naming none; two bodies for one setup with other fingerprints both read, under
+    /// `[variant]`, and the main tables hold one body a setup as Dereth requires. A weenie's body
+    /// comes first, and where it isn't drawn on the record the setup's body for no weenie does.
     #[test]
     fn a_skin_draws_on_the_world_its_fingerprint_names() {
-        let row = |file: &str, extra: &str| {
+        let table = |kind: &str, file: &str, extra: &str| {
             format!(
-                "\n[[skin]]\nsetup = \"0x02000001\"\nfile = \"{file}\"\n{extra}\n\
+                "\n[[{kind}]]\nsetup = \"0x02000001\"\nfile = \"{file}\"\n{extra}\n\
                  author = \"a\"\ntool = \"t\"\nlicense = \"CC0-1.0\"\n"
             )
         };
+        let row = |file: &str, extra: &str| table("skin", file, extra);
+        let variant = |file: &str, extra: &str| table("variant.skin", file, extra);
         let eor = "model 0123456789abcdef";
         let old = "model fedcba9876543210";
         let text = format!(
             "{PILOT}{}{}{}",
-            row("eor.gltf", &format!("fingerprint = \"{eor}\"")),
-            row("old.gltf", &format!("fingerprint = \"{old}\"")),
-            row("any.gltf", "")
+            row("any.gltf", ""),
+            variant("eor.gltf", &format!("fingerprint = \"{eor}\"")),
+            variant("old.gltf", &format!("fingerprint = \"{old}\""))
         );
         let m = ArtPackManifest::parse(&text).expect("reads");
         let print = |p: &str| Fingerprint::parse(p);
-        let file = |record: Option<Fingerprint>| {
-            m.skin_for(DataId(0x0200_0001), record.as_ref(), &[])
-                .map(|k| k.file.as_str())
+        let file = |m: &ArtPackManifest, record: Option<Fingerprint>, wcid: u32| {
+            m.skin_for(DataId(0x0200_0001), record.as_ref(), &[], wcid)
+                .map(|k| k.file.clone())
         };
-        assert_eq!(file(print(eor)), Some("eor.gltf"));
-        assert_eq!(file(print(old)), Some("old.gltf"));
-        assert_eq!(file(print("model 1111111111111111")), Some("any.gltf"));
+        assert_eq!(file(&m, print(eor), 0).as_deref(), Some("eor.gltf"));
+        assert_eq!(file(&m, print(old), 0).as_deref(), Some("old.gltf"));
+        assert_eq!(
+            file(&m, print("model 1111111111111111"), 0).as_deref(),
+            Some("any.gltf")
+        );
         let none = text.replace(
             &row("any.gltf", ""),
             &row("any.gltf", "draws_on = \"none\""),
         );
         let m = ArtPackManifest::parse(&none).expect("reads");
-        assert!(m
-            .skin_for(
-                DataId(0x0200_0001),
-                print("model 1111111111111111").as_ref(),
-                &[]
-            )
-            .is_none());
+        assert_eq!(file(&m, print("model 1111111111111111"), 0), None);
         let twice = format!("{PILOT}{}{}", row("a.gltf", ""), row("b.gltf", ""));
         let e = ArtPackManifest::parse(&twice).expect_err("one plain body a setup");
         assert!(e.0.contains("has a skin already"), "{}", e.0);
+        let weenie = format!(
+            "{PILOT}{}{}",
+            row("a.gltf", ""),
+            row("b.gltf", "weenies = [7]")
+        );
+        let e = ArtPackManifest::parse(&weenie).expect_err("a weenie's body goes under [variant]");
+        assert!(e.0.contains("has a skin already"), "{}", e.0);
+        let weenie = format!(
+            "{PILOT}{}{}",
+            row("a.gltf", ""),
+            variant("b.gltf", &format!("weenies = [7]\nfingerprint = \"{eor}\""))
+        );
+        let m = ArtPackManifest::parse(&weenie).expect("reads");
+        assert_eq!(file(&m, print(eor), 7).as_deref(), Some("b.gltf"));
+        assert_eq!(file(&m, print(old), 7).as_deref(), Some("a.gltf"));
+        assert_eq!(file(&m, print(eor), 8).as_deref(), Some("a.gltf"));
     }
 }

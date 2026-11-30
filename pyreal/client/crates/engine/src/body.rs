@@ -49,10 +49,14 @@ pub struct Body {
     pub skinned: Option<crate::skin::SkinnedBody>,
     /// Each part the pack's body is drawn in place of.
     skin_parts: Vec<bool>,
+    /// The pack matter its parts are made of, when placed ([`AssetLoader::matter_for`]).
+    matter: Option<usize>,
     /// Seconds of the last advance.
     step: f64,
     /// How it is coming into view or going ([`crate::appear`]).
     pub show: crate::appear::Show,
+    /// Its weenie's class id, for the pack's bodies drawn for some weenies alone (0: unknown).
+    pub wcid: u32,
 }
 
 impl std::fmt::Debug for Body {
@@ -76,6 +80,19 @@ pub fn part_hidden(p: &pyreal_animation::parts::PhysicsPart) -> bool {
 #[must_use]
 pub fn part_cell(p: &pyreal_animation::parts::PhysicsPart, cell: u32) -> u32 {
     crate::scene::faded(cell, p.material.map_or(0.0, |m| m.translucency))
+}
+
+/// [`part_cell`] for a part made of a pack matter: faded only past `own`, the object's own
+/// translucency, which the matter stands for.
+#[must_use]
+pub fn part_cell_made(p: &pyreal_animation::parts::PhysicsPart, cell: u32, own: f32) -> u32 {
+    let t = p.material.map_or(0.0, |m| m.translucency);
+    let t = if own < 1.0 {
+        ((t - own) / (1.0 - own)).max(0.0)
+    } else {
+        t
+    };
+    crate::scene::faded(cell, t)
 }
 
 /// The described translucencies a shadow's is among.
@@ -121,6 +138,31 @@ pub fn part_affine(pos: &Frame, scale: pyreal_primitives::Vec3) -> Affine3A {
     frame_affine(pos) * Affine3A::from_scale(Vec3::new(scale.x, scale.y, scale.z))
 }
 
+/// The one part of setup `setup` at rest in the setup, scaled; `None` for a setup of several.
+#[must_use]
+pub fn resting_part(store: &RetailDatStore, setup: DataId) -> Option<Affine3A> {
+    match crate::asset::object::object_parts(store, setup).as_slice() {
+        [p] => Some(p.transform),
+        _ => None,
+    }
+}
+
+/// Where the pack's whole model of a one-part object stands, at `scale` times the object's own,
+/// as its motion table turns or moves its part from `rest` ([`resting_part`]), as retail's part
+/// is drawn. `None` for an object of several parts.
+#[must_use]
+pub fn whole_with_part(driver: &MotionDriver, rest: Affine3A, scale: f32) -> Option<Affine3A> {
+    let [p] = driver.part_array.parts.as_slice() else {
+        return None;
+    };
+    let more = scale / driver.scale.max(1e-4);
+    Some(
+        part_affine(&p.pos, p.gfxobj_scale)
+            * rest.inverse()
+            * Affine3A::from_scale(Vec3::splat(more)),
+    )
+}
+
 impl Body {
     /// Setup `setup` with its motion table in its default state, dressed in `objdesc`, standing
     /// at `frame`. `None` when the setup or one of its parts will not load.
@@ -151,8 +193,10 @@ impl Body {
             clock: 0.0,
             skinned: None,
             skin_parts: Vec::new(),
+            matter: None,
             step: 0.0,
             show: crate::appear::Show::Whole,
+            wcid: 0,
         })
     }
 
@@ -215,6 +259,9 @@ impl Body {
         let smoke = shadow_parts(engine, loader, store, &self.driver);
         self.shadow = smoke.is_some();
         let smoke = smoke.unwrap_or_default();
+        self.matter = loader.matter_for(self.setup, self.wcid);
+        let matter = self.matter;
+        let own = self.driver.translucency_original;
         let parts: Vec<(DataId, Dress, u32)> = self
             .driver
             .part_array
@@ -224,7 +271,12 @@ impl Body {
             .map(|(k, p)| {
                 let mut dress = Dress::of(p.surface_overrides.as_ref());
                 dress.smoke = smoke.get(k).copied().unwrap_or(false);
-                (p.gfxobj_id, dress, part_cell(p, cell))
+                dress.matter = matter;
+                let word = match matter {
+                    Some(_) => part_cell_made(p, cell, own),
+                    None => part_cell(p, cell),
+                };
+                (p.gfxobj_id, dress, word)
             })
             .collect();
         self.hidden = self
@@ -244,10 +296,16 @@ impl Body {
                 continue;
             }
             let own = setup.as_ref().and_then(|s| s.parts.get(k)).copied();
-            let mesh = near_mesh(store, *gfxobj)
-                .and_then(|g| Some((g, loader.mesh_worn(engine, store, g, own, dress)?)));
+            // A part the pack has a model for is drawn as it, as the client draws a server object's part.
+            let packed = loader.pack_object(engine, store, *gfxobj, self.object);
+            let mesh = packed.map(|m| (None, m)).or_else(|| {
+                near_mesh(store, *gfxobj)
+                    .and_then(|g| Some((Some(g), loader.mesh_worn(engine, store, g, own, dress)?)))
+            });
             let instance = mesh.and_then(|(g, mesh)| {
-                loader.link_degrades_dressed(engine, store, mesh, g, false, dress);
+                if let Some(g) = g {
+                    loader.link_degrades_dressed(engine, store, mesh, g, false, dress);
+                }
                 let mut instance = Instance::at(mesh, at, self.object, *word);
                 instance.sway = crate::appear::sway_word(0, self.show.left_out());
                 engine.scene.add_dynamic(instance).ok()
@@ -273,7 +331,11 @@ impl Body {
                 }
             } else if let (Some(i), Some(p)) = (instance, part) {
                 scene.set_transform(*i, at);
-                scene.set_cell(*i, part_cell(p, self.cell));
+                let word = match self.matter {
+                    Some(_) => part_cell_made(p, self.cell, self.driver.translucency_original),
+                    None => part_cell(p, self.cell),
+                };
+                scene.set_cell(*i, word);
                 scene.set_sway(*i, crate::appear::sway_word(0, self.show.left_out()));
             }
             shown |= !hidden && self.hidden.get(k).copied().unwrap_or(false);
@@ -288,13 +350,14 @@ impl Body {
     fn take_skin(&mut self, engine: &mut Engine, loader: &mut AssetLoader, store: &RetailDatStore) {
         let palettes = crate::skin::palettes_of(&self.driver);
         let want = loader
-            .skin_for(Some(store), self.setup, &palettes)
+            .skin_for(Some(store), self.setup, &palettes, self.wcid)
             .map(|(k, _)| k);
         if self.skinned.as_ref().map(|b| b.skin) != want {
             if let Some(old) = self.skinned.take() {
                 old.remove(engine);
             }
-            self.skinned = want.and_then(|k| crate::skin::SkinnedBody::new(engine, loader, k));
+            self.skinned =
+                want.and_then(|k| crate::skin::SkinnedBody::new(engine, loader, k, Some(store)));
         }
         let parts = self
             .skinned
