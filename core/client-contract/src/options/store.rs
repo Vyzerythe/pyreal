@@ -250,6 +250,7 @@ pub fn init() -> usize {
     super::ground_coloring::register();
     super::sound_style::register();
     super::auto_quality::register();
+    super::background::register();
     // The high-fidelity presentation's options.
     super::fidelity::register();
     // The weather's own sound, which only the high-fidelity presentation's weather makes.
@@ -301,7 +302,9 @@ pub fn load(ini: &UserPreferences) -> (usize, usize) {
                 return false;
             };
             let parsed = match slot.data_type {
-                DataType::Bool => parse_bool(text).map(PrefValue::Bool),
+                DataType::Bool => parse_bool(text)
+                    .or_else(|| super::background::parse_old_value(name, text))
+                    .map(PrefValue::Bool),
                 DataType::Int | DataType::UInt => {
                     set_from_string_uint(name, text).map(PrefValue::Int)
                 }
@@ -369,6 +372,12 @@ const CUSTOM_ENUMS: &[CustomEnum] = &[
         parse: super::god_rays::parse_value,
         format: super::god_rays::convert_to_string,
         choices: super::god_rays::choice_rows,
+    },
+    CustomEnum {
+        recognizes: super::distant_landmarks::is_distant_landmarks,
+        parse: super::distant_landmarks::parse_value,
+        format: super::distant_landmarks::convert_to_string,
+        choices: super::distant_landmarks::choice_rows,
     },
     CustomEnum {
         recognizes: super::water_detail::is_water_detail,
@@ -1136,11 +1145,12 @@ mod tests {
         assert_eq!(init(), 27, "the 27 attached preferences all register");
         // ...beside this client's performance panel, portal style, detailed faces, fading
         // objects, UI Blur, ground coloring and sound style, the quality chosen for this machine's two, the
-        // high-fidelity presentation's boxes and menus, the weather sound's two and the chat
-        // alert's two.
+        // background frame rate, the high-fidelity presentation's boxes and menus, the weather
+        // sound's two and the chat alert's two.
         assert_eq!(
             len(),
             33 + 2
+                + 1
                 + 1
                 + super::super::fidelity::OPTIONS.len()
                 + super::super::fidelity::MENUS.len()

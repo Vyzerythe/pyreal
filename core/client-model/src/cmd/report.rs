@@ -4,6 +4,8 @@
 //! `@report` prints one line saying where the player stands, where the camera is and how the
 //! frame is drawn, and copies it with the objects nearest the player on the lines after it, so a
 //! picture seen on one machine can be drawn again on another.
+//! `@minreport` prints and copies the same line's camera, place, draw distance, window and 3D
+//! view alone.
 //! `@perfcapture` records the frame times for a while and saves them to a file. Neither sends
 //! anything. This module holds the commands' words: what a typed line asks for, and the sentences
 //! they answer with.
@@ -16,6 +18,9 @@ pub const MAX_CAPTURE_SECONDS: u32 = 60;
 
 /// What `@report` takes: the tail of its refusal.
 pub const REPORT_USAGE: &str = "@report takes no words.";
+
+/// What `@minreport` takes: the tail of its refusal.
+pub const MIN_REPORT_USAGE: &str = "@minreport takes no words.";
 
 /// What `@perfcapture` takes: the tail of every refusal.
 pub const CAPTURE_USAGE: &str =
@@ -49,6 +54,21 @@ pub fn parse_report(args: &[String]) -> Result<(), String> {
         Ok(())
     } else {
         Err(format!("Too many words after @report. {REPORT_USAGE}"))
+    }
+}
+
+/// Read a typed `@minreport`'s arguments. `Err` is the one line that says what was wrong.
+///
+/// # Errors
+///
+/// Any word at all.
+pub fn parse_min_report(args: &[String]) -> Result<(), String> {
+    if args.is_empty() {
+        Ok(())
+    } else {
+        Err(format!(
+            "Too many words after @minreport. {MIN_REPORT_USAGE}"
+        ))
     }
 }
 
@@ -112,6 +132,9 @@ mod tests {
         assert_eq!(parse_report(&[]), Ok(()));
         let refused = parse_report(&words("now")).unwrap_err();
         assert!(refused.contains(REPORT_USAGE), "{refused}");
+        assert_eq!(parse_min_report(&[]), Ok(()));
+        let refused = parse_min_report(&words("now")).unwrap_err();
+        assert!(refused.contains(MIN_REPORT_USAGE), "{refused}");
 
         assert_eq!(parse_capture(&[]), Ok(DEFAULT_CAPTURE_SECONDS));
         for (line, seconds) in [("1", 1), ("30", 30), ("60", 60)] {
@@ -157,6 +180,12 @@ mod tests {
                 "@report - Prints a debug line with diagnostic information about where you are \
                  (@loc), what you're looking at (camera values), and various client rendering \
                  state. Please include this when reporting bugs.\n",
+            ),
+            (
+                "minreport",
+                "@minreport - Prints a short debug line with only where you are (@loc), what \
+                 you're looking at (camera values), the draw distance and the size of the window \
+                 and the 3D view. It is copied to the clipboard, like @report.\n",
             ),
             (
                 "/perfcapture",

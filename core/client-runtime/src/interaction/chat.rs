@@ -909,12 +909,28 @@ impl Interaction {
                 }
             },
 
-            // **`@report`** and **`@perfcapture`**, this client's own (CD-report-commands), handled
-            // as `@tod` is: a line that does not read is refused here, and one that does is
-            // carried out by App, which has the world, the camera and the frame loop. Nothing is
-            // sent.
+            // **`@report`**, **`@minreport`** and **`@perfcapture`**, this client's own
+            // (CD-report-commands), handled as `@tod` is: a line that does not read is refused
+            // here, and one that does is carried out by App, which has the world, the camera and
+            // the frame loop. Nothing is sent.
             H::Report => match pyreal_client_model::cmd::report::parse_report(args) {
                 Ok(()) => self.pending_reports.push(self.chat.current_command_source),
+                Err(refusal) => {
+                    game.scroll.add_feedback_to_scroll(
+                        &refusal,
+                        pyreal_client_model::chat::text_type::LOCAL_ERROR,
+                        true,
+                        self.chat.current_command_source,
+                        pyreal_client_contract::feedback::Feedback::LOCAL,
+                    );
+                    self.stats.chat_command_lines += 1;
+                    self.stats.chat_commands_refused += 1;
+                }
+            },
+            H::MinReport => match pyreal_client_model::cmd::report::parse_min_report(args) {
+                Ok(()) => self
+                    .pending_min_reports
+                    .push(self.chat.current_command_source),
                 Err(refusal) => {
                     game.scroll.add_feedback_to_scroll(
                         &refusal,

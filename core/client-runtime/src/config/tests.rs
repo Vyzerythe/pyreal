@@ -281,7 +281,10 @@ fn the_era_features_switch_takes_the_bitfield() {
     assert!(f.aetheria && !f.trade && f.housing && f.chess && !f.ratings);
     assert!(f.pk_lite && f.lifestone_recall && f.item_enchantment_redirection);
     assert!(f.spell_tabs && f.corpse_permissions && f.allegiance_name);
-    assert_eq!(c.era_features.iter().count(), EraFeatures::COUNT);
+    assert_eq!(
+        c.era_features.iter().count(),
+        EraFeatures::count_at_version(5)
+    );
     let second = parse(&["--era-features", "2:0002deff7f"]).expect("parses");
     assert_eq!(
         second.era_features.iter().count(),
@@ -298,7 +301,7 @@ fn the_era_features_switch_takes_the_bitfield() {
         EraFeatures::count_at_version(1)
     );
     assert_eq!(old.era_features.get("pk_lite"), None, "left to the era");
-    let newer = parse(&["--era-features", "99:ffff5fffffffff32"]).expect("parses");
+    let newer = parse(&["--era-features", "99:ffff5ffffffffff2ff"]).expect("parses");
     assert_eq!(
         newer.era_features.apply(EraFeatures::NONE),
         EraId::Eor.features()

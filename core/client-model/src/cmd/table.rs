@@ -67,6 +67,8 @@ pub enum CommandHandler {
     MansionRecall,
     Marketplace,
     Messagetypes,
+    /// This client's own short report command, not retail's (CD-report-commands).
+    MinReport,
     /// This client's own moon phase command, not retail's (CD-moon-command).
     Moon,
     /// This client's own waypoint command, not retail's.
@@ -819,6 +821,11 @@ pub const PYREAL_COMMANDS: &[CommandEntry] = &[
         help: Some("help_report"),
     },
     CommandEntry {
+        name: "minreport",
+        handler: Some(CommandHandler::MinReport),
+        help: Some("help_minreport"),
+    },
+    CommandEntry {
         name: "perfcapture",
         handler: Some(CommandHandler::PerfCapture),
         help: Some("help_perfcapture"),
@@ -946,6 +953,7 @@ pub const HELP_TEXTS: &[(&str, &[&str], &[&str])] = &[
     ("help_weather", &["@weather - Shows the current weather and if it is forced locally.\n"], &["@weather - Shows the current weather and if it is forced locally.\n@weather clear - Forces local weather to clear skies\n@weather rain - Forces local weather to rainfall\n@weather storm - Forces local weather to a thunderstorm\n@weather snow - Forces local weather to snowfall\n@weather reset - Restore natural weather set by the world timeline.\n"]),
     // This client's own commands' help (CD-report-commands), not retail's.
     ("help_report", &["@report - Prints a debug line with diagnostic information about where you are (@loc), what you're looking at (camera values), and various client rendering state.\n"], &["@report - Prints a debug line with diagnostic information about where you are (@loc), what you're looking at (camera values), and various client rendering state. Please include this when reporting bugs.\n"]),
+    ("help_minreport", &["@minreport - Prints a short debug line with only where you are (@loc), what you're looking at (camera values), the draw distance and the size of the window and the 3D view.\n"], &["@minreport - Prints a short debug line with only where you are (@loc), what you're looking at (camera values), the draw distance and the size of the window and the 3D view. It is copied to the clipboard, like @report.\n"]),
     ("help_perfcapture", &["@perfcapture <seconds> - Records performance metrics for <seconds> (default 10) to a file in your settings folder.\n"], &["@perfcapture <seconds> - Records performance metrics for <seconds> (default 10) to a file in your settings folder. Please include this when reporting performance-related bugs.\n"]),
     // This client's own command's help, not one of retail's.
     ("help_way", &["@way - Shows the waypoint the radar points to.\n"], &["@way - Shows the waypoint the radar points to.\n@way <place> <name> - Sets a waypoint at a place such as 41.6N 33.9E. The name is optional.\n@way clear - Clears the waypoint.\nA waypoint can also be set by double clicking the map or from a page of the Journal's Notebook.\n"]),

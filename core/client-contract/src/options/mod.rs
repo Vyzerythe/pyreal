@@ -4,10 +4,12 @@
 //! bind to the same values; their widgets and drafts stay in the interface crate.
 
 pub mod auto_quality;
+pub mod background;
 pub mod chat_alert_sound;
 pub mod cloud_detail;
 pub mod config;
 pub mod depth_mapping;
+pub mod distant_landmarks;
 pub mod draw_distance;
 pub mod dynamic_resolution;
 pub mod face_detail;

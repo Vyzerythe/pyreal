@@ -233,6 +233,11 @@ pub struct Interaction {
     pub wire_1999: bool,
     /// `WorldObjects`'s pick state and the geometry it sweeps.
     pub pick: WorldPicker,
+    /// An interface's choice that a right-click on something in the world other than a creature
+    /// selects it and asks for that interface's menu ([`Self::world_menu`]) instead of examining it.
+    pub right_click_menu: bool,
+    /// What a right-click asked the interface's menu for, until the interface takes it.
+    pub world_menu: Option<ObjectId>,
     /// Search reason, reset at the end of every object-found notice.
     reason: SearchReason,
     /// The item a `SearchReason::Drop` is carrying.
@@ -371,6 +376,9 @@ pub struct Interaction {
     /// The report commands typed this frame, each the chat window it came from. App has the
     /// world, the camera and the presentation the report describes, and answers in that window.
     pending_reports: Vec<u32>,
+
+    /// The `@minreport`s typed this frame, each the chat window it came from.
+    pending_min_reports: Vec<u32>,
 
     /// The performance captures asked for this frame: the seconds to record and the chat window
     /// each came from. App owns the frame loop the capture records.
@@ -1177,6 +1185,12 @@ impl Interaction {
     /// answer goes to.
     pub fn take_report_requests(&mut self) -> Vec<u32> {
         std::mem::take(&mut self.pending_reports)
+    }
+
+    /// The `@minreport`s typed since the last call, in command order, each the chat window its
+    /// answer goes to.
+    pub fn take_min_report_requests(&mut self) -> Vec<u32> {
+        std::mem::take(&mut self.pending_min_reports)
     }
 
     /// The performance captures asked for since the last call, in command order: the seconds to

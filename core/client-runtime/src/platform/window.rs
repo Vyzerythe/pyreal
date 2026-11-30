@@ -240,6 +240,16 @@ pub trait WindowHost {
     fn keep_responding(&self) -> (u32, u32) {
         self.client_size()
     }
+
+    /// Wait up to `timeout` for the window system's messages, queued for the next frame's
+    /// [`Self::pump_events`]. Answers whether the window took the focus or had a key, button or
+    /// wheel meanwhile, so a frame slowed in the background ends its wait early.
+    ///
+    /// The default is the headless answer: a plain sleep.
+    fn wait_for_focus(&self, timeout: std::time::Duration) -> bool {
+        std::thread::sleep(timeout);
+        false
+    }
 }
 
 /// The window a `--headless` run does not have.

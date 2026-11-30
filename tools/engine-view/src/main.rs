@@ -15,19 +15,20 @@
 //!             [--report "<report line>" | --library <file> --name <place>]
 //!             [--objects SETUP,BLOCK,X,Y[,Z];...] [--statics]
 //!             [--time 0.5] [--size 1280x720] [--radius 4] [--fov DEG] [--exposure 1.0]
-//!             [--ev STOPS] [--retail] [--no-bloom] [--rain] [--storm] [--snow] [--blizzard] [--no-shadows] [--shadow-distance M] [--no-lamps] [--no-ao] [--clouds 0-3]
+//!             [--ev STOPS] [--retail] [--no-bloom] [--rain] [--storm] [--rained SECONDS] [--dried SECONDS] [--snow] [--blizzard] [--no-shadows] [--shadow-distance M] [--no-lamps] [--no-ao] [--clouds 0-3]
 //!             [--no-bounce] [--no-lamp-rays] [--god-rays 0-3] [--no-water] [--water-detail 0-2] [--no-cover] [--cover-reach 1.0] [--light-reach 1.5] [--tone neutral|aces|agx]
 //!             [--no-surfaces] [--no-relief] [--relief 0-3] [--no-height-blend] [--no-triplanar] [--no-detail]
 //!             [--no-macro] [--no-distant] [--fog-density 0.4] [--smoothing 0-3]
 //!             [--day-group N] [--clock SECONDS] [--frames 8] [--warm SECONDS] [--out place.png] [--window]
 //!             [--studio] [--grey-studio] [--roles] [--walk] [--no-cut] [--no-hiz] [--lod-bias 1.0] [--lod-pixels 0] [--no-caster-cull] [--particles-every-pixel] [--cards-from 1.0] [--far BLOCKS] [--fog-end METRES]
+//!             [--landmarks off|landmarks|buildings]
 //!             [--object SETUP[/MOTION_TABLE][*SCALE][@X,Y[,Z]][;KEY=VALUE]...] [--character male|female[@X,Y[,Z]][;KEY=VALUE]...]
 //!             [--stance HandCombat] [--motion WalkForward] [--time-in-anim SECONDS] [--facing DEG]
 //!             [--dress CLOTHING,TEMPLATE,SHADE[,PALETTE]]... [--wear CLOTHING,TEMPLATE,SHADE]... [--translucency T]
 //!             [--no-aa] [--upscaler metalfx|temporal|spatial|plain] [--render-scale 1.0]
 //!             [--budget MS] [--ui overlay.png] [--ui-grounds FILE] [--ui-layers FILE] [--ui-flat] [--ui-finish-runs N] [--select X,Y] [--hover X,Y] [--tele X,Y] [--waypoint DEG[,RADIUS]]
-//!             [--no-particles] [--no-flames] [--no-face-detail] [--no-weather] [--oit] [--script SCRIPT@X,Y[,Z]] [--body-script SCRIPT@SECONDS] [--no-webs] [--no-volumes] [--retail-portals] [--tunnel SECONDS] [--retail-beacons] [--retail-falls] [--retail-fountains] [--no-wind] [--stride VX,VY]
-//!             [--turn DEG] [--orbit DEG] [--save-every N] [--no-appear] [--set-time FRAME:TIME] [--moon-phase REZ,ALB]
+//!             [--no-particles] [--no-flames] [--no-face-detail] [--no-weather] [--oit] [--script SCRIPT@X,Y[,Z]] [--body-script SCRIPT@SECONDS] [--no-webs] [--ambience FILE] [--no-volumes] [--retail-portals] [--tunnel SECONDS] [--retail-beacons] [--retail-beams] [--retail-falls] [--retail-fountains] [--no-wind] [--stride VX,VY]
+//!             [--turn DEG] [--orbit DEG] [--save-every N] [--no-appear] [--set-time FRAME:TIME] [--moon-phase REZ,ALB] [--date YYYY-MM-DD]
 //! ```
 //!
 //! Scripted objects run their default scripts, and their emitters' particles are drawn;
@@ -68,9 +69,10 @@
 //! character's creation dress) and
 //! `--translucency` describe them as a server describes a creature. A body's own `;KEY=VALUE`
 //! settings (`stance`, `motion`, `facing`, `time`, `stride`, `dress`, `wear`, `script`,
-//! `translucency`, and `lift`, metres over the ground it keeps as it walks) win over those flags
+//! `translucency`, `placement` (the description's, 103 for an item on a house hook), and `lift`, metres over the ground it keeps as it walks) win over those flags
 //! for it alone; `fade` fades every part as the close camera fades the player; `appear` and
-//! `vanish` (seconds into the clip) have it come into view and be deleted as a server object is.
+//! `vanish` (seconds into the clip) have it come into view and be deleted as a server object is;
+//! `hit` has it stop there, hidden as a spell's impact hides it, and play its Explode script.
 
 mod bodies;
 
@@ -114,11 +116,17 @@ struct Args {
     ev: f32,
     /// The client's own light, for comparing brightness.
     retail: bool,
+    /// Which far statics are drawn past the loaded square; none with `--retail` unless named.
+    landmarks: Option<pyreal_engine::landmarks::Rule>,
     no_bloom: bool,
     /// Rain falling.
     rain: bool,
     /// Rain in a storm.
     storm: bool,
+    /// Seconds the rain has fallen on dry ground before the first frame, then seconds since it
+    /// stopped (0: the weather starts with the first frame).
+    rained: f64,
+    dried: f64,
     /// Rain or snow by the land under it, and the same in a storm (a blizzard).
     snow: bool,
     blizzard: bool,
@@ -215,6 +223,8 @@ struct Args {
     no_flames: bool,
     /// Cobwebs drawn as the dats' cards, not silk.
     no_webs: bool,
+    /// A file of ambiences drawn ahead of the pack's.
+    ambience: Option<PathBuf>,
     /// Smoke, mist and creatures' liquid, vapour, glow, frost and lightning drawn as their
     /// particles' cards, as retail draws them.
     no_volumes: bool,
@@ -222,6 +232,7 @@ struct Args {
     retail_portals: bool,
     /// The lighthouses' beacons drawn as retail's added pictures, not a magical white light.
     retail_beacons: bool,
+    retail_beams: bool,
     /// Retail's waterfall cards, not the falling sheets.
     retail_falls: bool,
     /// Fall models to draw (`--fall-model FILE`, repeatable), and one to bake from the loaded
@@ -265,6 +276,8 @@ struct Args {
     save_every: usize,
     /// Bodies show whole when they appear and go at once when they vanish, as retail's do.
     no_appear: bool,
+    /// The day the pack's dated stand-ins go by (today in UTC unless named).
+    date: Option<(i32, u8, u8)>,
     /// A frame at which the time of day is set, as `@tod` sets it, and the time.
     set_time: Option<(usize, f32)>,
     oit: bool,
@@ -325,6 +338,7 @@ impl Default for Args {
             exposure: None,
             ev: 0.0,
             retail: false,
+            landmarks: None,
             no_bloom: false,
             rain: false,
             storm: false,
@@ -349,6 +363,8 @@ impl Default for Args {
             tone: ToneCurve::Neutral,
             frames: 8,
             warm: 0.0,
+            rained: 0.0,
+            dried: 0.0,
             out: None,
             window: false,
             yaw: None,
@@ -384,9 +400,11 @@ impl Default for Args {
             no_particles: false,
             no_flames: false,
             no_webs: false,
+            ambience: None,
             no_volumes: false,
             retail_portals: false,
             retail_beacons: false,
+            retail_beams: false,
             retail_falls: false,
             fall_models: Vec::new(),
             bake_falls: None,
@@ -408,6 +426,7 @@ impl Default for Args {
             moon_phase: None,
             save_every: 0,
             no_appear: false,
+            date: None,
             set_time: None,
             oit: false,
             scripts: Vec::new(),
@@ -524,15 +543,15 @@ const USAGE: &str =
             [--stance HandCombat] [--motion WalkForward] [--time-in-anim SECONDS] [--facing DEG]
             [--dress CLOTHING,TEMPLATE,SHADE[,PALETTE]]... [--wear CLOTHING,TEMPLATE,SHADE]... [--translucency T]
             [--time 0.5] [--size 1280x720] [--radius 4] [--fov DEG] [--exposure 1.0]
-            [--ev STOPS] [--retail] [--no-bloom] [--rain] [--storm] [--snow] [--blizzard] [--no-shadows] [--shadow-distance M] [--no-lamps] [--no-ao] [--clouds 0-3]
+            [--ev STOPS] [--retail] [--no-bloom] [--rain] [--storm] [--rained SECONDS] [--dried SECONDS] [--snow] [--blizzard] [--no-shadows] [--shadow-distance M] [--no-lamps] [--no-ao] [--clouds 0-3]
             [--no-bounce] [--no-lamp-rays] [--god-rays 0-3] [--no-water] [--water-detail 0-2] [--no-cover] [--cover-reach 1.0] [--light-reach 1.5] [--tone neutral|aces|agx] [--day-group N] [--clock SECONDS] [--frames 8] [--warm SECONDS]
             [--no-surfaces] [--no-relief] [--relief 0-3] [--no-height-blend] [--no-triplanar] [--no-detail] [--no-macro]
             [--out place.png] [--window] [--studio] [--grey-studio] [--roles] [--walk] [--no-cut] [--no-hiz] [--no-high-res] [--ground-coloring classic|tod] [--lod-bias 1.0] [--lod-pixels 0] [--no-caster-cull] [--particles-every-pixel] [--cards-from 1.0]
-            [--far BLOCKS] [--fog-end METRES]
+            [--far BLOCKS] [--fog-end METRES] [--landmarks off|landmarks|buildings]
             [--no-aa] [--upscaler metalfx|temporal|spatial|plain] [--render-scale 1.0] [--budget MS]
             [--ui overlay.png] [--ui-grounds FILE] [--select X,Y] [--hover X,Y] [--tele X,Y] [--waypoint DEG[,RADIUS]] [--no-particles] [--no-flames] [--no-face-detail] [--no-weather] [--oit]
-            [--script SCRIPT@X,Y[,Z]] [--body-script SCRIPT@SECONDS] [--no-webs] [--no-volumes] [--retail-portals] [--tunnel SECONDS] [--retail-beacons] [--retail-falls] [--no-wind] [--stride VX,VY]
-            [--turn DEG] [--orbit DEG] [--save-every N] [--no-appear] [--set-time FRAME:TIME] [--moon-phase REZ,ALB]";
+            [--script SCRIPT@X,Y[,Z]] [--body-script SCRIPT@SECONDS] [--no-webs] [--ambience FILE] [--no-volumes] [--retail-portals] [--tunnel SECONDS] [--retail-beacons] [--retail-beams] [--retail-falls] [--no-wind] [--stride VX,VY]
+            [--turn DEG] [--orbit DEG] [--save-every N] [--no-appear] [--set-time FRAME:TIME] [--moon-phase REZ,ALB] [--date YYYY-MM-DD]";
 
 fn parse() -> Result<Args, String> {
     let mut a = Args::default();
@@ -579,6 +598,8 @@ fn parse() -> Result<Args, String> {
             "--no-bloom" => a.no_bloom = true,
             "--rain" => a.rain = true,
             "--storm" => a.storm = true,
+            "--rained" => a.rained = val()?.parse().map_err(|_| "--rained")?,
+            "--dried" => a.dried = val()?.parse().map_err(|_| "--dried")?,
             "--snow" => a.snow = true,
             "--blizzard" => a.blizzard = true,
             "--no-shadows" => a.no_shadows = true,
@@ -645,6 +666,17 @@ fn parse() -> Result<Args, String> {
             "--particles-every-pixel" => a.particles_every_pixel = true,
             "--cards-from" => a.cards_from = Some(num(&val()?)?),
             "--far" => a.far = val()?.parse().map_err(|_| "--far")?,
+            "--landmarks" => {
+                use pyreal_engine::landmarks::Rule;
+                a.landmarks = Some(match val()?.as_str() {
+                    "off" => Rule::Off,
+                    "landmarks" => Rule::Landmarks,
+                    "buildings" => Rule::Buildings,
+                    other => {
+                        return Err(format!("--landmarks {other}: off, landmarks or buildings"))
+                    }
+                });
+            }
             "--fog-end" => a.fog_end = Some(num(&val()?)?),
             "--report" => apply_report(&mut a, &val()?)?,
             "--library" => library = Some(PathBuf::from(val()?)),
@@ -667,9 +699,11 @@ fn parse() -> Result<Args, String> {
             "--no-particles" => a.no_particles = true,
             "--no-flames" => a.no_flames = true,
             "--no-webs" => a.no_webs = true,
+            "--ambience" => a.ambience = Some(PathBuf::from(val()?)),
             "--no-volumes" => a.no_volumes = true,
             "--retail-portals" => a.retail_portals = true,
             "--retail-beacons" => a.retail_beacons = true,
+            "--retail-beams" => a.retail_beams = true,
             "--retail-falls" => a.retail_falls = true,
             "--fall-model" => a.fall_models.push(PathBuf::from(val()?)),
             "--bake-falls" => a.bake_falls = Some(PathBuf::from(val()?)),
@@ -708,6 +742,19 @@ fn parse() -> Result<Args, String> {
             }
             "--save-every" => a.save_every = val()?.parse().map_err(|_| "--save-every")?,
             "--no-appear" => a.no_appear = true,
+            "--date" => {
+                let v = val()?;
+                let mut it = v.splitn(3, '-');
+                let mut part = || it.next().map(str::trim);
+                let day = (|| {
+                    Some((
+                        part()?.parse().ok()?,
+                        part()?.parse().ok()?,
+                        part()?.parse().ok()?,
+                    ))
+                })();
+                a.date = Some(day.ok_or(format!("--date {v}: not YYYY-MM-DD"))?);
+            }
             "--set-time" => {
                 let v = val()?;
                 let (f, t) = v.split_once(':').ok_or("--set-time takes FRAME:TIME")?;
@@ -910,7 +957,7 @@ fn load(engine: &mut Engine, v: &View, a: &Args) -> Loaded {
         (Some(path), Some(base)) => Some((
             path,
             pyreal_engine::pack::ArtPack::open_path(base)
-                .and_then(|b| pyreal_engine::pack::EnginePack::open_over(path, Some(&b))),
+                .and_then(|b| pyreal_engine::pack::EnginePack::open_over(path, Some(&b), false)),
         )),
         (Some(path), None) | (None, Some(path)) => {
             Some((path, pyreal_engine::pack::EnginePack::open(path)))
@@ -948,6 +995,8 @@ fn load(engine: &mut Engine, v: &View, a: &Args) -> Loaded {
     if let Some(c) = a.cards_from {
         loader.cards_from = c;
     }
+    loader.today = a.date.or_else(utc_date);
+    loader.snowy_types = Some(pyreal_engine::weather::snowy_types(&v.region));
     let area = Area {
         center: a.block,
         radius: a.radius,
@@ -956,6 +1005,7 @@ fn load(engine: &mut Engine, v: &View, a: &Args) -> Loaded {
     // the game does.
     loader.faces_now = !a.faces_async;
     loader.polish = !a.retail;
+    loader.round_rings = !a.retail;
     if a.no_face_detail {
         pyreal_engine::face_detail::set_enabled(false);
     }
@@ -1097,6 +1147,43 @@ fn load(engine: &mut Engine, v: &View, a: &Args) -> Loaded {
         if now.deck.is_some() { " and a cloud deck" } else { "" }
     );
     engine.heavens = Some(heavens);
+    let mut zones = loader
+        .pack()
+        .map(|p| p.pack.ambiences.clone())
+        .unwrap_or_default();
+    if let Some(file) = &a.ambience {
+        // A file of `[[variant.ambience]]` tables, ahead of the pack's and in place of its own
+        // of the same name.
+        let text = std::fs::read_to_string(file).unwrap_or_default();
+        match pyreal_assets::art_pack::ArtPackManifest::parse(&format!(
+            "[pack]\nname = \"ambience\"\nformat = 1\n{text}"
+        )) {
+            Ok(m) => {
+                zones.retain(|z| m.ambiences.iter().all(|a| a.name != z.name));
+                zones.splice(0..0, m.ambiences);
+            }
+            Err(e) => {
+                eprintln!("{}: {}", file.display(), e.0);
+                std::process::exit(2);
+            }
+        };
+    }
+    if !zones.is_empty() {
+        println!(
+            "ambiences: {}",
+            zones
+                .iter()
+                .map(|z| z.name.as_str())
+                .collect::<Vec<_>>()
+                .join(", ")
+        );
+    }
+    engine.set_ambiences(zones, &v.store);
+    for (z, p) in engine.ambience.zones.iter().zip(&engine.ambience.places) {
+        if !z.around.is_empty() {
+            println!("ambience {}: {} places to hold round", z.name, p.len());
+        }
+    }
     if a.far > a.radius && !a.studio {
         // The finest far level reaches past the near square's corners.
         #[allow(clippy::cast_precision_loss)]
@@ -1120,6 +1207,28 @@ fn load(engine: &mut Engine, v: &View, a: &Args) -> Loaded {
                 t.elapsed().as_secs_f64() * 1e3
             );
         }
+        // Short of the loaded land's edge the trees are their cards, as the client draws them.
+        engine.renderer.card_edge =
+            pyreal_engine::stream::card_edge(a.radius, a.far, loader.pack().is_some());
+        let rule = a.landmarks.unwrap_or(if a.retail {
+            pyreal_engine::landmarks::Rule::Off
+        } else {
+            pyreal_engine::landmarks::Rule::default()
+        });
+        let t = std::time::Instant::now();
+        let n = pyreal_engine::world::load_far_landmarks(
+            engine,
+            &mut loader,
+            &v.store,
+            area,
+            a.far,
+            rule,
+        );
+        println!(
+            "far landmarks: {n} placed ({rule:?}) out to {} blocks, in {:.0} ms",
+            a.far,
+            t.elapsed().as_secs_f64() * 1e3
+        );
     }
     // The bodies asked for, then a library place's objects: setups stand as bodies (as they rest,
     // doing nothing), anything else as it rests.
@@ -1258,7 +1367,16 @@ fn load(engine: &mut Engine, v: &View, a: &Args) -> Loaded {
     for (b, pose) in made.iter_mut().zip(&poses) {
         bodies::show(b, pose, 0.0, !a.no_appear);
     }
-    bodies::place_all(engine, &mut loader, &v.store, &mut made, named, a.block);
+    let ids: Vec<Option<u32>> = poses.iter().map(|p| p.id).collect();
+    bodies::place_all(
+        engine,
+        &mut loader,
+        &v.store,
+        &mut made,
+        &ids,
+        named,
+        a.block,
+    );
     // A character has no setup lamps; a creature's are placed each frame ([`bodies::gather`]).
     for (b, s) in made.iter_mut().zip(&made_setups) {
         if s.is_none() {
@@ -1486,6 +1604,8 @@ fn headless(a: &Args) -> Result<(), String> {
     apply_light(&mut engine, a);
     engine.renderer.weather.snowy_types = pyreal_engine::weather::snowy_types(&v.region);
     engine.renderer.weather.soft_types = pyreal_engine::weather::soft_types(&v.region);
+    engine.renderer.weather.hard_types = pyreal_engine::weather::hard_types(&v.region);
+    settle_weather(&mut engine, a);
     // Headless frames are a sixtieth of a second apart, whatever they take to draw.
     #[allow(clippy::cast_possible_truncation)]
     {
@@ -1496,6 +1616,8 @@ fn headless(a: &Args) -> Result<(), String> {
     engine.particles.smoke &= !a.no_volumes;
     engine.particles.portals &= !a.retail_portals;
     engine.particles.beacons &= !a.retail_beacons;
+    engine.particles.fade_out = !a.no_appear;
+    engine.particles.beams &= !a.retail_beams;
     engine.particles.falls &= !a.retail_falls;
     engine.renderer.fountains_on = !a.retail_fountains;
     if a.no_wind {
@@ -1582,8 +1704,10 @@ fn headless(a: &Args) -> Result<(), String> {
             #[allow(clippy::cast_precision_loss)]
             let now = frame as f64 * FRAME_STEP;
             for (b, pose) in bodies.iter_mut().zip(&poses) {
-                // A deleted object moves no more.
-                let stride = pose.stride.filter(|_| pose.vanish.is_none_or(|v| now < v));
+                // A deleted object moves no more, nor one that has hit.
+                let stride = pose.stride.filter(|_| {
+                    pose.vanish.is_none_or(|v| now < v) && pose.hit.is_none_or(|h| now < h)
+                });
                 if let Some((x, y)) = stride {
                     b.frame.origin.x += x * step;
                     b.frame.origin.y += y * step;
@@ -1610,6 +1734,9 @@ fn headless(a: &Args) -> Result<(), String> {
                             .driver
                             .play_script_internal(pyreal_primitives::DataId(script));
                     }
+                }
+                if pose.hit.is_some_and(|at| at <= t && at > t - FRAME_STEP) {
+                    bodies::hit(b, !a.no_appear);
                 }
                 bodies::show(b, pose, t, !a.no_appear);
             }
@@ -1722,6 +1849,22 @@ fn headless(a: &Args) -> Result<(), String> {
         engine.renderer.particle_draws,
         engine.particles.cpu_ms
     );
+    if let Some(land) = engine.land.as_ref() {
+        let (sin, cos) = pyreal_primitives::num::math::sin_cosf(camera.yaw);
+        let h = pyreal_engine::falls::heard(
+            &land.brinks,
+            &engine.loud_falls,
+            camera.position,
+            glam::Vec2::new(cos, sin),
+        );
+        println!(
+            "falls heard: level {:.3}, near {:.3}, pan {:.2}; {} emitter falls",
+            h.level,
+            h.near,
+            h.pan,
+            engine.loud_falls.len()
+        );
+    }
     println!(
         "drawn at {}x{} for {}x{} by {:?}",
         engine.renderer.internal.0,
@@ -2422,6 +2565,39 @@ fn apply_light(engine: &mut Engine, a: &Args) {
     }
 }
 
+/// The weather run a second a step up to the first frame: dry, then `--rained` seconds of what
+/// the day sends, then `--dried` seconds of nothing.
+fn settle_weather(engine: &mut Engine, a: &Args) {
+    if a.rained <= 0.0 && a.dried <= 0.0 {
+        return;
+    }
+    let end = engine.renderer.clock;
+    let w = &mut engine.renderer.weather;
+    let wanted = w.wanted;
+    let storm = w.storm;
+    let mut t = end - a.rained.max(0.0) - a.dried.max(0.0);
+    w.falls(pyreal_engine::weather::Fall::Nothing, false);
+    w.step(t, glam::Vec3::ZERO);
+    for (seconds, fall) in [
+        (a.rained, wanted),
+        (a.dried, pyreal_engine::weather::Fall::Nothing),
+    ] {
+        if seconds <= 0.0 {
+            continue;
+        }
+        w.falls(fall, storm);
+        let until = t + seconds;
+        while t < until {
+            t = (t + 1.0).min(until);
+            w.step(t, glam::Vec3::ZERO);
+        }
+    }
+    println!(
+        "weather: {:.0} s of rain, {:.0} s dry; ground wet {:.2}, puddles {:.2}",
+        a.rained, a.dried, w.wet, w.puddles
+    );
+}
+
 fn write_png(path: &std::path::Path, (w, h): (u32, u32), rgba: &[u8]) -> Result<(), String> {
     let file = std::fs::File::create(path).map_err(|e| format!("{}: {e}", path.display()))?;
     let mut enc = png::Encoder::new(std::io::BufWriter::new(file), w, h);
@@ -2519,6 +2695,7 @@ mod window {
             let v = view(a)?;
             engine.renderer.weather.snowy_types = pyreal_engine::weather::snowy_types(&v.region);
             engine.renderer.weather.soft_types = pyreal_engine::weather::soft_types(&v.region);
+            engine.renderer.weather.hard_types = pyreal_engine::weather::hard_types(&v.region);
             let (loader, bodies, _) = load(&mut engine, &v, a);
             let statics = engine.lamps.len();
             Ok(Running {
@@ -2768,6 +2945,17 @@ fn main() -> ExitCode {
     }
 }
 
+/// Today in UTC: year, month and day.
+fn utc_date() -> Option<(i32, u8, u8)> {
+    let secs = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .ok()?
+        .as_secs();
+    Some(pyreal_assets::art_pack::civil_from_days(
+        i64::try_from(secs / 86_400).ok()?,
+    ))
+}
+
 #[cfg(test)]
 mod tests {
     use super::{apply_report, Args};
@@ -2791,5 +2979,28 @@ mod tests {
         assert_eq!((pasted.time, pasted.clock), (alone.time, alone.clock));
         assert_eq!(pasted.hfov_deg, Some(90.0));
         assert!((pasted.time - 0.4).abs() < 1e-6, "{}", pasted.time);
+    }
+
+    #[test]
+    fn a_minreport_line_draws_from_the_same_camera_as_the_full_report() {
+        let min = "dereth report 1; loc 0xA9B4002A [100 100 10] 1 0 0 0; camera 0xA9B4 \
+                   [96.5 98 12.25] yaw -1.5 pitch -0.25 cell 0xA9B4002A; fov 90 vertical 61.9 \
+                   aspect 1; mode orbit; draw distance 8; window 1920x1080; viewport 0 0 1920 1080";
+        let (place, view) = min.split_once("; draw distance ").unwrap();
+        let full = format!(
+            "{place}; time 0.4 Midsong, server's clock; clock 1234.5; draw distance {view}; build x"
+        );
+        let (mut a, mut b) = (Args::default(), Args::default());
+        apply_report(&mut a, min).expect("the short line reads");
+        apply_report(&mut b, &full).expect("the full line reads");
+        assert_eq!((a.block, a.at, a.cell), (b.block, b.at, b.cell));
+        assert_eq!(
+            (a.yaw, a.pitch_deg, a.hfov_deg),
+            (b.yaw, b.pitch_deg, b.hfov_deg)
+        );
+        assert_eq!(
+            a.clock, None,
+            "the short line leaves the clock to the command line"
+        );
     }
 }

@@ -1,6 +1,7 @@
-//! `@report` and `@perfcapture` through the whole client, on a host whose clipboard records what
-//! it is given: the report's line, read back, gives the camera the frame was drawn from to the
-//! last bit, and a capture saves a row for every frame of its seconds beside the settings.
+//! `@report`, `@minreport` and `@perfcapture` through the whole client, on a host whose clipboard
+//! records what it is given: the report's line, read back, gives the camera the frame was drawn
+//! from to the last bit, and a capture saves a row for every frame of its seconds beside the
+//! settings.
 //! Fixture: the retail dats, with no server, the Horizon interface at its game screen, a body in a
 //! device-free world and the chat logged in memory.
 
@@ -279,6 +280,72 @@ fn the_report_line_reads_back_as_the_camera_the_frame_was_drawn_from() {
     assert!(
         report.time.is_some() && !report.weather.is_empty(),
         "{line}"
+    );
+    c.finish();
+}
+
+#[test]
+#[cfg_attr(not(feature = "retail-dats"), ignore = "reads retail data")]
+fn minreport_copies_the_report_s_camera_and_place_alone_and_reads_as_the_same_spot() {
+    use pyreal_client_runtime::report::VisualReport;
+    let mut c = Client::new("minreport");
+    // Both typed in one frame, so both are made from the same camera.
+    c.app.interaction.queue(
+        Vec::new(),
+        ["/report", "/minreport"]
+            .into_iter()
+            .map(|text| UiRequest::ChatLine {
+                window: 1,
+                text: text.into(),
+            })
+            .collect(),
+    );
+    c.frame();
+    let copied = COPIED.with(|c| c.borrow().clone());
+    assert_eq!(copied.len(), 2, "{copied:?}");
+    let full = copied[0].lines().next().expect("the report line");
+    let full_alone = copied[0].lines().count() == 1;
+    let min = copied[1].as_str();
+    assert!(!min.contains('\n'), "the line alone: {min}");
+    let (place, view) = min
+        .split_once("; draw distance ")
+        .expect("the draw distance, window and viewport last");
+    assert!(
+        full.starts_with(&format!("{place}; time ")),
+        "{full}\n{min}"
+    );
+    assert!(
+        full.contains(&format!("; draw distance {view}; build ")),
+        "{full}\n{min}"
+    );
+    assert!(view.contains("; window 800x600; viewport "), "{min}");
+    assert!(!min.contains("; build "), "{min}");
+    c.frame();
+    assert_eq!(c.lines_saying(min), 1, "in the chat");
+    assert_eq!(
+        c.lines_saying(&pyreal_client_model::cmd::report::copied(0, 0)),
+        1 + usize::from(full_alone),
+        "and that it is on the clipboard, as @report says with no objects"
+    );
+    let (full, min) = (
+        VisualReport::parse(full).expect("the full line reads"),
+        VisualReport::parse(min).expect("the short line reads"),
+    );
+    assert!(min.camera.is_some() && min.loc.is_some(), "{min:?}");
+    assert_eq!(
+        (min.camera, min.loc, min.eye),
+        (full.camera, full.loc, full.eye)
+    );
+    assert_eq!((&min.mode, min.fov), (&full.mode, full.fov));
+    assert_eq!(
+        (min.draw_distance, min.window, min.viewport),
+        (full.draw_distance, full.window, full.viewport)
+    );
+    assert!(min.viewport.is_some(), "{min:?}");
+    c.type_line("/minreport now");
+    assert_eq!(
+        c.lines_saying(pyreal_client_model::cmd::report::MIN_REPORT_USAGE),
+        1
     );
     c.finish();
 }

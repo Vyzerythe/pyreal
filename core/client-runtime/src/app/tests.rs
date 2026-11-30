@@ -445,7 +445,8 @@ mod patch_rebuild;
 mod world_refusal;
 
 /// A minimized window, which the host reports as having no extent, rests a frame at full rate, and
-/// goes back to full rate when it is restored. The world goes on running throughout.
+/// goes back to full rate when it is restored; a window in the background keeps Slow Down in the
+/// Background's rate until it takes the focus. The world goes on running throughout.
 #[test]
 #[cfg_attr(
     not(feature = "retail-dats"),
@@ -464,8 +465,10 @@ fn a_minimized_window_rests_its_frames_until_it_is_restored() {
             self.0.borrow_mut().push("full rate");
             0
         }
-        fn hidden_frame_sleep(&mut self) -> u32 {
-            self.0.borrow_mut().push("rests");
+        fn spaced_frame_sleep(&mut self, frame_ms: u32) -> u32 {
+            self.0
+                .borrow_mut()
+                .push(if frame_ms == 17 { "rests" } else { "slowed" });
             0
         }
     }
@@ -515,6 +518,20 @@ fn a_minimized_window_rests_its_frames_until_it_is_restored() {
     app.handle_window_event(&mut shell, &restored, 0);
     assert!(app.frame(&mut shell));
     assert_eq!(*told.borrow(), ["full rate", "rests", "full rate"]);
+
+    // Slow Down in the Background on: the background frame is slowed, and the frame after the
+    // window takes the focus is at full rate again.
+    told.borrow_mut().clear();
+    assert!(store::set_value(
+        pyreal_client_contract::options::background::SLOW_DOWN_IN_BACKGROUND,
+        pyreal_client_contract::view::PrefValue::Bool(true)
+    ));
+    assert!(app.frame(&mut shell));
+    app.handle_window_event(&mut shell, &HostEvent::Focused(true), 0);
+    assert!(app.frame(&mut shell));
+    app.handle_window_event(&mut shell, &HostEvent::Focused(false), 0);
+    assert!(app.frame(&mut shell));
+    assert_eq!(*told.borrow(), ["slowed", "full rate", "slowed"]);
     store::clear();
 }
 

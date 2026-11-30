@@ -464,7 +464,13 @@ pub const HIDDEN_FRAME_MS: u32 = 17;
 /// without this it would draw as fast as it can.
 #[must_use]
 pub fn hidden_frame_sleep_ms(now_ms: u32, last_frame_tick_ms: u32) -> u32 {
-    HIDDEN_FRAME_MS.saturating_sub(now_ms.wrapping_sub(last_frame_tick_ms))
+    spaced_frame_sleep_ms(HIDDEN_FRAME_MS, now_ms, last_frame_tick_ms)
+}
+
+/// How long a frame waits to come `frame_ms` after the last one; a slower frame doesn't wait.
+#[must_use]
+pub fn spaced_frame_sleep_ms(frame_ms: u32, now_ms: u32, last_frame_tick_ms: u32) -> u32 {
+    frame_ms.saturating_sub(now_ms.wrapping_sub(last_frame_tick_ms))
 }
 
 /// The windowed outer size computed from the window metrics:

@@ -20,7 +20,8 @@
 //! the very same numbers: a camera read back from the line is the camera the frame was drawn
 //! from. `eye` is where the frame was drawn from when Better Lighting draws the camera moved with
 //! the ground it draws. Fields this client does not know are left out; a reader skips fields it
-//! does not know.
+//! does not know. `@minreport` writes the same line up to `mode`, then `draw distance`, `window`
+//! and `viewport`.
 
 use pyreal_primitives::{CellId, Frame, Position, Quat, Vec3};
 
@@ -374,6 +375,31 @@ impl VisualReport {
     /// The report as one line. See the module header.
     #[must_use]
     pub fn line(&self) -> String {
+        let mut f = self.place_fields();
+        self.push_frame_fields(&mut f);
+        f.join(SEPARATOR)
+    }
+
+    /// `@minreport`'s line: the header, `loc`, `camera`, `eye`, `fov`, `mode`, `draw distance`,
+    /// `window` and `viewport` alone, written as [`Self::line`] writes them.
+    #[must_use]
+    pub fn min_line(&self) -> String {
+        let mut f = self.place_fields();
+        self.push_view_fields(&mut f);
+        f.join(SEPARATOR)
+    }
+
+    /// The draw distance, the window's size and the 3D view's rectangle in it.
+    fn push_view_fields(&self, f: &mut Vec<String>) {
+        f.push(format!("draw distance {}", self.draw_distance));
+        f.push(format!("window {}x{}", self.window.0, self.window.1));
+        if let Some((x, y, w, h)) = self.viewport {
+            f.push(format!("viewport {x} {y} {w} {h}"));
+        }
+    }
+
+    /// The header and the fields saying where the player and the camera are.
+    fn place_fields(&self) -> Vec<String> {
         let mut f: Vec<String> = vec![HEADER.to_owned()];
         f.push(match &self.loc {
             Some(p) => format!("loc {}", loc_text(p)),
@@ -400,6 +426,11 @@ impl VisualReport {
             self.fov, self.vertical_fov, self.aspect
         ));
         f.push(format!("mode {}", clean(&self.mode)));
+        f
+    }
+
+    /// The fields after [`Self::place_fields`]: the sky, the renderer, the window and the build.
+    fn push_frame_fields(&self, f: &mut Vec<String>) {
         if let Some(t) = &self.time {
             let name = if t.name.is_empty() {
                 String::new()
@@ -453,13 +484,8 @@ impl VisualReport {
                 f.push(format!("knobs {hash} {}", clean(&changed)));
             }
         }
-        f.push(format!("draw distance {}", self.draw_distance));
-        f.push(format!("window {}x{}", self.window.0, self.window.1));
-        if let Some((x, y, w, h)) = self.viewport {
-            f.push(format!("viewport {x} {y} {w} {h}"));
-        }
+        self.push_view_fields(f);
         f.push(format!("build {}", clean(&self.build)));
-        f.join(SEPARATOR)
     }
 
     /// Read a report line back. Fields it does not know are skipped, and so is anything before
@@ -754,6 +780,42 @@ mod tests {
         assert!(VisualReport::parse("Your location is: 0xA8B3003A [1 2 3] 1 0 0 0").is_err());
         let broken = sample().line().replace("yaw -1.5707964", "yaw west");
         assert!(VisualReport::parse(&broken).is_err());
+    }
+
+    #[test]
+    fn a_minreport_line_reads_as_the_same_camera_and_place_as_the_full_report() {
+        let report = sample();
+        let (full, min) = (report.line(), report.min_line());
+        let (place, view) = min.split_once("; draw distance ").unwrap();
+        assert!(
+            full.starts_with(&format!("{place}{SEPARATOR}time ")),
+            "{full}\n{min}"
+        );
+        assert!(place.ends_with("; mode chase"), "{min}");
+        assert_eq!(view, "8; window 1920x1080; viewport 0 0 1920 1080");
+        assert!(
+            full.ends_with(&format!(
+                "; draw distance {view}{SEPARATOR}build {}",
+                report.build
+            )),
+            "{full}"
+        );
+        let (full, min) = (
+            VisualReport::parse(&full).unwrap(),
+            VisualReport::parse(&min).unwrap(),
+        );
+        assert_eq!(min.loc, full.loc);
+        assert_eq!(min.camera, full.camera);
+        assert_eq!(min.eye, full.eye);
+        assert_eq!(
+            (min.draw_distance, min.window, min.viewport),
+            (full.draw_distance, full.window, full.viewport)
+        );
+        assert_eq!(
+            (min.fov, min.vertical_fov, min.aspect, &min.mode),
+            (full.fov, full.vertical_fov, full.aspect, &full.mode)
+        );
+        assert_eq!((min.time, min.build), (None, String::new()));
     }
 
     #[test]

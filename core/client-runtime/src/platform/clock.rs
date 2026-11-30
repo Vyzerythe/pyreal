@@ -68,20 +68,51 @@ pub trait Pacer {
     /// Sleep this frame's share and return the milliseconds slept, for the recorder.
     fn frame_sleep(&mut self, is_active_app: bool) -> u32;
 
-    /// The same for a frame at full rate in a window that can't be seen, which nothing else spaces.
-    /// It rests the frame and leaves the timestep to the clock, as any slower display would.
-    fn hidden_frame_sleep(&mut self) -> u32 {
+    /// Rest the frame until `frame_ms` after the last one: a window that can't be seen, which
+    /// nothing else spaces, or one slowed in the background. It leaves the timestep to the clock,
+    /// as any slower display would.
+    fn spaced_frame_sleep(&mut self, _frame_ms: u32) -> u32 {
         self.frame_sleep(true)
+    }
+
+    /// [`Self::spaced_frame_sleep`] for a frame slowed in the background, waiting through `wait`,
+    /// which is handed what is left and answers whether the window woke the frame early.
+    fn woken_frame_sleep(&mut self, frame_ms: u32, _wait: &mut dyn FnMut(Duration) -> bool) -> u32 {
+        self.spaced_frame_sleep(frame_ms)
     }
 }
 
-/// Pace one frame: at full rate, in the background too; a window that can't be seen rests instead
-/// of drawing flat out. Returns the milliseconds slept.
-pub fn pace_frame(pacer: &mut dyn Pacer, window_hidden: bool) -> u32 {
-    if window_hidden {
-        return pacer.hidden_frame_sleep();
+/// The milliseconds a frame is spaced to, 0 for full speed: the slower of a hidden window's rest
+/// and Slow Down in the Background's rate (`background_ms`) while the window isn't the active one.
+#[must_use]
+pub fn paced_frame_ms(is_active_app: bool, window_hidden: bool, background_ms: Option<u32>) -> u32 {
+    let hidden = if window_hidden { HIDDEN_FRAME_MS } else { 0 };
+    let background = if is_active_app {
+        0
+    } else {
+        background_ms.unwrap_or(0)
+    };
+    hidden.max(background)
+}
+
+/// Pace one frame: at full rate while the window is the active one; a window that can't be seen
+/// rests, and one in the background is slowed while Slow Down in the Background is on, which is
+/// read every frame. A slowed frame waits on `window`, so taking the focus ends the wait. Returns
+/// the milliseconds slept.
+pub fn pace_frame(
+    pacer: &mut dyn Pacer,
+    window: &dyn crate::platform::window::WindowHost,
+    is_active_app: bool,
+    window_hidden: bool,
+) -> u32 {
+    let background_ms = pyreal_client_contract::options::background::frame_ms();
+    match paced_frame_ms(is_active_app, window_hidden, background_ms) {
+        0 => pacer.frame_sleep(true),
+        ms if ms > HIDDEN_FRAME_MS => {
+            pacer.woken_frame_sleep(ms, &mut |left| window.wait_for_focus(left))
+        }
+        ms => pacer.spaced_frame_sleep(ms),
     }
-    pacer.frame_sleep(true)
 }
 
 /// Read wall-clock Unix time, leaving each caller's fallback and integer conversion to that caller.
@@ -112,6 +143,17 @@ pub fn local_utc_offset_secs(unix_secs: i64) -> i32 {
     LOCAL_UTC_OFFSET.get().map_or(0, |f| f(unix_secs))
 }
 
+/// Today on the computer's own clock, in its own time zone: year, month and day; none when the
+/// clock reads before 1970.
+#[must_use]
+pub fn local_date() -> Option<(i32, u8, u8)> {
+    let unix = i64::try_from(system_unix_time()?.as_secs()).ok()?;
+    let local = unix + i64::from(local_utc_offset_secs(unix));
+    Some(pyreal_assets::art_pack::civil_from_days(
+        local.div_euclid(86_400),
+    ))
+}
+
 /// The simulated step a headless run advances by, one per frame.
 ///
 /// 1/30 s is exactly [`pyreal_physics::globals::MIN_QUANTUM`], so every headless frame opens the
@@ -123,7 +165,7 @@ pub const HEADLESS_STEP: f64 = pyreal_physics::globals::MIN_QUANTUM;
 
 use std::time::Instant;
 
-use pyreal_client_contract::window_proc::{frame_sleep_ms, hidden_frame_sleep_ms};
+use pyreal_client_contract::window_proc::{frame_sleep_ms, spaced_frame_sleep_ms, HIDDEN_FRAME_MS};
 
 /// System clock: monotonic elapsed time, wall-clock Unix time, and frame pacing through
 /// the platform sleep adapter.
@@ -179,16 +221,30 @@ impl Pacer for SystemClock {
     /// Returns the milliseconds slept, for the recorder.
     ///
     /// Active: `Sleep(0)` — a bare yield, no frame limiter. Inactive: frames are spaced at least
-    /// 99 ms apart. **Past a window nobody can see, there is no other limiter**: inventing one changes the timestep and
-    /// therefore the physics.
+    /// 99 ms apart. **Past a hidden or background window's spacing, there is no other limiter**:
+    /// inventing one changes the timestep and therefore the physics.
     fn frame_sleep(&mut self, is_active_app: bool) -> u32 {
         let ms = frame_sleep_ms(is_active_app, self.tick_ms(), self.last_frame_tick_ms);
         self.sleep_and_stamp(ms)
     }
 
-    fn hidden_frame_sleep(&mut self) -> u32 {
-        let ms = hidden_frame_sleep_ms(self.tick_ms(), self.last_frame_tick_ms);
+    fn spaced_frame_sleep(&mut self, frame_ms: u32) -> u32 {
+        let ms = spaced_frame_sleep_ms(frame_ms, self.tick_ms(), self.last_frame_tick_ms);
         self.sleep_and_stamp(ms)
+    }
+
+    fn woken_frame_sleep(&mut self, frame_ms: u32, wait: &mut dyn FnMut(Duration) -> bool) -> u32 {
+        let ms = spaced_frame_sleep_ms(frame_ms, self.tick_ms(), self.last_frame_tick_ms);
+        let start = Instant::now();
+        let end = start + Duration::from_millis(u64::from(ms));
+        loop {
+            let left = end.saturating_duration_since(Instant::now());
+            if left.is_zero() || wait(left) {
+                break;
+            }
+        }
+        self.last_frame_tick_ms = self.tick_ms();
+        u32::try_from(start.elapsed().as_millis()).unwrap_or(u32::MAX)
     }
 }
 
@@ -432,7 +488,9 @@ mod tests {
     use super::{
         FixedStepClock, Pacer as _, SystemClock, Timer, EXTERNAL_TIME_EPSILON, HEADLESS_STEP,
     };
-    use pyreal_client_contract::window_proc::{frame_sleep_ms, hidden_frame_sleep_ms};
+    use pyreal_client_contract::window_proc::{
+        frame_sleep_ms, hidden_frame_sleep_ms, spaced_frame_sleep_ms,
+    };
     use std::time::Duration;
 
     // Oracle: the verified device/window frame-pacing behavior.
@@ -469,26 +527,89 @@ mod tests {
         assert_eq!(hidden_frame_sleep_ms(4, u32::MAX - 5), 7);
     }
 
-    /// Every frame keeps the full rate, in the background too; a window nobody can see rests.
+    /// A frame keeps the full rate while the window is the active one. A hidden window rests 17 ms,
+    /// a background one is slowed to 500 ms while Slow Down in the Background is on, and the slower
+    /// of the two wins. Only a slowed frame waits on the window.
     #[test]
-    fn a_frame_keeps_the_full_rate_unless_nobody_can_see_it() {
-        use super::{pace_frame, Pacer};
+    fn a_frame_is_paced_for_a_focused_a_background_and_a_hidden_window() {
+        use super::{pace_frame, paced_frame_ms, Pacer};
+        use crate::platform::window::NullWindow;
+        use pyreal_client_contract::options::{background, store};
+        use pyreal_client_contract::view::PrefValue;
 
-        /// The frame pace over a clock that stands still. It answers without sleeping.
+        assert_eq!(paced_frame_ms(true, false, None), 0);
+        assert_eq!(paced_frame_ms(true, false, Some(500)), 0);
+        assert_eq!(paced_frame_ms(false, false, None), 0);
+        assert_eq!(paced_frame_ms(false, false, Some(500)), 500);
+        assert_eq!(paced_frame_ms(true, true, Some(500)), 17);
+        assert_eq!(paced_frame_ms(false, true, None), 17);
+        assert_eq!(paced_frame_ms(false, true, Some(500)), 500);
+        assert_eq!(paced_frame_ms(false, true, Some(10)), 17);
+
+        /// The frame pace over a clock that stands still. It answers without sleeping, a slowed
+        /// frame as a negative of what it waits.
         struct StoppedClock;
         impl Pacer for StoppedClock {
             fn frame_sleep(&mut self, is_active_app: bool) -> u32 {
                 frame_sleep_ms(is_active_app, 1_000, 1_000)
             }
-            fn hidden_frame_sleep(&mut self) -> u32 {
-                hidden_frame_sleep_ms(1_000, 1_000)
+            fn spaced_frame_sleep(&mut self, frame_ms: u32) -> u32 {
+                spaced_frame_sleep_ms(frame_ms, 1_000, 1_000)
+            }
+            fn woken_frame_sleep(
+                &mut self,
+                frame_ms: u32,
+                _wait: &mut dyn FnMut(Duration) -> bool,
+            ) -> u32 {
+                10_000 + spaced_frame_sleep_ms(frame_ms, 1_000, 1_000)
             }
         }
 
         let mut pacer = StoppedClock;
-        assert_eq!(pace_frame(&mut pacer, true), 17);
-        assert_eq!(pace_frame(&mut pacer, false), 0);
-        assert_eq!(pace_frame(&mut SystemClock::new(), false), 0);
+        let window = NullWindow::new(64, 64);
+        store::init();
+        // Off, as at first: full rate in the background, a hidden window rests.
+        assert_eq!(pace_frame(&mut pacer, &window, false, false), 0);
+        assert_eq!(pace_frame(&mut pacer, &window, true, false), 0);
+        assert_eq!(pace_frame(&mut pacer, &window, false, true), 17);
+        // On: a background frame waits on the window, a focused one doesn't, on the next frame.
+        assert!(store::set_value(
+            background::SLOW_DOWN_IN_BACKGROUND,
+            PrefValue::Bool(true)
+        ));
+        assert_eq!(pace_frame(&mut pacer, &window, false, false), 10_500);
+        assert_eq!(pace_frame(&mut pacer, &window, false, true), 10_500);
+        assert_eq!(pace_frame(&mut pacer, &window, true, false), 0);
+        assert_eq!(pace_frame(&mut pacer, &window, true, true), 17);
+        assert_eq!(pace_frame(&mut SystemClock::new(), &window, true, false), 0);
+        store::clear();
+    }
+
+    /// A slowed frame waits on the window until its 500 ms are up, and ends early when the window
+    /// says it took the focus.
+    #[test]
+    fn a_slowed_frame_waits_until_its_time_or_the_focus_comes_back() {
+        let mut c = SystemClock::new();
+        let mut asked = Vec::new();
+        let slept = c.woken_frame_sleep(500, &mut |left| {
+            asked.push(left);
+            asked.len() == 3
+        });
+        assert_eq!(asked.len(), 3, "woken on the third wait");
+        assert!(
+            slept < 50,
+            "a wait that wakes at once ends the frame: {slept} ms"
+        );
+        assert!(asked[0] > Duration::from_millis(400), "{:?}", asked[0]);
+
+        let mut waits = 0;
+        let slept = c.woken_frame_sleep(60, &mut |left| {
+            waits += 1;
+            std::thread::sleep(left);
+            false
+        });
+        assert!((60..200).contains(&slept), "waited out: {slept} ms");
+        assert!(waits >= 1);
     }
 
     #[test]

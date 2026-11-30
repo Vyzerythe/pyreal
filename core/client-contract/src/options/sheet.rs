@@ -925,6 +925,15 @@ const CLIENT: [Heading; 9] = [
                     Int(super::dynamic_resolution::DEFAULT),
                 ),
             ),
+            tip(
+                super::background::NOTE,
+                Impact::None,
+                pref(
+                    super::background::CAPTION,
+                    Value::Check(crate::options::names::DISPLAY_SLOW_DOWN_IN_BACKGROUND),
+                    Bool(super::background::DEFAULT),
+                ),
+            ),
             fidelity_box(4, Impact::Medium),
         ],
     },
@@ -1011,6 +1020,15 @@ const CLIENT: [Heading; 9] = [
                     "Terrain Draw Distance",
                     Value::Menu(crate::options::names::LANDSCAPE_DRAW_DISTANCE),
                     Int(crate::options::fidelity::TERRAIN_DEFAULT),
+                ),
+            ),
+            tip(
+                super::distant_landmarks::NOTE,
+                Impact::Low,
+                pref(
+                    super::distant_landmarks::CAPTION,
+                    Value::Menu(crate::options::names::fidelity::DISTANT_LANDMARKS),
+                    Int(super::distant_landmarks::DEFAULT),
                 ),
             ),
             tip(
@@ -1484,10 +1502,12 @@ mod tests {
             (n::WATER_DETAIL, Impact::Low),
             (n::WEATHER, Impact::Low),
             (n::GRASS_HEIGHT, Impact::Low),
+            (n::DISTANT_LANDMARKS, Impact::Low),
             (n::NO_SILK_COBWEBS, Impact::Low),
             (n::NO_HIGH_RES_TEXTURES, Impact::Low),
             (names::DETAILED_FACES, Impact::Low),
             (n::NO_FLAME_FLICKER, Impact::None),
+            (names::DISPLAY_SLOW_DOWN_IN_BACKGROUND, Impact::None),
             (n::DYNAMIC_RESOLUTION, Impact::Sharpness),
         ] {
             assert_eq!(impact(p), Some(want), "{p}");

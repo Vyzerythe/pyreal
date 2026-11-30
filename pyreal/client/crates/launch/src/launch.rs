@@ -377,7 +377,7 @@ mod tests {
         crate::known::apply(&mut w);
         let d = describe(&w);
         assert_eq!(d.set, crate::datset::SetKind::Modern);
-        assert_eq!(d.era_features.as_deref(), Some("5:0000dff7fefff700"));
+        assert_eq!(d.era_features.as_deref(), Some("6:0000dff7fefff70000"));
         let words = d.args();
         assert_eq!(
             words[..4],
@@ -443,7 +443,7 @@ mod tests {
                 "--era",
                 "infiltration",
                 "--era-features",
-                "5:0002def7fefff700"
+                "6:0002def7fefff70000"
             ]
         );
     }

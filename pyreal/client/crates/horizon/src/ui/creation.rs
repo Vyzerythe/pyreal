@@ -403,10 +403,13 @@ impl Creation {
         }
     }
 
-    /// The heritages offered: the original three on an account without Throne of Destiny.
+    /// The heritages offered: those the world's era systems allow, and only the original three
+    /// on an account without Throne of Destiny.
     fn heritage_keys(&self) -> Vec<u32> {
+        let allowed = self.features.heritages();
         let keys = self.tables.heritage_keys().iter().copied();
         keys.filter(|k| self.tod || pyreal_chargen::CLASSIC_RANDOM_HERITAGES.contains(k))
+            .filter(|k| allowed.as_ref().is_none_or(|a| a.contains(k)))
             .collect()
     }
 
@@ -2491,6 +2494,19 @@ pub(crate) mod tests {
         let with = Creation::new(with_later(), texts, true, 0);
         assert_eq!(without.heritage_keys(), [1]);
         assert_eq!(with.heritage_keys(), [1, 5]);
+    }
+
+    #[test]
+    fn a_heritage_the_worlds_era_systems_leave_out_is_not_offered() {
+        let mut t = tables();
+        let later = t.chargen.heritage_groups[&1].clone();
+        t.chargen.heritage_groups.insert(5, later);
+        t.chargen.heritage_order.push(5);
+        let texts = Rc::new(pyreal_chargen::CreationTexts::default());
+        let mut c = Creation::new(Rc::new(t), texts, true, 0);
+        assert_eq!(c.heritage_keys(), [1, 5]);
+        c.features.heritage_umbraen = false;
+        assert_eq!(c.heritage_keys(), [1], "Umbraen is heritage 5");
     }
 
     #[test]

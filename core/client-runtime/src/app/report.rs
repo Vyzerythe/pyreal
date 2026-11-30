@@ -1,5 +1,6 @@
-//! `@report` and `@perfcapture` carried out (CD-report-commands): the report assembled from the
-//! world, the camera, the presentation and the objects nearby, and the capture recorded frame by frame and saved.
+//! `@report`, `@minreport` and `@perfcapture` carried out (CD-report-commands): the report
+//! assembled from the world, the camera, the presentation and the objects nearby, and the capture
+//! recorded frame by frame and saved.
 
 use super::*;
 
@@ -37,6 +38,17 @@ impl<S: Shell> App<S> {
         let said = shell
             .copy_text(&report.text)
             .then(|| pyreal_client_model::cmd::report::copied(report.named, report.within));
+        (line, said)
+    }
+
+    /// Copy what `@minreport` copies, its line alone, logged. The line, and the sentence saying it
+    /// is on the clipboard; `None` when the clipboard took nothing.
+    pub(super) fn copy_min_report(&self, shell: &mut S) -> (String, Option<String>) {
+        let line = self.visual_report(shell).min_line();
+        tracing::info!("{line}");
+        let said = shell
+            .copy_text(&line)
+            .then(|| pyreal_client_model::cmd::report::copied(0, 0));
         (line, said)
     }
 
@@ -168,9 +180,9 @@ impl<S: Shell> App<S> {
         r
     }
 
-    /// Carry out the `@report` and `@perfcapture` commands typed this frame, answering each in
-    /// the chat window it was typed in, and begin the captures `--perf-capture-at` asks for. Nothing
-    /// is sent.
+    /// Carry out the `@report`, `@minreport` and `@perfcapture` commands typed this frame,
+    /// answering each in the chat window it was typed in, and begin the captures
+    /// `--perf-capture-at` asks for. Nothing is sent.
     pub(super) fn report_use_time(&mut self, shell: &mut S) {
         use pyreal_client_model::chat::text_type;
         use pyreal_client_model::cmd::report as words;
@@ -189,6 +201,17 @@ impl<S: Shell> App<S> {
                 continue;
             }
             let (line, said) = self.copy_report(shell);
+            say(self, &line, text_type::DEFAULT, window);
+            if let Some(said) = said {
+                say(self, &said, text_type::DEFAULT, window);
+            }
+        }
+        for window in self.interaction.take_min_report_requests() {
+            if self.world.is_none() {
+                say(self, words::NO_WORLD, text_type::LOCAL_ERROR, window);
+                continue;
+            }
+            let (line, said) = self.copy_min_report(shell);
             say(self, &line, text_type::DEFAULT, window);
             if let Some(said) = said {
                 say(self, &said, text_type::DEFAULT, window);

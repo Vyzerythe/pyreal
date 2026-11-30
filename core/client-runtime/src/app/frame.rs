@@ -490,6 +490,8 @@ impl<S: Shell> App<S> {
         if draw {
             crate::platform::clock::pace_frame(
                 self.pacer.as_mut(),
+                self.window.as_ref(),
+                self.pump.state.is_active_app,
                 self.window_has_no_extent || self.present.window_hidden(),
             );
         }

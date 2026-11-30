@@ -628,6 +628,8 @@ pub struct WinitWindow {
     entering_own_full_screen: std::cell::Cell<Option<std::time::Instant>>,
     /// Whether the client was last told the window is the active one.
     focused: std::cell::Cell<bool>,
+    /// The presentation the last frame's drain kept, for a drain between frames.
+    presentation: std::cell::Cell<(Option<winit::dpi::PhysicalSize<u32>>, bool)>,
     /// Whether this is a window the player sizes, down to a login size, and the size it closed
     /// at is theirs to keep (client divergence CD-resizable-window).
     player_sizes: bool,
@@ -1364,6 +1366,7 @@ pub fn open_window(
         before_own_full_screen: std::cell::Cell::new(None),
         entering_own_full_screen: std::cell::Cell::new(None),
         focused: std::cell::Cell::new(false),
+        presentation: std::cell::Cell::new((None, false)),
         preferences_file: cfg.preferences_file.clone(),
     };
     if let Some(handle) = opened.raw_handle() {
@@ -1448,6 +1451,8 @@ struct Drain<'a> {
     presentation: (Option<winit::dpi::PhysicalSize<u32>>, bool),
     queue: &'a mut Vec<HostEvent>,
     preferences_file: &'a std::path::Path,
+    /// Whether the drain waits for messages, up to the pump's timeout, rather than polling.
+    waits: bool,
 }
 
 impl winit::application::ApplicationHandler for Drain<'_> {
@@ -1464,7 +1469,11 @@ impl winit::application::ApplicationHandler for Drain<'_> {
         event_loop: &winit::event_loop::ActiveEventLoop,
         _cause: winit::event::StartCause,
     ) {
-        event_loop.set_control_flow(winit::event_loop::ControlFlow::Poll);
+        event_loop.set_control_flow(if self.waits {
+            winit::event_loop::ControlFlow::Wait
+        } else {
+            winit::event_loop::ControlFlow::Poll
+        });
     }
 
     /// The window is made once, by [`open_window`]; a loop resumed later has nothing to make.
@@ -1929,17 +1938,20 @@ impl WindowHost for WinitWindow {
         // A window no splash showed is shown by the first frame.
         self.show();
         let mut queue = self.events.borrow_mut();
+        let presentation = (
+            (self.shared.units == ClientUnits::Pixels)
+                .then(|| winit::dpi::PhysicalSize::new(requested.0, requested.1)),
+            full_screen,
+        );
+        self.presentation.set(presentation);
         let mut drain = Drain {
             shared: &self.shared,
             held: &self.held,
             pins_size_limits: self.pins_size_limits,
-            presentation: (
-                (self.shared.units == ClientUnits::Pixels)
-                    .then(|| winit::dpi::PhysicalSize::new(requested.0, requested.1)),
-                full_screen,
-            ),
+            presentation,
             queue: &mut queue,
             preferences_file: &self.preferences_file,
+            waits: false,
         };
         let status = self
             .shared
@@ -2001,6 +2013,7 @@ impl WindowHost for WinitWindow {
             ),
             queue: &mut queue,
             preferences_file: &self.preferences_file,
+            waits: false,
         };
         let _ = self
             .shared
@@ -2010,6 +2023,44 @@ impl WindowHost for WinitWindow {
         drop(queue);
         self.client_size()
     }
+
+    /// The window system's messages waited for, up to `timeout`, and routed onto the queue the
+    /// next frame drains, as every frame's are.
+    fn wait_for_focus(&self, timeout: std::time::Duration) -> bool {
+        use winit::platform::pump_events::EventLoopExtPumpEvents;
+
+        let mut queue = self.events.borrow_mut();
+        let before = queue.len();
+        let mut drain = Drain {
+            shared: &self.shared,
+            held: &self.held,
+            pins_size_limits: self.pins_size_limits,
+            presentation: self.presentation.get(),
+            queue: &mut queue,
+            preferences_file: &self.preferences_file,
+            waits: true,
+        };
+        let _ = self
+            .shared
+            .event_loop
+            .borrow_mut()
+            .pump_app_events(Some(timeout), &mut drain);
+        wakes_a_slowed_frame(queue.get(before..).unwrap_or_default())
+    }
+}
+
+/// Whether `events` end a background frame's wait: the window took the focus, or a key, button
+/// or wheel reached it.
+fn wakes_a_slowed_frame(events: &[HostEvent]) -> bool {
+    events.iter().any(|e| {
+        matches!(
+            e,
+            HostEvent::Focused(true)
+                | HostEvent::KeyboardInput { pressed: true, .. }
+                | HostEvent::MouseInput { pressed: true, .. }
+                | HostEvent::MouseWheel { .. }
+        )
+    })
 }
 
 /// The two raw handles `Gpu::new` turns into a surface, read off a winit window. No `unsafe`
@@ -2766,6 +2817,31 @@ mod tests {
             (true, Some(true))
         );
         assert_eq!(focus_to_tell(true, &[Focused(false)], false), (false, None));
+    }
+
+    /// A slowed frame's wait ends on the focus coming back or a key, button or wheel, and goes on
+    /// through the pointer passing over or the focus going.
+    #[test]
+    fn a_slowed_frame_wakes_on_the_focus_or_a_press() {
+        use pyreal_input::keys::MouseButton;
+        assert!(!wakes_a_slowed_frame(&[]));
+        assert!(!wakes_a_slowed_frame(&[
+            HostEvent::CursorMoved { x: 1.0, y: 2.0 },
+            HostEvent::CursorLeft,
+            HostEvent::Focused(false),
+            HostEvent::MouseInput {
+                button: MouseButton::Left,
+                pressed: false,
+            },
+        ]));
+        assert!(wakes_a_slowed_frame(&[HostEvent::Focused(true)]));
+        assert!(wakes_a_slowed_frame(&[HostEvent::MouseInput {
+            button: MouseButton::Left,
+            pressed: true,
+        }]));
+        assert!(wakes_a_slowed_frame(&[HostEvent::MouseWheel {
+            notches: 1.0
+        }]));
     }
 
     /// A window counted in points opens as large on a Retina screen as on any other, and the

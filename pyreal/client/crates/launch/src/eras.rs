@@ -117,6 +117,16 @@ fn feature_label(name: &str) -> String {
         "allegiance_oath_confirmation" => "Oaths need the patron's yes".into(),
         "appraisal_without_skills" => "Appraising needs no skill".into(),
         "allegiance_officers_and_bans" => "Allegiance officers and bans".into(),
+        "heritage_viamontian" => "Viamontian heritage".into(),
+        "heritage_umbraen" => "Umbraen heritage".into(),
+        "heritage_gear_knight" => "Gear Knight heritage".into(),
+        "heritage_tumerok" => "Aun Tumerok heritage".into(),
+        "heritage_lugian" => "Lugian heritage".into(),
+        "heritage_empyrean" => "Empyrean heritage".into(),
+        "heritage_penumbraen" => "Penumbraen heritage".into(),
+        "heritage_undead" => "Undead heritage".into(),
+        "heritage_olthoi" => "Olthoi Soldier heritage".into(),
+        "heritage_olthoi_spitter" => "Olthoi Spitter heritage".into(),
         _ => {
             let words = name.replace('_', " ");
             let mut c = words.chars();
