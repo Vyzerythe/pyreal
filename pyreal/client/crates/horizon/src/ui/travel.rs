@@ -185,6 +185,8 @@ impl TravelState {
                 E::Answer { plan: Err(why), .. } => {
                     self.planning = false;
                     self.steps.clear();
+                    self.seconds = 0.0;
+                    self.first = None;
                     self.ended = Some(no_way(why));
                 }
                 E::Leg { index, .. } => {
@@ -382,6 +384,15 @@ mod tests {
         assert_eq!(t.seconds, 130.0);
         let first = t.first.expect("the first step's place");
         assert!((first.0 - 42.3).abs() < 0.01 && (first.1 - 33.3).abs() < 0.01);
+        // A place with no way there leaves no first step of the last plan behind.
+        t.follow(&TravelStatus {
+            events: vec![TravelEvent::Answer {
+                id: me,
+                plan: Err("no_path".into()),
+            }],
+            trip: None,
+        });
+        assert!(t.steps.is_empty() && t.first.is_none());
         t.follow(&TravelStatus {
             events: vec![TravelEvent::Failed {
                 id: me,

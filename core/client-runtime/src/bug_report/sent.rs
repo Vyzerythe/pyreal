@@ -75,7 +75,8 @@ impl SentList {
 
     /// Forget reports the service has already deleted, `retention_days` after sending.
     pub fn drop_expired(&mut self, now: u64, retention_days: u64) {
-        self.0.retain(|s| s.sent_at + retention_days * 86_400 > now);
+        let kept = retention_days.saturating_mul(86_400);
+        self.0.retain(|s| s.sent_at.saturating_add(kept) > now);
     }
 }
 
@@ -121,5 +122,9 @@ mod tests {
         list.drop_expired(91 * 86_400, 90);
         assert_eq!(list.0.len(), 1);
         assert_eq!(list.0[0].id, "R-BBBBBBBBBB");
+        // A damaged file's time far ahead is kept, not wrapped round.
+        let mut list = SentList(vec![sent("R-AAAAAAAAAA", u64::MAX)]);
+        list.drop_expired(10, 90);
+        assert_eq!(list.0.len(), 1);
     }
 }

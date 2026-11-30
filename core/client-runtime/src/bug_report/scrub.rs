@@ -64,8 +64,12 @@ impl Scrubber {
     pub fn home(&mut self, path: &str) -> &mut Self {
         let path = path.trim_end_matches(['/', '\\']);
         // A bare root or drive is no one's.
-        if path.len() > 3 && !self.exact.iter().any(|(v, _)| v == path) {
-            self.exact.push((path.to_owned(), mark::HOME));
+        if path.len() > 3 {
+            for spelling in [path.to_owned(), path.replace('\\', "\\\\")] {
+                if !self.exact.iter().any(|(v, _)| *v == spelling) {
+                    self.exact.push((spelling, mark::HOME));
+                }
+            }
             self.exact.sort_by_key(|(v, _)| std::cmp::Reverse(v.len()));
         }
         self
@@ -157,7 +161,11 @@ fn user_in_paths(text: &str) -> String {
             None
         };
         if let Some(w) = lead {
-            let start = i + 2 + w.len();
+            let mut start = i + 2 + w.len();
+            // Debug output and JSON double each backslash: `C:\\Users\\bob`.
+            if sep == b'\\' && bytes.get(start) == Some(&b'\\') {
+                start += 1;
+            }
             let mut end = start;
             // A Windows profile folder may hold spaces; a Mac or Linux user name doesn't.
             while end < bytes.len()
@@ -213,13 +221,16 @@ fn url_queries(text: &str) -> String {
 
 /// The value after a secret's word and `=` or `:` replaced by [`mark::HIDDEN`].
 fn secrets(text: &str) -> String {
-    let lower = text.to_ascii_lowercase();
+    // Bytes, so a step into a character of several bytes doesn't split it.
+    let lower = text.as_bytes().to_ascii_lowercase();
     let bytes = text.as_bytes();
     let mut out = String::with_capacity(text.len());
     let mut last = 0;
     let mut i = 0;
     while i < bytes.len() {
-        let word = SECRET_WORDS.iter().find(|w| lower[i..].starts_with(*w));
+        let word = SECRET_WORDS
+            .iter()
+            .find(|w| lower[i..].starts_with(w.as_bytes()));
         let Some(word) = word else {
             i += 1;
             continue;
@@ -321,10 +332,9 @@ fn addresses(text: &str) -> String {
     let mut last = 0;
     let mut i = 0;
     while i < bytes.len() {
-        if !addr_byte(bytes[i])
-            || (i > 0
-                && (is_word_byte(bytes[i - 1]) || bytes[i - 1] == b':' || bytes[i - 1] == b'.'))
-        {
+        // After a colon only an IPv4 address starts, as in `host:203.0.113.9`.
+        let after_colon = i > 0 && bytes[i - 1] == b':';
+        if !addr_byte(bytes[i]) || (i > 0 && (is_word_byte(bytes[i - 1]) || bytes[i - 1] == b'.')) {
             i += 1;
             continue;
         }
@@ -337,7 +347,16 @@ fn addresses(text: &str) -> String {
             continue;
         }
         let run = &text[i..e];
-        let (found, len) = ipv4_at(run).or_else(|| ipv6_at(run)).unwrap_or((false, 0));
+        let found = if after_colon {
+            ipv4_at(run)
+        } else {
+            ipv4_at(run).or_else(|| ipv6_at(run))
+        };
+        if after_colon && found.is_none() {
+            i += 1;
+            continue;
+        }
+        let (found, len) = found.unwrap_or((false, 0));
         if found {
             out.push_str(&text[last..i]);
             out.push_str(mark::IP);
@@ -369,7 +388,11 @@ fn ipv4_at(run: &str) -> Option<(bool, usize)> {
     let rest = &run[addr.len()..];
     if !(rest.is_empty()
         || rest.starts_with('.')
-        || (rest.starts_with(':') && rest[1..].bytes().all(|b| b.is_ascii_digit())))
+        || (rest.starts_with(':')
+            && rest[1..]
+                .trim_end_matches(['.', ':'])
+                .bytes()
+                .all(|b| b.is_ascii_digit())))
     {
         return None;
     }
@@ -515,6 +538,16 @@ mod tests {
             r"dats at C:\Users\<user>\AC\client_portal.dat"
         );
         assert_eq!(
+            plain.scrub(r#"open "C:\\Users\\bob\\AC\\x.dat""#),
+            r#"open "C:\\Users\\<user>\\AC\\x.dat""#
+        );
+        let mut home = Scrubber::new();
+        home.home(r"C:\Users\Bob Smith");
+        assert_eq!(
+            home.scrub(r#"path: "C:\\Users\\Bob Smith\\AC""#),
+            r#"path: "~\\AC""#
+        );
+        assert_eq!(
             plain.scrub("plugins in /home/carol/.config/pyreal/plugins"),
             "plugins in /home/<user>/.config/pyreal/plugins"
         );
@@ -538,6 +571,14 @@ mod tests {
             "tokens: 5 keys pressed",
             "a word that only starts with one"
         );
+    }
+
+    #[test]
+    fn text_beyond_ascii_is_scrubbed_without_a_panic() {
+        let s = Scrubber::new();
+        assert_eq!(s.scrub("café password=x"), "café password=<hidden>");
+        assert_eq!(s.scrub("Äpfel 🍎 token: abc"), "Äpfel 🍎 token: <hidden>");
+        assert_eq!(s.scrub("\u{FFFD}\u{FFFD} done"), "\u{FFFD}\u{FFFD} done");
     }
 
     #[test]
@@ -565,6 +606,16 @@ mod tests {
             s.scrub("version 0.4.0 and 1.2.3"),
             "version 0.4.0 and 1.2.3"
         );
+        assert_eq!(
+            s.scrub("connecting to 203.0.113.9:9000."),
+            "connecting to <ip>:9000."
+        );
+        assert_eq!(
+            s.scrub("203.0.113.9:9000: connection refused"),
+            "<ip>:9000: connection refused"
+        );
+        assert_eq!(s.scrub("host:203.0.113.9 up"), "host:<ip> up");
+        assert_eq!(s.scrub("at 12:00:01 and a::b"), "at 12:00:01 and a::b");
     }
 
     #[test]

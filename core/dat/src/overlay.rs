@@ -1434,4 +1434,60 @@ mod tests {
         assert_eq!(ContainerManifest::decode(&plain).unwrap(), m);
         assert!(ContainerManifest::decode(b"not a manifest at all").is_err());
     }
+
+    /// A base record of a later iteration refuses an older one, until the overlay deletes it,
+    /// alone or with its family: the record saved then is the world's own, added rather than
+    /// replacing the base's.
+    #[test]
+    fn a_record_the_overlay_deleted_alone_or_with_its_family_is_saved_whatever_its_iteration() {
+        use crate::folder::MemoryFolder;
+        const ALONE: DataId = DataId(0x0600_0001);
+        const KIN: DataId = DataId(0x0700_0001);
+        let folder = MemoryFolder::new(Path::new("memory"));
+        let name = "client_portal.dat";
+        {
+            let mut w = DatWriter::create_in(
+                folder.path().join(name),
+                folder.create(name).unwrap(),
+                0x400,
+                crate::container::PORTAL_DATFILE,
+                0,
+                0x400 + 0x400 * 64,
+            )
+            .unwrap();
+            w.save(ITERATION_LIST, &crate::iteration::encode(&[1]), 1, 0, 1)
+                .unwrap();
+            w.save(ALONE, b"base", 1, 5, 1).unwrap();
+            w.save(KIN, b"base", 1, 5, 1).unwrap();
+        }
+        let base =
+            DatFile::from_storage(folder.path().join(name), folder.open(name).unwrap()).unwrap();
+        let mut o =
+            OverlayWriter::open_or_create_in(&folder, "overlay_portal.dat", &base, name, "w", 1)
+                .unwrap();
+        for id in [ALONE, KIN] {
+            assert_eq!(
+                o.save(&base, id, b"world", 1, 3, 1).unwrap(),
+                SaveOutcome::RefusedOlderIteration
+            );
+        }
+        o.tombstone(ALONE, 0, 6).unwrap();
+        o.tombstone(DataId(0x0700_1234), 0xFFFF_0000, 6).unwrap();
+        for id in [ALONE, KIN] {
+            assert_eq!(
+                o.save(&base, id, b"world", 1, 3, 1).unwrap(),
+                SaveOutcome::Added,
+                "{id:?}"
+            );
+        }
+        assert_eq!(o.tombstones().len(), 2);
+        assert!(o.lift_tombstone(0x0700_0000, 0xFFFF_0000));
+        assert_eq!(
+            o.save(&base, DataId(0x0700_0002), b"world", 1, 3, 1)
+                .unwrap(),
+            SaveOutcome::Added,
+            "not in the base"
+        );
+        assert!(!o.hides(KIN.raw()) && o.hides(ALONE.raw()));
+    }
 }

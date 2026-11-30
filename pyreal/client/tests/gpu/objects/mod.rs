@@ -2,6 +2,7 @@
 //! checked on a device.
 
 mod appear;
+mod burst;
 mod common;
 mod frame_phase_ordering;
 mod pack_models;

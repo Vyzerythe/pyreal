@@ -1243,6 +1243,12 @@ impl Travel {
         Ok(self.published.len())
     }
 
+    /// Forget the server's published portal table: the next world's server publishes its own.
+    pub fn forget_published(&mut self) {
+        self.published.clear();
+        self.portals = self.portals.without(EdgeSource::Published);
+    }
+
     fn save_store(&self) {
         let Some(path) = self.store_path(&file_name(&self.portals.world)) else {
             return;
@@ -3187,6 +3193,39 @@ mod tests {
             .portals()
             .is_empty());
         assert!(t.set_published("not a store").is_err());
+    }
+
+    #[test]
+    fn a_forgotten_published_table_is_in_no_world_store_and_the_next_one_is() {
+        let mut t = Travel::new(StoreFiles::default());
+        let table = |name: &str| {
+            format!(
+                "dereth-navigation-store\t1\nworld\tW\n\
+                portal\tpublished\t2068\t{name}\t0xA9B30002 5.4 29.5 94.0\t0x019E0114 10.0 -40.0 0.0\t0\t0\t0\t-\t-\t-\n"
+            )
+        };
+        assert_eq!(t.set_published(&table("Drudge Hideout")), Ok(1));
+        t.load_store("New Dereth@10.0.0.1:9000");
+        assert_eq!(t.store().portals().len(), 1);
+        t.forget_published();
+        assert!(
+            t.store().portals().is_empty(),
+            "gone from the world it was in"
+        );
+        t.load_store("Retail@10.0.0.2:9000");
+        assert!(t.store().portals().is_empty(), "and in no world after");
+        assert_eq!(t.set_published(&table("Glenden Wood")), Ok(1));
+        assert_eq!(t.store().portals()[0].name, "Glenden Wood");
+        // Back to the same world: only the table taken since.
+        t.forget_published();
+        assert_eq!(t.set_published(&table("Holtburg")), Ok(1));
+        let names: Vec<&str> = t
+            .store()
+            .portals()
+            .iter()
+            .map(|e| e.name.as_str())
+            .collect();
+        assert_eq!(names, ["Holtburg"]);
     }
 
     #[test]

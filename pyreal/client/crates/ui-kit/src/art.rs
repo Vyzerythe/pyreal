@@ -712,10 +712,14 @@ fn recolour_atlas(
         let Some(&[atlas, x, y, w, h]) = piece.at.get(&key) else {
             continue;
         };
-        if atlas != index || !takes_scheme(name) {
+        // A piece off its atlas (a manifest that doesn't match it) has nothing to recolour.
+        if atlas != index || !takes_scheme(name) || x >= image.width || y >= image.height {
             continue;
         }
-        let (x1, y1) = ((x + w).min(image.width), (y + h).min(image.height));
+        let (x1, y1) = (
+            x.saturating_add(w).min(image.width),
+            y.saturating_add(h).min(image.height),
+        );
         for row in y..y1 {
             let from = ((row * image.width + x) * 4) as usize;
             let to = ((row * image.width + x1) * 4) as usize;
@@ -727,6 +731,41 @@ fn recolour_atlas(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A piece the manifest places off its atlas is passed over, not cut out of the picture.
+    #[test]
+    fn a_piece_off_its_atlas_is_not_recoloured() {
+        let scheme = crate::scheme::Scheme {
+            ground: 0xFF5A_2A14,
+            ground_light: 0xFF9C_5C34,
+            trim: 0xFFC4_9A48,
+            trim_light: 0xFFFC_E49A,
+            text: 0xFFF6_EAD2,
+            dim: 0xFFC4_A88C,
+            heading: 0xFFFF_E6A0,
+            heading_edge: 0xFF2A_0E04,
+            log: 0xFF53_1E08,
+        };
+        let piece = |at: [u32; 5]| crate::pieces::Piece {
+            size: [1.0, 1.0],
+            at: std::collections::BTreeMap::from([("1".to_owned(), at)]),
+        };
+        let manifest = crate::pieces::Manifest {
+            scales: vec![1],
+            pieces: std::collections::BTreeMap::from([
+                ("ring.far".to_owned(), piece([0, 8, 0, 2, 2])),
+                ("ring.wide".to_owned(), piece([0, 0, 1, u32::MAX, 1])),
+            ]),
+            values: std::collections::BTreeMap::new(),
+        };
+        let mut image = Image {
+            width: 4,
+            height: 4,
+            bgra: vec![0x80; 64],
+        };
+        recolour_atlas(&mut image, &scheme, &manifest, 1, 0);
+        assert_eq!(&image.bgra[..16], &[0x80; 16]);
+    }
 
     /// A font handed over is drawn unscaled at any size asked for, from its own pages.
     #[test]

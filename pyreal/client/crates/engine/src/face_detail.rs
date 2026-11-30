@@ -150,8 +150,10 @@ pub fn is_head(store: &RetailDatStore, id: DataId) -> bool {
 
 fn sets(store: &RetailDatStore) -> &'static Sets {
     static SETS: OnceLock<Sets> = OnceLock::new();
+    if let Some(made) = SETS.get() {
+        return made;
+    }
     let started = std::time::Instant::now();
-    let first = SETS.get().is_none();
     let made = SETS.get_or_init(|| {
         let mut set = HashSet::new();
         let mut mouths = HashSet::new();
@@ -291,7 +293,7 @@ fn sets(store: &RetailDatStore) -> &'static Sets {
             caps,
         }
     });
-    if first && std::env::var_os("PYREAL_FACE_DETAIL_LOG").is_some() {
+    if std::env::var_os("PYREAL_FACE_DETAIL_LOG").is_some() {
         println!(
             "face sets: {} pictures, {} heads, {} caps in {:.1} ms",
             made.pictures.len(),
