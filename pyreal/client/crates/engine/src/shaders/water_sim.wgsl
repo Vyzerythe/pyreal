@@ -15,13 +15,18 @@ struct Step {
     // x gravity times a step squared, in cells; y how much motion the water loses a step;
     // z the chance a drop lands in a patch of the rain's lattice; w how deep a drop dents it.
     wave: vec4<f32>,
-    // x the step's count, for the rain; y how many bodies stand in `start` and `end`.
+    // x the step's count, for the rain; y how many bodies stand in `start` and `end`; z how many
+    // models' waters stand in `pools`.
     misc: vec4<u32>,
     // How far the waves lift the water over its level where each body stands.
     lift: array<vec4<f32>, 2>,
     // Each body at the step's start and end: xy where it stands, z its feet, w how much it stirs.
     start: array<vec4<f32>, 8>,
     end: array<vec4<f32>, 8>,
+    // The models' waters taken for water (`water::ModelWater`): each one's box (xy its south-west
+    // corner, zw its north-east), and its level.
+    pools: array<vec4<f32>, 8>,
+    pool_level: array<vec4<f32>, 2>,
 }
 
 @group(1) @binding(0) var<uniform> S: Step;
@@ -78,12 +83,31 @@ fn held(w: vec2<i32>) -> vec4<f32> {
 // retail lays the water at the ground's own height (a swamp, a pond, a river's flats) the feet
 // stand at the level, so they wade as deep as the bed is drawn there, shallower than the sea.
 fn wet(at: vec4<f32>, lift: f32) -> f32 {
+    // In a model's water, by its own level.
+    let pool = pool_at(at.xy);
+    if (pool.y > 0.0 && abs(at.z - pool.x) < 3.0) {
+        return clamp((pool.x + 0.05 - at.z) / 0.45, 0.0, 1.0);
+    }
     let w = water_here(at.xy, 0.0);
     var deep = w.level + lift + 0.05 - at.z;
     if (w.inside > 0.0 && at.z > w.level - 0.03) {
         deep = max(deep, min(0.1 + 0.05 * w.inside, 0.4));
     }
     return clamp(deep / 0.45, 0.0, 1.0);
+}
+
+// The model's water at `q`: its level (x) and how far inside its box's edge `q` is, metres (y);
+// y below nought outside them all.
+fn pool_at(q: vec2<f32>) -> vec2<f32> {
+    var best = vec2<f32>(0.0, -1.0);
+    for (var k = 0u; k < min(S.misc.z, 8u); k = k + 1u) {
+        let b = S.pools[k];
+        let inside = min(min(q.x - b.x, q.y - b.y), min(b.z - q.x, b.w - q.y));
+        if (inside > best.y) {
+            best = vec2<f32>(S.pool_level[k / 4u][k % 4u], inside);
+        }
+    }
+    return best;
 }
 
 fn sway(k: i32, count: u32) -> f32 {
@@ -149,8 +173,17 @@ fn step(
     let rel = vec2<f32>(id.xy);
     let q = S.place.xy + (rel + vec2<f32>(0.5)) * CELL;
     let here = water_here(q, 0.0);
+    // A model's water is water to its box's edge; the land's water far under a model's (the sea
+    // under a floating isle) holds its level, so what stirs the one never ripples the other.
+    let pool = pool_at(q);
+    var inside = here.inside;
+    if (pool.y > 0.0) {
+        inside = pool.y;
+    } else if (S.misc.z > 0u && here.level < S.pool_level[0].x - 5.0) {
+        inside = 0.0;
+    }
     // On land the water holds its level.
-    if (here.inside <= 0.0) {
+    if (inside <= 0.0) {
         textureStore(next, texel, vec4<f32>(0.0));
         return;
     }
@@ -163,7 +196,7 @@ fn step(
         }
     }
     // Damped a little, more in the shallows at the very edge, where waves break.
-    let a = S.wave.y + (1.0 - smoothstep(0.0, 0.8, here.inside)) * 0.06;
+    let a = S.wave.y + (1.0 - smoothstep(0.0, 0.8, inside)) * 0.06;
     var h = (now.x * (2.0 - a) - now.y - S.wave.x * pull) / (1.0 + a);
     let count = i32(S.misc.y);
     var shelter = 0.0;

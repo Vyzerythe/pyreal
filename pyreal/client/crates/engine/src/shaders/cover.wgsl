@@ -69,6 +69,86 @@ struct CoverParams {
 // count, the lists, then each disc's x, y and radius.
 @group(1) @binding(15) var<storage, read> cover_clearings: array<u32>;
 
+// The models' ground round the eye (model_ground.rs `grid`): its south-west corner (render
+// space), its cell, metres, and its cells a side; then each cell's height and its terrain type
+// plus one (nought where no model's ground lies), east then north.
+@group(1) @binding(16) var<storage, read> model_ground: array<f32>;
+
+// A model's ground at a place: whether there is one, its height, its terrain type and its slope.
+struct ModelHere {
+    found: bool,
+    z: f32,
+    ty: u32,
+    slope: vec2<f32>,
+}
+
+fn model_cell(c: vec2<i32>, side: i32) -> vec2<f32> {
+    let k = 4u + u32(c.y * side + c.x) * 2u;
+    return vec2<f32>(model_ground[k], model_ground[k + 1u]);
+}
+
+// The models' ground at render-space `p`, if any: the topmost model's ground the grid holds there.
+fn model_here(p: vec2<f32>) -> ModelHere {
+    var out = ModelHere(false, 0.0, 0u, vec2<f32>(0.0));
+    if (arrayLength(&model_ground) < 4u) {
+        return out;
+    }
+    let side = i32(model_ground[3]);
+    let cell = model_ground[2];
+    if (side < 2) {
+        return out;
+    }
+    let q = (p - vec2<f32>(model_ground[0], model_ground[1])) / cell - 0.5;
+    let c = vec2<i32>(floor(q));
+    if (any(c < vec2<i32>(0)) || any(c >= vec2<i32>(side - 1))) {
+        return out;
+    }
+    let f = q - floor(q);
+    let a = model_cell(c, side);
+    let b = model_cell(c + vec2<i32>(1, 0), side);
+    let d = model_cell(c + vec2<i32>(0, 1), side);
+    let e = model_cell(c + vec2<i32>(1, 1), side);
+    // The nearest cell's ground; its height across the cells about it that hold one.
+    let near = select(select(a, b, f.x >= 0.5), select(d, e, f.x >= 0.5), f.y >= 0.5);
+    if (near.y < 0.5) {
+        return out;
+    }
+    out.found = true;
+    out.ty = u32(near.y - 0.5);
+    out.z = near.x;
+    if (min(min(a.y, b.y), min(d.y, e.y)) > 0.5) {
+        out.z = mix(mix(a.x, b.x, f.x), mix(d.x, e.x, f.x), f.y);
+        out.slope = vec2<f32>(mix(b.x - a.x, e.x - d.x, f.y), mix(d.x - a.x, e.x - b.x, f.x)) / cell;
+    }
+    return out;
+}
+
+// The share kept at render-space `p` on a model's ground by the buildings and objects standing on
+// the land cell under it, as on the land: none where the land's grid does not reach.
+fn model_clearing(p: vec2<f32>) -> f32 {
+    let c = vec2<i32>(floor((p - frame.land.xy) / LAND_CELL));
+    if (any(c < vec2<i32>(0)) || any(c >= vec2<i32>(frame.land.zw) - 1)) {
+        return 0.0;
+    }
+    let gap = building_gap(c, p) + (land_noise(p + vec2<f32>(13.1, 5.7), 2.5) - 0.5) * 0.8;
+    return smoothstep(0.3, 3.0, gap) * object_keep(c, p);
+}
+
+// The highest model's ground over a tile `half` metres about `middle`, its middle and corners
+// read; none (a long way down) where none lies there.
+fn model_top(middle: vec2<f32>, half: f32) -> f32 {
+    var top = -1.0e9;
+    for (var i = 0; i < 5; i++) {
+        let o = select(vec2<f32>(f32(i & 1) * 2.0 - 1.0, f32((i >> 1) & 1) * 2.0 - 1.0) * half,
+                       vec2<f32>(0.0), i == 4);
+        let m = model_here(middle + o);
+        if (m.found) {
+            top = max(top, m.z);
+        }
+    }
+    return top;
+}
+
 const DRAWN_SUB: i32 = 12;
 
 // The drawn ground's offset at render-space `p`, on its triangles (cut as their cell is `cut`).
@@ -234,11 +314,14 @@ fn place(@builtin(workgroup_id) wg: vec3<u32>, @builtin(num_workgroups) groups: 
     if (distance(middle, cp.eye.xy) > reach + half * 1.42) {
         return;
     }
-    let at = vec3<f32>(middle, land_height(middle).x + k.height * k.scale_hi * cp.eye.w * 0.5);
+    let lift = k.height * k.scale_hi * cp.eye.w * 0.5;
+    let at = vec3<f32>(middle, land_height(middle).x + lift);
     let bound = half * 1.6 + k.radius * k.scale_hi * max(cp.eye.w, 1.0);
+    // Over a model's ground the tile is seen where that ground is.
+    let raised = vec3<f32>(middle, model_top(middle, half) + lift);
     for (var i = 0u; i < 6u; i++) {
         let pl = cp.planes[i];
-        if (dot(pl.xyz, at) + pl.w < -bound) {
+        if (dot(pl.xyz, at) + pl.w < -bound && dot(pl.xyz, raised) + pl.w < -bound) {
             return;
         }
     }
@@ -251,69 +334,98 @@ fn place(@builtin(workgroup_id) wg: vec3<u32>, @builtin(num_workgroups) groups: 
     if (flat_d > reach) {
         return;
     }
-    // The land about it.
-    let q = (p - frame.land.xy) / LAND_CELL;
-    let c = vec2<i32>(floor(q));
-    if (any(c < vec2<i32>(0)) || any(c >= vec2<i32>(frame.land.zw) - 1)) {
-        return;
-    }
-    let f = q - floor(q);
-    let a = land_vertex(c);
-    let b = land_vertex(c + vec2<i32>(1, 0));
-    let d = land_vertex(c + vec2<i32>(0, 1));
-    let e = land_vertex(c + vec2<i32>(1, 1));
-    let h = cover_hash(gi, k.seed, 4u);
-    // None in the water or at its very edge.
-    let inside = mix(mix(a.inside, b.inside, f.x), mix(d.inside, e.inside, f.x), f.y);
-    if (inside > -1.0 - h * 1.5) {
-        return;
-    }
-    // Bare within a few tens of centimetres of a building's walls and full a few metres out, the
-    // line wandering a little so it never reads as the box.
-    let gap = building_gap(c, p) + (land_noise(p + vec2<f32>(13.1, 5.7), 2.5) - 0.5) * 0.8;
-    let clearing = smoothstep(0.3, 3.0, gap) * object_keep(c, p);
-    let share = mix(mix(grows_on(k, a.word), grows_on(k, b.word), f.x),
-                    mix(grows_on(k, d.word), grows_on(k, e.word), f.x), f.y) * clearing;
-    let bare = sand_bare(vec4<u32>(a.word, b.word, d.word, e.word), f, p);
-    // The edge of what it grows on wanders a little, the same each visit.
-    let wander = (land_noise(p, 7.0) - 0.5) * 0.5 * min(share * 4.0, 1.0);
-    var keep = (share + wander * clearing) * bare;
-    if (keep <= h) {
-        return;
-    }
-    // Bare patches, by how patchily the ground about it grows; the sparse kinds in drifts.
     let w = cover_world(p);
-    let patchy = mix(mix(PATCHY[a.word & LW_TYPE], PATCHY[b.word & LW_TYPE], f.x),
-                     mix(PATCHY[d.word & LW_TYPE], PATCHY[e.word & LW_TYPE], f.x), f.y);
-    keep *= patches(w, patchy);
-    if (s > 1.4) {
-        let o = vec2<f32>(f32(k.seed & 255u), f32((k.seed >> 8u) & 255u)) * 1.37;
-        keep *= 2.0 * smoothstep(0.35, 0.65, world_noise(w + o, 5.0));
+    let h = cover_hash(gi, k.seed, 4u);
+    var share = 0.0;
+    var keep = 0.0;
+    var road = 1.0;
+    var z = 0.0;
+    var slope = vec2<f32>(0.0);
+    // On a model's ground (a floating isle's meadow), as on land of its terrain type: no roads,
+    // buildings or water there.
+    let model = model_here(p);
+    if (model.found) {
+        share = grows_on(k, model.ty) * model_clearing(p);
+        let wander = (land_noise(p, 7.0) - 0.5) * 0.5 * min(share * 4.0, 1.0);
+        keep = share + wander;
+        if (keep <= h) {
+            return;
+        }
+        keep *= patches(w, PATCHY[model.ty]);
+        if (s > 1.4) {
+            let o = vec2<f32>(f32(k.seed & 255u), f32((k.seed >> 8u) & 255u)) * 1.37;
+            keep *= 2.0 * smoothstep(0.35, 0.65, world_noise(w + o, 5.0));
+        } else {
+            keep *= 1.0 - TUFTS_OVER_GRASS * clamp(BLADE_GROWS[model.ty].x, 0.0, 1.0);
+        }
+        if (keep <= h) {
+            return;
+        }
+        z = model.z;
+        slope = model.slope;
     } else {
-        // The dense kinds stand thinner where the grass under them grows.
-        let under = mix(mix(BLADE_GROWS[a.word & LW_TYPE].x, BLADE_GROWS[b.word & LW_TYPE].x, f.x),
-                        mix(BLADE_GROWS[d.word & LW_TYPE].x, BLADE_GROWS[e.word & LW_TYPE].x, f.x), f.y);
-        keep *= 1.0 - TUFTS_OVER_GRASS * clamp(under, 0.0, 1.0);
+        // The land about it.
+        let q = (p - frame.land.xy) / LAND_CELL;
+        let c = vec2<i32>(floor(q));
+        if (any(c < vec2<i32>(0)) || any(c >= vec2<i32>(frame.land.zw) - 1)) {
+            return;
+        }
+        let f = q - floor(q);
+        let a = land_vertex(c);
+        let b = land_vertex(c + vec2<i32>(1, 0));
+        let d = land_vertex(c + vec2<i32>(0, 1));
+        let e = land_vertex(c + vec2<i32>(1, 1));
+        // None in the water or at its very edge.
+        let inside = mix(mix(a.inside, b.inside, f.x), mix(d.inside, e.inside, f.x), f.y);
+        if (inside > -1.0 - h * 1.5) {
+            return;
+        }
+        // Bare within a few tens of centimetres of a building's walls and full a few metres out, the
+        // line wandering a little so it never reads as the box.
+        let gap = building_gap(c, p) + (land_noise(p + vec2<f32>(13.1, 5.7), 2.5) - 0.5) * 0.8;
+        let clearing = smoothstep(0.3, 3.0, gap) * object_keep(c, p);
+        share = mix(mix(grows_on(k, a.word), grows_on(k, b.word), f.x),
+                        mix(grows_on(k, d.word), grows_on(k, e.word), f.x), f.y) * clearing;
+        let bare = sand_bare(vec4<u32>(a.word, b.word, d.word, e.word), f, p);
+        // The edge of what it grows on wanders a little, the same each visit.
+        let wander = (land_noise(p, 7.0) - 0.5) * 0.5 * min(share * 4.0, 1.0);
+        keep = (share + wander * clearing) * bare;
+        if (keep <= h) {
+            return;
+        }
+        // Bare patches, by how patchily the ground about it grows; the sparse kinds in drifts.
+        let patchy = mix(mix(PATCHY[a.word & LW_TYPE], PATCHY[b.word & LW_TYPE], f.x),
+                         mix(PATCHY[d.word & LW_TYPE], PATCHY[e.word & LW_TYPE], f.x), f.y);
+        keep *= patches(w, patchy);
+        if (s > 1.4) {
+            let o = vec2<f32>(f32(k.seed & 255u), f32((k.seed >> 8u) & 255u)) * 1.37;
+            keep *= 2.0 * smoothstep(0.35, 0.65, world_noise(w + o, 5.0));
+        } else {
+            // The dense kinds stand thinner where the grass under them grows.
+            let under = mix(mix(BLADE_GROWS[a.word & LW_TYPE].x, BLADE_GROWS[b.word & LW_TYPE].x, f.x),
+                            mix(BLADE_GROWS[d.word & LW_TYPE].x, BLADE_GROWS[e.word & LW_TYPE].x, f.x), f.y);
+            keep *= 1.0 - TUFTS_OVER_GRASS * clamp(under, 0.0, 1.0);
+        }
+        // Thinning in toward a road as the ground draws it.
+        let roads = on_road(a.word) | (on_road(b.word) << 1u) | (on_road(e.word) << 2u) | (on_road(d.word) << 3u);
+        road = road_keep(roads, f, p);
+        keep *= road;
+        if (keep <= h) {
+            return;
+        }
+        let cut = (a.word & LW_SW_TO_NE) != 0u;
+        let hs = vec4<f32>(a.height, b.height, d.height, e.height);
+        // On Landscape Smoothing's drawn ground, at its height and slope.
+        z = on_triangles(cut, hs, f) + drawn_offset(p, cut);
+        // The ground's slope on its triangle.
+        let ex = on_triangles(cut, hs, clamp(f + vec2<f32>(0.02, 0.0), vec2<f32>(0.0), vec2<f32>(1.0)))
+            - on_triangles(cut, hs, clamp(f - vec2<f32>(0.02, 0.0), vec2<f32>(0.0), vec2<f32>(1.0)))
+            + drawn_offset(p + vec2<f32>(0.48, 0.0), cut) - drawn_offset(p - vec2<f32>(0.48, 0.0), cut);
+        let ny = on_triangles(cut, hs, clamp(f + vec2<f32>(0.0, 0.02), vec2<f32>(0.0), vec2<f32>(1.0)))
+            - on_triangles(cut, hs, clamp(f - vec2<f32>(0.0, 0.02), vec2<f32>(0.0), vec2<f32>(1.0)))
+            + drawn_offset(p + vec2<f32>(0.0, 0.48), cut) - drawn_offset(p - vec2<f32>(0.0, 0.48), cut);
+        slope = vec2<f32>(ex, ny) / (0.04 * LAND_CELL);
     }
-    // Thinning in toward a road as the ground draws it.
-    let roads = on_road(a.word) | (on_road(b.word) << 1u) | (on_road(e.word) << 2u) | (on_road(d.word) << 3u);
-    let road = road_keep(roads, f, p);
-    keep *= road;
-    if (keep <= h) {
-        return;
-    }
-    let cut = (a.word & LW_SW_TO_NE) != 0u;
-    let hs = vec4<f32>(a.height, b.height, d.height, e.height);
-    // On Landscape Smoothing's drawn ground, at its height and slope.
-    let z = on_triangles(cut, hs, f) + drawn_offset(p, cut);
-    // The ground's slope on its triangle.
-    let ex = on_triangles(cut, hs, clamp(f + vec2<f32>(0.02, 0.0), vec2<f32>(0.0), vec2<f32>(1.0)))
-        - on_triangles(cut, hs, clamp(f - vec2<f32>(0.02, 0.0), vec2<f32>(0.0), vec2<f32>(1.0)))
-        + drawn_offset(p + vec2<f32>(0.48, 0.0), cut) - drawn_offset(p - vec2<f32>(0.48, 0.0), cut);
-    let ny = on_triangles(cut, hs, clamp(f + vec2<f32>(0.0, 0.02), vec2<f32>(0.0), vec2<f32>(1.0)))
-        - on_triangles(cut, hs, clamp(f - vec2<f32>(0.0, 0.02), vec2<f32>(0.0), vec2<f32>(1.0)))
-        + drawn_offset(p + vec2<f32>(0.0, 0.48), cut) - drawn_offset(p - vec2<f32>(0.0, 0.48), cut);
-    let slope = vec2<f32>(ex, ny) / (0.04 * LAND_CELL);
     // Thinning over the last twelve degrees before the steepest it grows on.
     let steep = acos(clamp(k.steepest, -1.0, 1.0));
     keep *= 1.0 - smoothstep(steep - 0.21, steep, acos(inverseSqrt(1.0 + dot(slope, slope))));
@@ -364,9 +476,11 @@ fn place(@builtin(workgroup_id) wg: vec3<u32>, @builtin(num_workgroups) groups: 
         }
     }
     let turn = cover_hash(gi, k.seed, 3u) * 6.2831853;
-    grow(k, kind, level, CoverPlant(vec4<f32>(foot, scale), turn, kind, level, code));
+    // On a model's ground its terrain type rides over the crossfade's byte, for its tint.
+    let ground = select(0u, (model.ty + 1u) << 8u, model.found);
+    grow(k, kind, level, CoverPlant(vec4<f32>(foot, scale), turn, kind, level, code | ground));
     if (next < 4u) {
-        grow(k, kind, next, CoverPlant(vec4<f32>(foot, scale), turn, kind, next, code | 0x80u));
+        grow(k, kind, next, CoverPlant(vec4<f32>(foot, scale), turn, kind, next, code | 0x80u | ground));
     }
 }
 

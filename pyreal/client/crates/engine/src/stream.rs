@@ -33,6 +33,9 @@
 //!   drawn when it comes); the far trees follow over the next frames.
 //!   With [`Stream::staged`] set (portal space covers the screen), the jump is placed a step at a
 //!   time instead, nearest block first, and drawn once the whole square is in.
+//! - The far landmarks ([`crate::landmarks`]) are gathered per block out to the far terrain's
+//!   reach, placed when their block is in range and outside the placed square, judged again when
+//!   the square moves, and taken out when their block leaves or its own statics are placed.
 
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
@@ -47,6 +50,7 @@ use pyreal_primitives::DataId;
 use crate::evict::{Budget, PoolUse};
 use crate::far::FarField;
 use crate::land::LandField;
+use crate::landmarks::{Landmark, Rule};
 use crate::world::{self, Area, AssetLoader, BlockPlan, PlacedGround, Planner, Prefetch, Region};
 use crate::Engine;
 
@@ -67,6 +71,8 @@ const SCENERY_RUN: usize = 48;
 const STEP_MS: f32 = 2.0;
 /// Far blocks' trees asked of the planners at once, nearest first; more as they come back.
 const TREE_JOBS: usize = 64;
+/// Far blocks' landmarks asked of the planners at once, nearest first.
+const MARK_JOBS: usize = 256;
 /// Blocks a second the eye flies at before the square is placed ahead of it.
 const LEAD_SPEED: f32 = 1.5;
 /// Metres a second past which the eye jumped rather than flew.
@@ -95,6 +101,9 @@ pub struct StreamStats {
     pub blocks_placed: u64,
     pub blocks_removed: u64,
     pub tree_blocks: usize,
+    /// Far landmarks drawn, and the far blocks holding them.
+    pub landmarks: usize,
+    pub landmark_blocks: usize,
     /// The last full load and the last switch, ms.
     pub full_load_ms: f64,
     pub switch_ms: f64,
@@ -142,6 +151,8 @@ enum Job {
     Block(u64, Block, bool),
     /// A far block's trees, their feet on the far terrain's levels about it.
     Trees(u64, Block, std::ops::RangeInclusive<u32>),
+    /// A far block's landmarks under the rule.
+    Marks(u64, Block, Rule),
     Far(u64, Area, Block, i32),
     Land(u64, Vec<crate::land::BlockLand>, Block, usize, Vec2, Block),
 }
@@ -149,6 +160,7 @@ enum Job {
 enum Done {
     Block(u64, Box<BlockPlan>),
     Trees(u64, Block, Vec<(DataId, Affine3A)>),
+    Marks(u64, Block, Vec<Landmark>),
     /// A far field round a block, planned in render space round the origin block given.
     Far(u64, Block, u16, Box<FarField>),
     Land(u64, Block, Box<LandField>),
@@ -272,6 +284,9 @@ fn work(
     let mut pins: Arc<Vec<pyreal_terrain::land::drawn::Pin>> = Arc::default();
     // ORDER-OK: a memo, looked up only.
     let mut seen = HashSet::new();
+    // ORDER-OK: a memo, looked up only.
+    let mut sizes = HashMap::new();
+    let mut scenery: Option<crate::landmarks::Scenery> = None;
     loop {
         let job = {
             let Ok(mut q) = queues.0.lock() else {
@@ -313,6 +328,14 @@ fn work(
             Job::Trees(g, b, levels) => {
                 Done::Trees(g, b, planner.far_trees(store, region, b, levels))
             }
+            Job::Marks(g, b, rule) => {
+                let scenery = scenery.get_or_insert_with(|| crate::landmarks::Scenery::of(store));
+                Done::Marks(
+                    g,
+                    b,
+                    crate::landmarks::gather(store, b, rule, scenery, &mut sizes),
+                )
+            }
             Job::Far(g, area, centre, radius) => {
                 let mut field = world::far_field_round(store, region, area, centre, radius);
                 field.smooth = smoothing > 0;
@@ -352,6 +375,14 @@ struct Trees {
     instances: Vec<u32>,
 }
 
+/// One far block's landmarks: each one's instances while it is drawn, and the centre block they
+/// were judged for.
+#[derive(Debug)]
+struct Marks {
+    placed: Vec<Option<Vec<u32>>>,
+    judged: Block,
+}
+
 /// A block being placed, a step at a time.
 struct Loading {
     block: Block,
@@ -389,6 +420,9 @@ pub struct Stream {
     /// Blocks of exact land each way round the centre, and of far terrain.
     pub radius: i32,
     pub far: i32,
+    /// Which far statics are drawn past the square ([`crate::landmarks`]); set before the first
+    /// update.
+    pub landmarks: Rule,
     /// Milliseconds of placing a frame.
     pub budget_ms: f64,
     /// Whether a jump is placed within the budget over several frames rather than at once.
@@ -409,6 +443,14 @@ pub struct Stream {
     tree_plans: HashMap<Block, Vec<(DataId, Affine3A)>>,
     asked: HashSet<Block>,
     asked_trees: HashSet<Block>,
+    /// The far blocks' landmarks drawn, those planned (with any), the blocks answered (with or
+    /// without), those asked for, and the centre they are being asked for round with the next
+    /// ring to ask.
+    marks: HashMap<Block, Marks>,
+    mark_plans: HashMap<Block, Arc<Vec<Landmark>>>,
+    marks_known: HashSet<Block>,
+    asked_marks: HashSet<Block>,
+    marks_scan: Option<(Block, i32)>,
     loading: Option<Loading>,
     /// A far field come back and not yet drawn, the one asked for and not back, and the block the
     /// drawn far terrain was made round.
@@ -446,6 +488,19 @@ impl std::fmt::Debug for Stream {
     }
 }
 
+/// How far from the eye a tree of a square of `radius` blocks, with far terrain to `far`, is its
+/// card, as the far rings draw it: short of the square's edge; 0 (nowhere) with no far trees.
+#[must_use]
+pub fn card_edge(radius: i32, far: i32, pack: bool) -> f32 {
+    #[allow(clippy::cast_precision_loss)]
+    let edge = radius as f32 * 192.0 - MARGIN - CARD_SLACK;
+    if crate::world::far_tree_rings(radius, far) > 0 && pack {
+        edge.max(0.0)
+    } else {
+        0.0
+    }
+}
+
 fn block_id((x, y): Block) -> u16 {
     u16::try_from(((x & 0xFF) << 8) | (y & 0xFF)).unwrap_or(0)
 }
@@ -475,6 +530,7 @@ impl Stream {
             region,
             radius,
             far,
+            landmarks: Rule::default(),
             budget_ms: 3.0,
             staged: false,
             jump_started: None,
@@ -488,6 +544,11 @@ impl Stream {
             tree_plans: HashMap::new(),
             asked: HashSet::new(),
             asked_trees: HashSet::new(),
+            marks: HashMap::new(),
+            mark_plans: HashMap::new(),
+            marks_known: HashSet::new(),
+            asked_marks: HashSet::new(),
+            marks_scan: None,
             loading: None,
             far_field: None,
             far_asked: None,
@@ -584,6 +645,15 @@ impl Stream {
         self.trees.keys().copied()
     }
 
+    /// The far blocks with landmarks placed, and how many of them each draws (a card with no pack
+    /// draws nothing).
+    pub fn landmark_blocks(&self) -> impl Iterator<Item = (Block, usize)> + '_ {
+        self.marks.iter().map(|(b, m)| {
+            let drawn = m.placed.iter().flatten().filter(|i| !i.is_empty()).count();
+            (*b, drawn)
+        })
+    }
+
     /// Render space as an [`Area`]: its centre is the origin block.
     #[must_use]
     pub fn area(&self) -> Area {
@@ -634,6 +704,11 @@ impl Stream {
         self.tree_plans.clear();
         self.asked.clear();
         self.asked_trees.clear();
+        self.marks.clear();
+        self.mark_plans.clear();
+        self.marks_known.clear();
+        self.asked_marks.clear();
+        self.marks_scan = None;
         self.loading = None;
         self.far_field = None;
         self.far_asked = None;
@@ -708,15 +783,8 @@ impl Stream {
         }
         self.ask_land();
         self.ask_trees(loader);
-        // Short of the square's edge every tree is its card, as the far rings draw it.
-        let rings = crate::world::far_tree_rings(self.radius, self.far);
-        #[allow(clippy::cast_precision_loss)]
-        let edge = self.radius as f32 * 192.0 - MARGIN - CARD_SLACK;
-        engine.renderer.card_edge = if rings > 0 && loader.pack().is_some() {
-            edge.max(0.0)
-        } else {
-            0.0
-        };
+        self.ask_marks();
+        engine.renderer.card_edge = card_edge(self.radius, self.far, loader.pack().is_some());
         self.note_dressing(loader);
         // Placing, within the budget: more of it as the eye nears the drawn square's edge, where
         // the square would be loaded again at once.
@@ -753,6 +821,8 @@ impl Stream {
                 .count()
         });
         self.stats.tree_blocks = self.trees.len();
+        self.stats.landmark_blocks = self.marks.len();
+        self.stats.landmarks = self.landmark_blocks().map(|(_, n)| n).sum();
         self.stats.trees_asked = self.asked_trees.len();
         self.stats.trees_planned = self.tree_plans.len();
         self.stats.asked = self
@@ -773,7 +843,11 @@ impl Stream {
     /// Whether nothing is left to place round the eye: the square settled and the far trees in.
     #[must_use]
     pub fn idle(&self) -> bool {
-        self.settled() && self.asked_trees.is_empty() && self.tree_run.is_none()
+        self.settled()
+            && self.asked_trees.is_empty()
+            && self.tree_run.is_none()
+            && self.asked_marks.is_empty()
+            && self.marks_due().is_none()
     }
 
     /// [`Self::update`], then waits on the workers and places everything wanted, the far trees
@@ -812,6 +886,7 @@ impl Stream {
                     self.asked_trees.remove(&b);
                     self.tree_plans.insert(b, s);
                 }
+                Done::Marks(g, b, m) if g == self.generation => self.take_marks(b, m),
                 Done::Far(g, c, from, mut f)
                     if g == self.generation && self.far_asked == Some(c) =>
                 {
@@ -858,7 +933,7 @@ impl Stream {
             self.target = None;
         } else {
             if chebyshev(want, self.origin) > REBASE {
-                self.rebase(engine, loader, want);
+                self.rebase(engine, want);
                 moved = true;
             }
             self.target = Some(want);
@@ -897,11 +972,12 @@ impl Stream {
             .copied()
             .filter(|b| !wanted(self, *b))
             .collect();
-        for b in gone {
+        for &b in &gone {
             if let Some(n) = self.near.remove(&b) {
                 self.unplace(engine, loader, b, n);
             }
         }
+        self.restore_marks(engine, loader, &gone, centre);
         moved
     }
 
@@ -1043,7 +1119,7 @@ impl Stream {
                 self.place_far(engine, loader, c);
                 return true;
             }
-            return self.step_trees(engine, loader);
+            return self.step_marks(engine, loader) || self.step_trees(engine, loader);
         };
         // The next block of the wanted square, nearest the eye first.
         let next = self
@@ -1068,7 +1144,7 @@ impl Stream {
             .into_iter()
             .any(|b| !self.near.contains_key(&b));
         if missing {
-            return self.step_trees(engine, loader);
+            return self.step_marks(engine, loader) || self.step_trees(engine, loader);
         }
         // The whole square is placed: its land field, then the switch.
         if self.ask_land() {
@@ -1078,7 +1154,7 @@ impl Stream {
             self.switch(engine, loader, target);
             return true;
         }
-        self.step_trees(engine, loader)
+        self.step_marks(engine, loader) || self.step_trees(engine, loader)
     }
 
     /// Asks for the wanted square's land field once every block of it is planned, so it is made
@@ -1171,7 +1247,6 @@ impl Stream {
                         &self.store,
                         &l.plan,
                         origin,
-                        &l.near.rooms,
                         to..to + 1,
                     );
                     to += 1;
@@ -1222,6 +1297,8 @@ impl Stream {
                         }
                     }
                     self.near.insert(l.block, l.near);
+                    // Its own statics take the place of its landmarks.
+                    self.drop_marks(engine, l.block);
                     return;
                 }
             }
@@ -1268,7 +1345,7 @@ impl Stream {
         if let Some(g) = near.ground.as_ref() {
             g.free(engine);
         }
-        let boxes = world::remove_rooms(engine, loader, &near.rooms);
+        let boxes = world::remove_rooms(engine, &near.rooms);
         let runs: Vec<(u32, u32)> = near
             .objects
             .iter()
@@ -1281,6 +1358,8 @@ impl Stream {
             engine.flames.placed.retain(|f| !mine(f.object));
             engine.flames.hearths.retain(|f| !mine(f.object));
             engine.particles.hosts.retain(|h| !mine(h.object));
+            engine.model_water.retain(|w| !mine(w.object));
+            engine.model_ground.retain(|t| !mine(t.object));
         }
         self.recut_round(engine, loader, b, &boxes);
         self.stats.blocks_removed += 1;
@@ -1297,13 +1376,15 @@ impl Stream {
             .copied()
             .filter(|b| !self.within(*b, target))
             .collect();
-        for b in gone {
+        for &b in &gone {
             if let Some(n) = self.near.remove(&b) {
                 self.unplace(engine, loader, b, n);
             }
             self.plans.remove(&b);
             self.asked.remove(&b);
         }
+        // The blocks left behind draw their landmarks in the same frame.
+        self.restore_marks(engine, loader, &gone, target);
         for n in self.near.values_mut() {
             if n.ground_instance.is_none() {
                 if let Some(g) = n.ground.as_ref() {
@@ -1509,6 +1590,167 @@ impl Stream {
         }
     }
 
+    /// Takes in far block `b`'s landmarks, come back from a planner.
+    fn take_marks(&mut self, b: Block, marks: Vec<Landmark>) {
+        self.asked_marks.remove(&b);
+        self.marks_known.insert(b);
+        if !marks.is_empty() {
+            self.mark_plans.insert(b, Arc::new(marks));
+        }
+    }
+
+    /// The far landmarks wanted round the drawn square asked for, nearest block first; those far
+    /// past it forgotten.
+    fn ask_marks(&mut self) {
+        let Some(c) = self.centre else {
+            return;
+        };
+        if self.landmarks == Rule::Off || self.far <= self.radius {
+            return;
+        }
+        let far = self.far;
+        let from = match self.marks_scan {
+            Some((at, ring)) if at == c => ring,
+            _ => {
+                self.marks_known.retain(|b| chebyshev(*b, c) <= far + 1);
+                self.mark_plans.retain(|b, _| chebyshev(*b, c) <= far + 1);
+                0
+            }
+        };
+        // Ring by ring outward, stopping once enough are asked for.
+        for d in from..=far {
+            if self.asked_marks.len() >= MARK_JOBS {
+                self.marks_scan = Some((c, d));
+                return;
+            }
+            let ring = (-d..=d).flat_map(|i| {
+                [
+                    (c.0 + i, c.1 - d),
+                    (c.0 + i, c.1 + d),
+                    (c.0 - d, c.1 + i),
+                    (c.0 + d, c.1 + i),
+                ]
+            });
+            for b in ring {
+                if in_world(b) && !self.marks_known.contains(&b) && self.asked_marks.insert(b) {
+                    self.workers
+                        .ask(Job::Marks(self.generation, b, self.landmarks), false);
+                }
+            }
+        }
+        self.marks_scan = Some((c, far + 1));
+    }
+
+    /// Whether far block `b`'s landmarks are drawn round centre `c`: in the far terrain's reach,
+    /// its own statics not placed (they are kept while those are being placed).
+    fn keeps_marks(&self, b: Block, c: Block) -> bool {
+        chebyshev(b, c) <= self.far && !self.near.contains_key(&b)
+    }
+
+    /// The next far block whose landmarks are to be placed, taken out or judged again.
+    fn marks_due(&self) -> Option<Block> {
+        let c = self.centre?;
+        let stale = self.marks.keys().find(|b| !self.keeps_marks(**b, c));
+        let judge = || {
+            self.marks
+                .iter()
+                .find(|(_, m)| m.judged != c)
+                .map(|(b, _)| b)
+        };
+        let new = || {
+            self.mark_plans
+                .keys()
+                .filter(|b| {
+                    !self.marks.contains_key(b)
+                        && self.keeps_marks(**b, c)
+                        && self.loading.as_ref().is_none_or(|l| l.block != **b)
+                })
+                .min_by_key(|b| (chebyshev(**b, c), b.0, b.1))
+        };
+        stale.or_else(judge).or_else(new).copied()
+    }
+
+    /// One far block's landmarks placed, taken out or judged again; whether there was one.
+    fn step_marks(&mut self, engine: &mut Engine, loader: &mut AssetLoader) -> bool {
+        let (Some(c), Some(b)) = (self.centre, self.marks_due()) else {
+            return false;
+        };
+        self.stats.step = ("landmarks", b);
+        if self.keeps_marks(b, c) {
+            self.judge_marks(engine, loader, b, c);
+        } else {
+            self.drop_marks(engine, b);
+        }
+        true
+    }
+
+    /// Far block `b`'s landmarks drawn as the square round `c` sees them: each placed within its
+    /// reach of `c`'s middle and taken out past it.
+    fn judge_marks(&mut self, engine: &mut Engine, loader: &mut AssetLoader, b: Block, c: Block) {
+        let Some(plan) = self.mark_plans.get(&b).map(Arc::clone) else {
+            self.drop_marks(engine, b);
+            return;
+        };
+        let origin = self.block_origin(b);
+        let middle = self.block_origin(c).truncate() + Vec2::splat(96.0);
+        let far = self.far;
+        let trees = crate::landmarks::tree_reach(self.radius, far);
+        let marks = self.marks.entry(b).or_insert_with(|| Marks {
+            placed: vec![None; plan.len()],
+            judged: c,
+        });
+        marks.judged = c;
+        for (m, placed) in plan.iter().zip(marks.placed.iter_mut()) {
+            let at = origin.truncate() + m.at.translation.truncate();
+            let seen = crate::landmarks::seen(m, at.distance(middle), far, trees);
+            match (seen, placed.is_some()) {
+                (true, false) => {
+                    *placed = Some(world::place_landmark(
+                        engine,
+                        loader,
+                        &self.store,
+                        b,
+                        origin,
+                        m,
+                    ));
+                }
+                (false, true) => {
+                    for i in placed.take().unwrap_or_default() {
+                        engine.scene.remove_instance(i);
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+
+    /// Takes far block `b`'s landmarks out.
+    fn drop_marks(&mut self, engine: &mut Engine, b: Block) {
+        if let Some(m) = self.marks.remove(&b) {
+            for i in m.placed.into_iter().flatten().flatten() {
+                engine.scene.remove_instance(i);
+            }
+        }
+    }
+
+    /// The landmarks of `blocks`, just taken out of the square, drawn again at once round `c`.
+    fn restore_marks(
+        &mut self,
+        engine: &mut Engine,
+        loader: &mut AssetLoader,
+        blocks: &[Block],
+        c: Block,
+    ) {
+        if self.landmarks == Rule::Off {
+            return;
+        }
+        for &b in blocks {
+            if self.mark_plans.contains_key(&b) && chebyshev(b, c) <= self.far {
+                self.judge_marks(engine, loader, b, c);
+            }
+        }
+    }
+
     /// Starts a jump to the square round `viewer`: the world cleared and every block asked for,
     /// to be placed within the budget and drawn when the whole square is in.
     fn begin_jump(&mut self, engine: &mut Engine, loader: &mut AssetLoader, viewer: Block) {
@@ -1623,7 +1865,7 @@ impl Stream {
                 near.ground_instance = engine.scene.add_instance(g.instance()).ok();
             }
             let first = loader.object_mark();
-            world::place_statics(engine, loader, &self.store, p, origin, &near.rooms);
+            world::place_statics(engine, loader, &self.store, p, origin);
             world::place_scenery(engine, loader, &self.store, p, origin, 0..p.scenery.len());
             near.instances.extend(loader.take_placed());
             // Its rooms' numbers came with every block's rooms; its own follow here.
@@ -1662,7 +1904,7 @@ impl Stream {
     }
 
     /// Moves render space's origin to block `to`: everything placed moves the other way.
-    fn rebase(&mut self, engine: &mut Engine, loader: &mut AssetLoader, to: Block) {
+    fn rebase(&mut self, engine: &mut Engine, to: Block) {
         #[allow(clippy::cast_precision_loss)]
         let delta = Vec3::new(
             ((self.origin.0 - to.0) * 192) as f32,
@@ -1670,7 +1912,7 @@ impl Stream {
             0.0,
         );
         self.origin = to;
-        engine.translate(loader, delta);
+        engine.translate(delta);
         for n in self.near.values_mut() {
             if let Some(g) = n.ground.as_mut() {
                 g.translate(delta);

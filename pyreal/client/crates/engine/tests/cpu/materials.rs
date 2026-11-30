@@ -129,6 +129,60 @@ fn the_dat_flags_become_material_flags() {
     assert!((lamp.emissive - 0.6).abs() < 1e-6);
 }
 
+/// A pack material's glow lights its surface by day and night as the dat's luminosity does,
+/// the brighter of the two; its night glow, a lit window's, is the shaders' to show by night.
+#[test]
+fn a_pack_glow_is_a_luminosity_and_a_night_glow_is_flagged_for_the_night() {
+    let kinds = KindTable::default();
+    let with = |glow: Option<f32>, night_glow: Option<f32>, luminosity: f32| {
+        let mut s = surface(IMAGE | TRANSLUCENT);
+        s.luminosity = luminosity;
+        let mut maps = PackMaps::default();
+        maps.matter.glow = glow;
+        maps.matter.night_glow = night_glow;
+        describe_surface(&s, false, None, &kinds, maps)
+    };
+    let lamp = with(Some(1.5), None, 0.4);
+    assert_eq!(
+        lamp.flags & (flags::LUMINOUS | flags::NIGHT_GLOW),
+        flags::LUMINOUS
+    );
+    assert!((lamp.emissive - 1.5).abs() < 1e-6);
+    assert!((with(Some(0.2), None, 0.4).emissive - 0.4).abs() < 1e-6);
+    let window = with(None, Some(2.0), 0.0);
+    assert_eq!(
+        window.flags & (flags::LUMINOUS | flags::NIGHT_GLOW),
+        flags::NIGHT_GLOW
+    );
+    assert!((window.emissive - 2.0).abs() < 1e-6);
+    assert_eq!(MaterialRecord::new(&window, |_| Some(0)).emissive[0], 2.0);
+    assert_eq!(
+        with(None, None, 0.0).flags & (flags::LUMINOUS | flags::NIGHT_GLOW),
+        0
+    );
+}
+
+/// A model's surface the pack names as water ground is drawn as water in the basins' pass, running
+/// water as a stream, its type in the record's views word; a ground that is not water changes nothing.
+#[test]
+fn a_water_ground_makes_a_models_surface_water() {
+    let kinds = KindTable::default();
+    let with = |ground: Option<u8>| {
+        let mut maps = PackMaps::default();
+        maps.matter.ground = ground;
+        describe_surface(&surface(IMAGE), false, None, &kinds, maps)
+    };
+    let both = flags::POOL | flags::BODY | flags::STREAM;
+    let pond = with(Some(17));
+    assert_eq!(pond.flags & both, flags::POOL | flags::BODY);
+    assert_eq!(pipeline_for(pond.flags, Sides::One), PipelineKind::Pool);
+    assert_eq!(MaterialRecord::new(&pond, |_| Some(0)).pad, 17);
+    assert_eq!(with(Some(16)).flags & both, both);
+    assert_eq!(with(Some(3)).flags & both, 0);
+    assert_eq!(MaterialRecord::new(&with(Some(3)), |_| Some(0)).pad, 0);
+    assert_eq!(with(None).flags & both, 0);
+}
+
 /// Each pack map is optional and only adds: a surface can have any mix of them, and the flags say
 /// which exist.
 #[test]

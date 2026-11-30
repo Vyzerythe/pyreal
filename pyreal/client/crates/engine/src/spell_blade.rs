@@ -73,6 +73,7 @@ mod tests {
             brighten: 1.0,
             face: None,
             projected: None,
+            water: None,
         };
         polish(&mut d);
         assert_eq!(

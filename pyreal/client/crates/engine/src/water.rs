@@ -982,7 +982,19 @@ const DROPS: f32 = 6.0;
 const DROP_DEPTH: f32 = 0.008;
 const RAIN_PATCH: f32 = 0.4;
 /// One step's constants and the stride they are laid at.
-pub const STEP_BYTES: usize = 64 + SIM_BODIES * 4 + 2 * SIM_BODIES * 16;
+pub const STEP_BYTES: usize = 64 + SIM_BODIES * 4 + 2 * SIM_BODIES * 16 + SIM_POOLS * 20;
+/// The most models' waters a step takes for water ([`ModelWater`]).
+pub const SIM_POOLS: usize = 8;
+
+/// A model's water the pack names as water ground: the box its level surface spans, its level
+/// (render space) and the object it belongs to. The simulation takes it for water ([`Sim::plan`]).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct ModelWater {
+    pub object: u32,
+    pub min: Vec2,
+    pub max: Vec2,
+    pub level: f32,
+}
 pub const STEP_STRIDE: u64 = 512;
 
 /// The simulation's state between frames: where its square lies, the clock it has stepped to,
@@ -1013,8 +1025,9 @@ fn cell_of(m: f32) -> i64 {
 impl Sim {
     /// Plans the frame at `clock` seconds: the eye at `eye`, the bodies at `bodies` (their feet;
     /// the nearest the eye stir it) with the waves lifting the water `lifts` over its level where
-    /// each stands, `rain` from 0 to 1. A fixed rate of steps by the clock, a few at most; a held
-    /// clock holds the water still, and a clock run back starts it calm.
+    /// each stands, `rain` from 0 to 1, and the models' waters `pools` (the nearest the square's
+    /// middle taken for water at their own levels). A fixed rate of steps by the clock, a few at
+    /// most; a held clock holds the water still, and a clock run back starts it calm.
     #[must_use]
     pub fn plan(
         &mut self,
@@ -1023,6 +1036,7 @@ impl Sim {
         bodies: &[Vec3],
         lifts: &[f32],
         rain: f32,
+        pools: &[ModelWater],
     ) -> SimPlan {
         if self.clock.is_some_and(|c| clock < c) {
             *self = Self::default();
@@ -1078,6 +1092,13 @@ impl Sim {
                 })
             })
             .collect();
+        // The models' waters the square reaches, nearest its middle first.
+        let reach = SIM_SIDE as f32 * SIM_CELL * 0.5;
+        let gap = |p: &ModelWater| (center.clamp(p.min, p.max) - center).length();
+        let mut near_pools: Vec<ModelWater> =
+            pools.iter().filter(|p| gap(p) < reach).copied().collect();
+        near_pools.sort_by(|a, b| gap(a).total_cmp(&gap(b)));
+        near_pools.truncate(SIM_POOLS);
         let rain = rain.clamp(0.0, 1.0);
         #[allow(clippy::cast_possible_truncation)]
         let chance = (DROPS * rain * RAIN_PATCH * RAIN_PATCH * SIM_STEP as f32).min(1.0);
@@ -1115,7 +1136,7 @@ impl Sim {
                 c.extend(v.to_le_bytes());
             }
             #[allow(clippy::cast_possible_truncation)]
-            for v in [self.count, world.len() as u32, 0, 0] {
+            for v in [self.count, world.len() as u32, near_pools.len() as u32, 0] {
                 c.extend(v.to_le_bytes());
             }
             for i in 0..SIM_BODIES {
@@ -1134,6 +1155,17 @@ impl Sim {
                         c.extend(v.to_le_bytes());
                     }
                 }
+            }
+            for i in 0..SIM_POOLS {
+                let b = near_pools
+                    .get(i)
+                    .map_or([0.0; 4], |p| [p.min.x, p.min.y, p.max.x, p.max.y]);
+                for v in b {
+                    c.extend(v.to_le_bytes());
+                }
+            }
+            for i in 0..SIM_POOLS {
+                c.extend(near_pools.get(i).map_or(0.0, |p| p.level).to_le_bytes());
             }
             out.push(c);
             self.count = self.count.wrapping_add(1);
@@ -1705,6 +1737,7 @@ impl WaterGpu {
         lifts: &[f32],
         rain: f32,
         simulate: bool,
+        pools: &[ModelWater],
     ) -> usize {
         let mut near: Vec<Vec3> = bodies.to_vec();
         near.sort_by(|a, b| a.distance(eye).total_cmp(&b.distance(eye)));
@@ -1718,7 +1751,7 @@ impl WaterGpu {
         if !simulate {
             return 0;
         }
-        let plan = self.sim.plan(clock, eye, bodies, lifts, rain);
+        let plan = self.sim.plan(clock, eye, bodies, lifts, rain, pools);
         for (k, s) in plan.steps.iter().enumerate() {
             gpu.queue
                 .write_buffer(&self.steps, k as u64 * STEP_STRIDE, s);

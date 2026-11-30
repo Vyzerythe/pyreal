@@ -183,6 +183,8 @@ impl Engine {
                 jets: &[],
                 bodies: &[],
                 body_water: &[],
+                model_water: &[],
+                model_ground: (0, &[]),
                 umbrae: &[],
                 clearings: &[],
                 particles: None,

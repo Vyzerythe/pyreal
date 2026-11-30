@@ -184,12 +184,12 @@ fn the_ripples_step_with_the_clock_and_follow_the_nearest_body() {
     let mut sim = Sim::default();
     let eye = Vec3::new(0.0, -5.0, 3.0);
     let body = [Vec3::new(4.0, 3.0, 0.0)];
-    assert!(sim.plan(100.0, eye, &body, &[], 0.0).steps.is_empty());
-    let two = sim.plan(100.0 + 2.0 * SIM_STEP + 1e-6, eye, &body, &[], 0.0);
+    assert!(sim.plan(100.0, eye, &body, &[], 0.0, &[]).steps.is_empty());
+    let two = sim.plan(100.0 + 2.0 * SIM_STEP + 1e-6, eye, &body, &[], 0.0, &[]);
     assert_eq!(two.steps.len(), 2);
-    let held = sim.plan(100.0 + 2.0 * SIM_STEP + 1e-6, eye, &body, &[], 0.0);
+    let held = sim.plan(100.0 + 2.0 * SIM_STEP + 1e-6, eye, &body, &[], 0.0, &[]);
     assert!(held.steps.is_empty());
-    let plan = sim.plan(110.0, eye, &body, &[], 0.0);
+    let plan = sim.plan(110.0, eye, &body, &[], 0.0, &[]);
     assert_eq!(plan.steps.len(), SIM_MOST_STEPS);
     let [x0, y0, side] = plan.area;
     assert!(
@@ -197,6 +197,45 @@ fn the_ripples_step_with_the_clock_and_follow_the_nearest_body() {
         "{:?}",
         plan.area
     );
+}
+
+/// A model's water the square reaches rides in each step, its box and level after the bodies; one
+/// far off does not.
+#[test]
+fn the_ripples_take_a_models_water_near_them() {
+    use glam::Vec3;
+    use pyreal_engine::water::{ModelWater, Sim, SIM_POOLS, SIM_STEP, STEP_BYTES};
+    let pond = ModelWater {
+        object: 1,
+        min: Vec2::new(2.0, 1.0),
+        max: Vec2::new(8.0, 6.0),
+        level: 260.0,
+    };
+    let far = ModelWater {
+        min: Vec2::new(200.0, 200.0),
+        max: Vec2::new(210.0, 210.0),
+        ..pond
+    };
+    let mut sim = Sim::default();
+    let eye = Vec3::new(4.0, 3.0, 262.0);
+    let _ = sim.plan(100.0, eye, &[], &[], 0.0, &[pond, far]);
+    let plan = sim.plan(100.0 + SIM_STEP + 1e-6, eye, &[], &[], 0.0, &[pond, far]);
+    let step = &plan.steps[0];
+    assert_eq!(step.len(), STEP_BYTES);
+    let word = |at: usize| u32::from_le_bytes(step[at..at + 4].try_into().expect("four bytes"));
+    let float = |at: usize| f32::from_bits(word(at));
+    assert_eq!(word(56), 1, "one water taken");
+    let pools = STEP_BYTES - SIM_POOLS * 20;
+    assert_eq!(
+        [
+            float(pools),
+            float(pools + 4),
+            float(pools + 8),
+            float(pools + 12)
+        ],
+        [2.0, 1.0, 8.0, 6.0]
+    );
+    assert_eq!(float(pools + SIM_POOLS * 16), 260.0);
 }
 
 /// Landscape Smoothing's offset in the land field: the cover reads it at the drawn ground's own
@@ -341,5 +380,40 @@ fn a_pool_runs_along_the_cliffs_base_beside_a_falls_foot() {
     assert!(
         !f.no_pool(Vec2::new(4.5 * 24.0, 4.5 * 24.0)),
         "the pool below"
+    );
+}
+
+/// Moved in render space, the field takes its falls' edges, footprints and clearings with it.
+#[test]
+fn a_moved_field_moves_its_fall_edges_with_it() {
+    use pyreal_engine::land::{Brink, Footprint};
+    let mut f = LandField::new((10, 10), (1, 1), Vec2::new(5.0, 6.0));
+    f.brinks.push(Brink {
+        line: vec![Vec2::new(10.0, 10.0), Vec2::new(20.0, 10.0)],
+        dirs: vec![Vec2::Y],
+        level: 4.0,
+        levels: vec![4.0, 4.0],
+        drop: 3.0,
+        look: 0,
+    });
+    f.footprints.push(Footprint {
+        at: Vec2::new(1.0, 1.0),
+        axis: Vec2::X,
+        low: Vec2::ZERO,
+        high: Vec2::ONE,
+    });
+    f.clearings.push(glam::Vec4::new(2.0, 2.0, 1.0, 0.0));
+    let by = Vec2::new(1536.0, -768.0);
+    f.translate(by);
+    assert_eq!(f.origin, Vec2::new(5.0, 6.0) + by);
+    assert_eq!(
+        f.brinks[0].line,
+        [Vec2::new(10.0, 10.0) + by, Vec2::new(20.0, 10.0) + by]
+    );
+    assert_eq!(f.brinks[0].levels, [4.0, 4.0]);
+    assert_eq!(f.footprints[0].at, Vec2::new(1.0, 1.0) + by);
+    assert_eq!(
+        f.clearings[0],
+        glam::Vec4::new(2.0 + by.x, 2.0 + by.y, 1.0, 0.0)
     );
 }

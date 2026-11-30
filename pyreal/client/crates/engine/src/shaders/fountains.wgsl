@@ -322,11 +322,221 @@ fn pool_slope(p: vec3<f32>, foot: f32) -> vec2<f32> {
     return slope;
 }
 
+// The ripples' two pictures (`water::Sim`): `frame.ripples.w` says which is current.
+@group(3) @binding(17) var sim_first: texture_2d<f32>;
+@group(3) @binding(18) var sim_second: texture_2d<f32>;
+
+// The simulated water at `p` (as `water.wgsl`'s `ripple_at`): its slope (xy), and the froth
+// round a wading body's legs and in its wake (w).
+fn body_ripple(p: vec2<f32>) -> vec4<f32> {
+    if (frame.ripples.w <= 0.0) {
+        return vec4<f32>(0.0);
+    }
+    let rel = (p - frame.ripples.xy) / frame.ripples.z;
+    if (any(rel <= vec2<f32>(0.02)) || any(rel >= vec2<f32>(0.98))) {
+        return vec4<f32>(0.0);
+    }
+    let cell = 0.08;
+    let uv = p / (cell * 256.0);
+    let e = 1.0 / 256.0;
+    let second = frame.ripples.w > 1.5;
+    let here = select(textureSampleLevel(sim_first, samp_repeat, uv, 0.0),
+                      textureSampleLevel(sim_second, samp_repeat, uv, 0.0), second);
+    let x0 = select(textureSampleLevel(sim_first, samp_repeat, uv - vec2<f32>(e, 0.0), 0.0).r,
+                    textureSampleLevel(sim_second, samp_repeat, uv - vec2<f32>(e, 0.0), 0.0).r, second);
+    let x1 = select(textureSampleLevel(sim_first, samp_repeat, uv + vec2<f32>(e, 0.0), 0.0).r,
+                    textureSampleLevel(sim_second, samp_repeat, uv + vec2<f32>(e, 0.0), 0.0).r, second);
+    let y0 = select(textureSampleLevel(sim_first, samp_repeat, uv - vec2<f32>(0.0, e), 0.0).r,
+                    textureSampleLevel(sim_second, samp_repeat, uv - vec2<f32>(0.0, e), 0.0).r, second);
+    let y1 = select(textureSampleLevel(sim_first, samp_repeat, uv + vec2<f32>(0.0, e), 0.0).r,
+                    textureSampleLevel(sim_second, samp_repeat, uv + vec2<f32>(0.0, e), 0.0).r, second);
+    let edge = min(min(rel.x, rel.y), min(1.0 - rel.x, 1.0 - rel.y));
+    let fade = smoothstep(0.02, 0.12, edge);
+    return vec4<f32>(vec2<f32>(x1 - x0, y1 - y0) / (2.0 * cell) * fade, here.b * fade, here.a * fade);
+}
+
+// A model's water (`flags::BODY`, a pack's water ground): what a metre takes of red, green and
+// blue, and its deep water's own colour, linear, by its terrain type: running water, the swamps,
+// else a lake's (`water::default_looks`).
+fn body_look(ground: u32) -> array<vec3<f32>, 2> {
+    if (ground == 16u) {
+        return array<vec3<f32>, 2>(vec3<f32>(0.5, 0.11, 0.08), vec3<f32>(0.015, 0.045, 0.045));
+    }
+    if (ground == 19u) {
+        return array<vec3<f32>, 2>(vec3<f32>(0.95, 0.38, 0.5), vec3<f32>(0.012, 0.034, 0.026));
+    }
+    return array<vec3<f32>, 2>(vec3<f32>(0.42, 0.075, 0.055), vec3<f32>(0.010, 0.040, 0.050));
+}
+
+// A pond's small waves: which way each runs, metres crest to crest, and its slope.
+const BODY_WAVES = array<vec4<f32>, 4>(
+    vec4<f32>(0.82, 0.57, 1.9, 0.035),
+    vec4<f32>(-0.31, 0.95, 1.15, 0.03),
+    vec4<f32>(0.6, -0.8, 0.7, 0.025),
+    vec4<f32>(-0.94, -0.34, 0.43, 0.02),
+);
+// How much slower a pond's waves run than deep water's.
+const BODY_PACE: f32 = 0.35;
+// A stream's pace, metres a second, the seconds each of its two blended phases runs, and its
+// ripples' size along and across it, metres.
+const BODY_FLOW: f32 = 0.9;
+const BODY_FLOW_PHASE: f32 = 3.0;
+const BODY_STREAM_CELL: vec2<f32> = vec2<f32>(0.55, 0.22);
+// Foam gathers where it is shallower than this over the bank, metres; a stream also churns white
+// where it runs this shallow.
+const BODY_FOAM_DEPTH: f32 = 0.18;
+const BODY_CHURN_DEPTH: f32 = 0.45;
+// How far what is seen through it shifts, metres a metre of water for each unit of its ripples'
+// slope, and through how much water at most.
+const BODY_BEND: f32 = 1.2;
+const BODY_BEND_DEEP: f32 = 1.5;
+// How much more each metre of it takes than the land's water of its type: the bed dims within a
+// metre or so, as standard water's does, its own colour standing in.
+const BODY_MURK: f32 = 4.0;
+// How bright the bed under it reads at a hand's depth and more, a share of its own.
+const BODY_SILT: f32 = 0.45;
+// How far under it the view is taken to run at most, metres.
+const BODY_DEEPEST: f32 = 8.0;
+
+// A wave's slope at `p`, a pixel `foot` metres across: none where the pixel is too coarse for it.
+fn body_wave(w: vec4<f32>, p: vec2<f32>, t: f32, foot: f32) -> vec2<f32> {
+    let k = 6.2831853 / w.z;
+    let omega = sqrt(9.81 * k) * BODY_PACE;
+    let seen = 1.0 - smoothstep(w.z * 0.25, w.z * 0.6, foot);
+    return w.xy * w.w * cos(dot(w.xy, p) * k - omega * t) * seen;
+}
+
+// A stream's ripples at `p` carried `shift` metres down it (`flow`): streaks drawn out along it.
+fn stream_ripples(p: vec2<f32>, flow: vec2<f32>, shift: f32) -> vec2<f32> {
+    let side = vec2<f32>(-flow.y, flow.x);
+    let q = vec2<f32>(dot(p, flow) - shift, dot(p, side)) / BODY_STREAM_CELL;
+    let e = 0.1;
+    var g = vec2<f32>(0.0);
+    for (var k = 0; k < 2; k++) {
+        let o = q * select(1.0, 2.3, k == 1) + f32(k) * 13.7;
+        let h = pool_noise(o);
+        let d = vec2<f32>(pool_noise(o + vec2<f32>(e, 0.0)) - h, pool_noise(o + vec2<f32>(0.0, e)) - h) / e;
+        g += d * select(0.06, 0.03, k == 1);
+    }
+    // Back from the stream's frame to the world's.
+    return flow * g.x / BODY_STREAM_CELL.x * 0.55 + side * g.y / BODY_STREAM_CELL.y * 0.22;
+}
+
+// What lies under a model's water at pixel `px` (at `world`, `dist` from the eye), its ripples'
+// slope `tilt` shifting what is read by up to `thick` metres of water: the frame there, where that
+// lies behind the surface and on the frame, else straight behind. Shifted by the slope alone, not
+// along the bent ray, so the bed's own rough depth never shakes it.
+fn body_behind(px: vec2<f32>, world: vec3<f32>, tilt: vec2<f32>, thick: f32, dist: f32) -> vec3<f32> {
+    let uv = px / frame.params.zw;
+    var off = vec2<f32>(0.0);
+    let s = pool_to_screen(world + vec3<f32>(tilt * min(thick, BODY_BEND_DEEP), 0.0));
+    if (s.w > 0.0) {
+        off = clamp(s.xy / frame.params.zw - uv, vec2<f32>(-0.03), vec2<f32>(0.03));
+        let to = uv + off;
+        off *= smoothstep(0.0, 0.03, min(min(to.x, to.y), min(1.0 - to.x, 1.0 - to.y)));
+        if (ice_room((uv + off) * frame.params.zw, dist) <= 0.0) {
+            off = vec2<f32>(0.0);
+        }
+    }
+    return textureSampleLevel(ice_behind, samp_clamp, uv + off, 0.0).rgb;
+}
+
+// A model's water at the fragment `in` (`flags::BODY`).
+fn body_water(in: VsOut, m: Material, front: bool) -> vec4<f32> {
+    let px = in.clip.xy;
+    let eye = frame.camera.xyz;
+    let to = in.world - eye;
+    let dist = length(to);
+    let dir = to / max(dist, 1e-4);
+    let v = -dir;
+    let indoor = (in.cell & 0xFFFFFFu) != 0u;
+    let pre = pre_exposure();
+    let t = jet_clock();
+    let foot = dist * 2.0 * frame.cluster_z.w / frame.params.w;
+    let look = body_look(m.views & 31u);
+    let running = (m.flags & M_STREAM) != 0u;
+
+    // How deep it is under this point, along the view and straight down.
+    let thick = clamp(ice_room(px, dist), 0.0, BODY_DEEPEST);
+    let below = thick * max(-dir.z, 0.05);
+
+    // Its slope: a pond's waves and drifting ripples; a stream's ripples carried down it, two
+    // phases blended so they never stretch where it bends.
+    var slope = vec2<f32>(0.0);
+    var flow = vec2<f32>(0.0, 1.0);
+    if (running) {
+        // Down the stream: the world's way along its picture's height.
+        let dux = dpdx(in.uv);
+        let duy = dpdy(in.uv);
+        let det = dux.x * duy.y - dux.y * duy.x;
+        let along = (dpdy(in.world) * dux.x - dpdx(in.world) * duy.x) / select(det, 1e-6, abs(det) < 1e-9);
+        flow = normalize(select(along.xy, vec2<f32>(0.0, 1.0), length(along.xy) < 1e-6));
+        let phase = fract(t / BODY_FLOW_PHASE);
+        let a = stream_ripples(in.world.xy, flow, BODY_FLOW * BODY_FLOW_PHASE * phase);
+        let b = stream_ripples(in.world.xy + 7.3, flow, BODY_FLOW * BODY_FLOW_PHASE * fract(phase + 0.5));
+        let wa = 1.0 - abs(phase * 2.0 - 1.0);
+        slope = mix(b, a, wa);
+    } else {
+        for (var k = 0; k < 4; k++) {
+            slope += body_wave(BODY_WAVES[k], in.world.xy, t, foot);
+        }
+        slope += pool_slope(in.world, foot) * 0.6;
+    }
+    // Calmer over the shallows at its edge; stirred near the eye where a body wades.
+    slope *= mix(0.35, 1.0, smoothstep(0.0, 0.3, below));
+    let rip = body_ripple(in.world.xy);
+    slope = slope * (1.0 - rip.z * 0.8) + rip.xy;
+    let n = normalize(vec3<f32>(-slope, 1.0));
+    let cos_v = saturate(dot(n, v));
+
+    // The bed, bent through it and drunk by the water the light crosses down and back.
+    let seen = body_behind(px, in.world, -slope * BODY_BEND, thick, dist);
+    // The bed reads as silt under it, as the land's water's does, darker the deeper it lies.
+    let silted = seen * mix(1.0, BODY_SILT, smoothstep(0.05, 0.6, below));
+    let through = exp(-look[0] * BODY_MURK * (thick + below));
+    let light = pool_light(in.world, n, v, px, indoor, 0.035);
+    let deep = look[1] * light.falling;
+    var body = silted * through + deep * (1.0 - through);
+
+    // Foam: a lace over the shallows at the bank, and a stream's churn where it runs shallow.
+    let lace = pool_noise(in.world.xy / 0.12 + vec2<f32>(t * 0.05, 0.0)) * 0.6
+        + pool_noise(in.world.xy / 0.05 - vec2<f32>(0.0, t * 0.08)) * 0.4;
+    var foam = (1.0 - smoothstep(0.01, BODY_FOAM_DEPTH, below)) * smoothstep(0.45, 0.75, lace);
+    if (running) {
+        let along = dot(in.world.xy, flow) - t * BODY_FLOW;
+        let churn = pool_noise(vec2<f32>(along / 0.3, dot(in.world.xy, vec2<f32>(-flow.y, flow.x)) / 0.12));
+        foam = max(foam, (1.0 - smoothstep(0.05, BODY_CHURN_DEPTH, below)) * smoothstep(0.55, 0.85, churn) * 0.7);
+    }
+    // Froth round a wading body's legs and in its wake: lace and flecks.
+    foam = max(foam, min(rip.w, 1.0) * 0.6 * smoothstep(0.3, 0.6, lace));
+    body = mix(body, JET_WHITE_ALBEDO * light.falling * 0.31831, foam * 0.6);
+
+    // The world mirrored: the frame along the ray, else what surrounds it, by Fresnel.
+    let r = reflect(dir, n);
+    var mirrored = pool_surround(in.world, n, r, indoor);
+    if (dist < 60.0) {
+        let ssr = pool_mirror(in.world + n * 0.01, r);
+        mirrored = mix(mirrored, ssr.rgb, ssr.a * (1.0 - smoothstep(40.0, 60.0, dist)));
+    }
+    let fresnel = (POOL_F0 + (1.0 - POOL_F0) * pow(1.0 - cos_v, 5.0)) * (1.0 - foam * 0.6);
+    var c = mix(body, mirrored, fresnel) + light.glints * (1.0 - foam);
+    if (!indoor) {
+        c = pool_aired(c, seen * through, in.world, dir);
+    }
+    if (frame.umbrae[0].w > 0.0) {
+        c *= umbra(in.world);
+    }
+    return vec4<f32>(min(c, vec3<f32>(HDR_MOST)), 1.0);
+}
+
 @fragment
 fn fs_pool(in: VsOut, @builtin(front_facing) front: bool) -> @location(0) vec4<f32> {
     let m = materials[in.material];
     if (screened(in.clip.xy, in.fade)) {
         discard;
+    }
+    if ((m.flags & M_BODY) != 0u) {
+        return body_water(in, m, front);
     }
     let px = in.clip.xy;
     let eye = frame.camera.xyz;

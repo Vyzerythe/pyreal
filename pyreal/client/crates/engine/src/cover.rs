@@ -201,6 +201,9 @@ struct Clearings {
     fixed: Vec<glam::Vec3>,
     objects: Vec<glam::Vec3>,
     buffer: wgpu::Buffer,
+    /// The models' ground round the eye ([`crate::model_ground::grid`]), as held and on the GPU.
+    ground: u64,
+    ground_buffer: wgpu::Buffer,
 }
 
 impl Clearings {
@@ -211,6 +214,8 @@ impl Clearings {
             fixed: Vec::new(),
             objects: Vec::new(),
             buffer: clearing_buffer(gpu, 16),
+            ground: 0,
+            ground_buffer: clearing_buffer(gpu, 16),
         }
     }
 
@@ -534,6 +539,7 @@ impl CoverPipelines {
                 storage(13, false, S::COMPUTE),
                 uniform(14, S::COMPUTE),
                 storage(15, true, S::COMPUTE),
+                storage(16, true, S::COMPUTE),
             ],
         });
         let draw_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
@@ -612,14 +618,14 @@ fn place_group(
     footprints: &[wgpu::Buffer; 4],
     roads: &wgpu::Buffer,
     blades: [&wgpu::Buffer; 4],
-    clearings: &wgpu::Buffer,
+    clearings: &Clearings,
 ) -> wgpu::BindGroup {
     let entries: Vec<wgpu::BindGroupEntry<'_>> = buffers
         .iter()
         .chain(footprints.iter().collect::<Vec<_>>().iter())
         .chain([&roads])
         .chain(blades.iter())
-        .chain([&clearings])
+        .chain([&&clearings.buffer, &&clearings.ground_buffer])
         .enumerate()
         .map(|(k, b)| entire(u32::try_from(k).unwrap_or(0), b))
         .collect();
@@ -886,7 +892,7 @@ impl Cover {
             &footprints,
             &roads,
             [&clumps, &clump_counts, &blade_args, &grounds_buf],
-            &clearings.buffer,
+            &clearings,
         );
         let draw_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
             label: Some("cover draws"),
@@ -1022,8 +1028,32 @@ impl Cover {
                 &self.blade_args,
                 &self.grounds_buf,
             ],
-            &self.clearings.buffer,
+            &self.clearings,
         );
+    }
+
+    /// The models' ground round the eye the cover grows on ([`crate::model_ground::grid`]), laid
+    /// `(laid)` times, uploaded when that changed.
+    pub fn set_model_ground(&mut self, gpu: &Gpu, (laid, grid): (u64, &[f32])) {
+        if self.clearings.ground == laid {
+            return;
+        }
+        self.clearings.ground = laid;
+        let bytes: Vec<u8> = if grid.is_empty() {
+            vec![0; 16]
+        } else {
+            grid.iter().flat_map(|v| v.to_le_bytes()).collect()
+        };
+        let grew = bytes.len() as u64 > self.clearings.ground_buffer.size();
+        if grew {
+            self.clearings.ground_buffer =
+                clearing_buffer(gpu, (bytes.len() as u64).next_power_of_two());
+        }
+        gpu.queue
+            .write_buffer(&self.clearings.ground_buffer, 0, &bytes);
+        if grew {
+            self.bind_placement(gpu);
+        }
     }
 
     /// This frame's parameters: the view's frustum and eye, where render space's origin lies in

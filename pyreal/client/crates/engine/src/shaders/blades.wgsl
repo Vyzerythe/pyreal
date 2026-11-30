@@ -52,9 +52,12 @@ fn blades(@builtin(workgroup_id) wg: vec3<u32>, @builtin(local_invocation_id) lo
         return;
     }
     let at = vec3<f32>(middle, land_height(middle).x + 0.3);
+    // Over a model's ground the tile is seen where that ground is.
+    let raised = vec3<f32>(middle, model_top(middle, BLADE_TILE * 0.5) + 0.3);
     for (var i = 0u; i < 6u; i++) {
         let pl = cp.planes[i];
-        if (dot(pl.xyz, at) + pl.w < -BLADE_TILE * 1.1) {
+        if (dot(pl.xyz, at) + pl.w < -BLADE_TILE * 1.1
+            && dot(pl.xyz, raised) + pl.w < -BLADE_TILE * 1.1) {
             return;
         }
     }
@@ -83,57 +86,78 @@ fn blades(@builtin(workgroup_id) wg: vec3<u32>, @builtin(local_invocation_id) lo
         if (scale <= 0.02) {
             continue;
         }
-        let q = (p - frame.land.xy) / LAND_CELL;
-        let c = vec2<i32>(floor(q));
-        if (any(c < vec2<i32>(0)) || any(c >= vec2<i32>(frame.land.zw) - 1)) {
-            continue;
-        }
-        let f = q - floor(q);
-        let a = land_vertex(c);
-        let b = land_vertex(c + vec2<i32>(1, 0));
-        let d = land_vertex(c + vec2<i32>(0, 1));
-        let e = land_vertex(c + vec2<i32>(1, 1));
-        let wt = vec4<f32>((1.0 - f.x) * (1.0 - f.y), f.x * (1.0 - f.y), (1.0 - f.x) * f.y, f.x * f.y);
-        let types = vec4<u32>(a.word, b.word, d.word, e.word) & vec4<u32>(LW_TYPE);
+        let w = cover_world(p);
+        let u = cover_unit(h2);
         var grows = vec3<f32>(0.0);
         var colour = vec4<f32>(0.0);
         var patchy = 0.0;
-        for (var j = 0u; j < 4u; j++) {
-            let g = BLADE_GROWS[types[j]];
-            grows += vec3<f32>(g.x, g.x * g.yz) * wt[j];
-            let gc = blade_grounds[types[j]];
-            colour += vec4<f32>(gc.rgb, 1.0) * gc.w * wt[j];
-            patchy += PATCHY[types[j]] * wt[j];
-        }
-        if (grows.x <= 0.0) {
-            continue;
+        var share = 0.0;
+        var z = 0.0;
+        var slope = 0.0;
+        // On a model's ground (a floating isle's meadow), as on land of its terrain type.
+        let model = model_here(p);
+        if (model.found) {
+            let g = BLADE_GROWS[model.ty];
+            grows = vec3<f32>(g.x, g.x * g.yz);
+            let gc = blade_grounds[model.ty];
+            colour = vec4<f32>(gc.rgb, 1.0) * gc.w;
+            if (grows.x <= 0.0) {
+                continue;
+            }
+            share = grows.x * patches(w, PATCHY[model.ty]) * keep * model_clearing(p);
+            if (share <= u) {
+                continue;
+            }
+            z = model.z;
+            slope = length(model.slope);
+        } else {
+            let q = (p - frame.land.xy) / LAND_CELL;
+            let c = vec2<i32>(floor(q));
+            if (any(c < vec2<i32>(0)) || any(c >= vec2<i32>(frame.land.zw) - 1)) {
+                continue;
+            }
+            let f = q - floor(q);
+            let a = land_vertex(c);
+            let b = land_vertex(c + vec2<i32>(1, 0));
+            let d = land_vertex(c + vec2<i32>(0, 1));
+            let e = land_vertex(c + vec2<i32>(1, 1));
+            let wt = vec4<f32>((1.0 - f.x) * (1.0 - f.y), f.x * (1.0 - f.y), (1.0 - f.x) * f.y, f.x * f.y);
+            let types = vec4<u32>(a.word, b.word, d.word, e.word) & vec4<u32>(LW_TYPE);
+            for (var j = 0u; j < 4u; j++) {
+                let g = BLADE_GROWS[types[j]];
+                grows += vec3<f32>(g.x, g.x * g.yz) * wt[j];
+                let gc = blade_grounds[types[j]];
+                colour += vec4<f32>(gc.rgb, 1.0) * gc.w * wt[j];
+                patchy += PATCHY[types[j]] * wt[j];
+            }
+            if (grows.x <= 0.0) {
+                continue;
+            }
+            share = grows.x * patches(w, patchy) * keep * sand_bare(vec4<u32>(a.word, b.word, d.word, e.word), f, p);
+            // Off the road, and thinning toward a building's walls.
+            let roads = on_road(a.word) | (on_road(b.word) << 1u) | (on_road(e.word) << 2u) | (on_road(d.word) << 3u);
+            let road = road_keep(roads, f, p);
+            share *= road * smoothstep(0.2, 2.0, building_gap(c, p)) * object_keep(c, p);
+            if (share <= u) {
+                continue;
+            }
+            // None in the water or at its very edge.
+            let inside = dot(vec4<f32>(a.inside, b.inside, d.inside, e.inside), wt);
+            if (inside > -0.8 - u * 1.5) {
+                continue;
+            }
+            let cut = (a.word & LW_SW_TO_NE) != 0u;
+            let hs = vec4<f32>(a.height, b.height, d.height, e.height);
+            z = on_triangles(cut, hs, f) + drawn_offset(p, cut);
+            // Less on slopes, none on scree.
+            let sx = on_triangles(cut, hs, clamp(f + vec2<f32>(0.02, 0.0), vec2<f32>(0.0), vec2<f32>(1.0)))
+                - on_triangles(cut, hs, clamp(f - vec2<f32>(0.02, 0.0), vec2<f32>(0.0), vec2<f32>(1.0)));
+            let sy = on_triangles(cut, hs, clamp(f + vec2<f32>(0.0, 0.02), vec2<f32>(0.0), vec2<f32>(1.0)))
+                - on_triangles(cut, hs, clamp(f - vec2<f32>(0.0, 0.02), vec2<f32>(0.0), vec2<f32>(1.0)));
+            slope = length(vec2<f32>(sx, sy)) / (0.04 * LAND_CELL);
         }
         let tall_here = grows.y / grows.x;
         let dry_here = grows.z / grows.x;
-        let w = cover_world(p);
-        var share = grows.x * patches(w, patchy) * keep * sand_bare(vec4<u32>(a.word, b.word, d.word, e.word), f, p);
-        // Off the road, and thinning toward a building's walls.
-        let roads = on_road(a.word) | (on_road(b.word) << 1u) | (on_road(e.word) << 2u) | (on_road(d.word) << 3u);
-        let road = road_keep(roads, f, p);
-        share *= road * smoothstep(0.2, 2.0, building_gap(c, p)) * object_keep(c, p);
-        let u = cover_unit(h2);
-        if (share <= u) {
-            continue;
-        }
-        // None in the water or at its very edge.
-        let inside = dot(vec4<f32>(a.inside, b.inside, d.inside, e.inside), wt);
-        if (inside > -0.8 - u * 1.5) {
-            continue;
-        }
-        let cut = (a.word & LW_SW_TO_NE) != 0u;
-        let hs = vec4<f32>(a.height, b.height, d.height, e.height);
-        let z = on_triangles(cut, hs, f) + drawn_offset(p, cut);
-        // Less on slopes, none on scree.
-        let sx = on_triangles(cut, hs, clamp(f + vec2<f32>(0.02, 0.0), vec2<f32>(0.0), vec2<f32>(1.0)))
-            - on_triangles(cut, hs, clamp(f - vec2<f32>(0.02, 0.0), vec2<f32>(0.0), vec2<f32>(1.0)));
-        let sy = on_triangles(cut, hs, clamp(f + vec2<f32>(0.0, 0.02), vec2<f32>(0.0), vec2<f32>(1.0)))
-            - on_triangles(cut, hs, clamp(f - vec2<f32>(0.0, 0.02), vec2<f32>(0.0), vec2<f32>(1.0)));
-        let slope = length(vec2<f32>(sx, sy)) / (0.04 * LAND_CELL);
         share *= 1.0 - smoothstep(0.45, 0.67, slope);
         // It grows in from nothing as the share kept passes its number.
         let grow = clamp((share - u) / 0.12, 0.0, 1.0);

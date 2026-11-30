@@ -47,10 +47,15 @@ fn ground_colour(p: vec2<f32>) -> vec4<f32> {
     return vec4<f32>(sum.rgb / max(sum.w, 1e-4), sum.w);
 }
 
-// The colour a plant of mean brightness `albedo` is drawn toward at `foot`, per unit of its own
-// brightness, as ten bits a channel; none where the ground is not known.
-fn tint_word(foot: vec2<f32>, albedo: f32) -> u32 {
-    let g = ground_colour(foot);
+// The colour a plant of mean brightness `albedo` is drawn toward at `foot` (on a model's ground
+// of terrain type `model` less one, that type's), per unit of its own brightness, as ten bits a
+// channel; none where the ground is not known.
+fn tint_word(foot: vec2<f32>, albedo: f32, model: u32) -> u32 {
+    var g = ground_colour(foot);
+    if (model > 0u) {
+        let c = ground_colours[(model - 1u) & 31u];
+        g = vec4<f32>(c.rgb, c.w);
+    }
     if (g.w < 0.5 || albedo <= 0.0) {
         return 0u;
     }
@@ -116,11 +121,11 @@ fn vs_cover(v: VsIn, @builtin(instance_index) i: u32) -> VsOut {
     out.cur = out.clip;
     out.prev = frame.prev_view_proj * vec4<f32>(prev, 1.0);
     out.material = v.extra;
-    out.extra = tint_word(foot.xy, k.albedo);
+    out.extra = tint_word(foot.xy, k.albedo, plant.fade >> 8u);
     out.shade = f32(v.extra2 & 255u) / 255.0;
     out.cell = 0u;
     out.object = 0u;
-    out.fade = fade_word(0u, plant.fade, bitcast<u32>(plant.turn));
+    out.fade = fade_word(0u, plant.fade & 0xFFu, bitcast<u32>(plant.turn));
     out.turn = turn;
     out.ax = vec3<f32>(c, sn, 0.0);
     out.ay = vec3<f32>(-sn, c, 0.0);

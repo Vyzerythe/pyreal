@@ -36,6 +36,7 @@ struct CoverPlant {
     turn: f32,
     kind: u32,
     level: u32,
+    // Its crossfade's code (the low byte); on a model's ground, its terrain type plus one over it.
     fade: u32,
 }
 
