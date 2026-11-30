@@ -44,6 +44,18 @@ pub struct Floors {
     /// West, south, east and north edges, in landblock metres.
     pub bounds: (f32, f32, f32, f32),
     cell_level: HashMap<u16, usize>,
+    /// The stairs: each run of ramps that rises a metre or more.
+    pub stairs: Vec<Stair>,
+}
+
+/// A run of ramps that touch: the middles of its lowest and highest ramps in landblock metres,
+/// where it is stepped onto from below and above, and the heights of its foot and top.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Stair {
+    pub foot: (f32, f32),
+    pub top: (f32, f32),
+    pub low: f32,
+    pub high: f32,
 }
 
 impl Floors {
@@ -57,6 +69,30 @@ impl Floors {
             .unwrap_or_else(|| self.levels.iter().rposition(|l| z + 1.0 >= *l).unwrap_or(0))
     }
 
+    /// The level of something standing at `(x, y)` (landblock metres) at height `z`: of the
+    /// levels with floor under it, the highest it stands on as [`Self::level_of`] bands them.
+    #[must_use]
+    pub fn level_at(&self, (x, y): (f32, f32), z: f32) -> usize {
+        let inside = |t: &Tri| {
+            let [a, b, c] = t.pts;
+            let side =
+                |p: (f32, f32), q: (f32, f32)| (q.0 - p.0) * (y - p.1) - (q.1 - p.1) * (x - p.0);
+            let (d1, d2, d3) = (side(a, b), side(b, c), side(c, a));
+            !((d1 < 0.0 || d2 < 0.0 || d3 < 0.0) && (d1 > 0.0 || d2 > 0.0 || d3 > 0.0))
+        };
+        let under: BTreeSet<usize> = self
+            .tris
+            .iter()
+            .filter(|t| inside(t))
+            .map(|t| usize::from(t.level))
+            .collect();
+        let band = |l: &usize| self.levels.get(*l).is_some_and(|h| z + 1.0 >= *h);
+        match (under.iter().rev().find(|l| band(l)), under.first()) {
+            (Some(l), _) | (None, Some(l)) => *l,
+            (None, None) => self.level_of(0, z),
+        }
+    }
+
     /// A spot on the floor of room `cell` (its low 16 bits), in landblock metres with its
     /// level's height: the middle of its first floor triangle.
     #[must_use]
@@ -67,6 +103,21 @@ impl Floors {
             .iter()
             .fold((0.0, 0.0), |(x, y), p| (x + p.0 / 3.0, y + p.1 / 3.0));
         Some((x, y, *self.levels.get(usize::from(t.level))?))
+    }
+
+    /// The stairs that lead from level `level` to another, with whether each goes up: up from its
+    /// foot on the level, or down from its top on it.
+    #[must_use]
+    pub fn stairs_from(&self, level: usize) -> Vec<(Stair, bool)> {
+        let band = |z: f32| self.levels.iter().rposition(|l| z + 1.0 >= *l).unwrap_or(0);
+        self.stairs
+            .iter()
+            .filter_map(|s| match (band(s.low), band(s.high)) {
+                (lo, hi) if lo == level && hi > level => Some((*s, true)),
+                (lo, hi) if hi == level && lo < level => Some((*s, false)),
+                _ => None,
+            })
+            .collect()
     }
 
     /// The rooms on level `level`, by their low 16 bits.
@@ -154,8 +205,119 @@ impl Floors {
     }
 }
 
+/// Where a thing `dx` metres to the player's right and `dy` ahead stands, in landblock metres east
+/// and north of a player at `at` facing `heading` degrees clockwise from north.
+#[must_use]
+pub fn spot_of(at: (f32, f32), heading: f32, dx: f32, dy: f32) -> (f32, f32) {
+    use pyreal_primitives::num::math::{cosf, sinf};
+    let h = heading.to_radians();
+    let (s, c) = (sinf(h), cosf(h));
+    (at.0 + dx * c + dy * s, at.1 + dy * c - dx * s)
+}
+
+/// How a marker `off` levels above the level shown (below where negative) is drawn: its opacity,
+/// or `None` where it is left out. One level away is dimmed, two or more fainter still and only
+/// with All Levels on; the selection is always drawn whole.
+#[must_use]
+pub fn marker_opacity(off: isize, all_levels: bool, selected: bool) -> Option<f32> {
+    match off.unsigned_abs() {
+        _ if selected => Some(1.0),
+        0 => Some(1.0),
+        1 => Some(0.55),
+        _ if all_levels => Some(0.3),
+        _ => None,
+    }
+}
+
+/// The tooltip line for a marker `off` levels above the level shown (below where negative):
+/// "One level up", "Two levels down"; `None` on the level shown.
+#[must_use]
+pub fn level_phrase(off: isize) -> Option<String> {
+    const WORDS: [&str; 9] = [
+        "One", "Two", "Three", "Four", "Five", "Six", "Seven", "Eight", "Nine",
+    ];
+    let n = off.unsigned_abs();
+    let count = WORDS
+        .get(n.checked_sub(1)?)
+        .map_or_else(|| n.to_string(), |w| (*w).to_owned());
+    let way = if off > 0 { "up" } else { "down" };
+    Some(if n == 1 {
+        format!("{count} level {way}")
+    } else {
+        format!("{count} levels {way}")
+    })
+}
+
 /// A floor polygon's corners in landblock metres, its cell, and whether it is a ramp.
 type Floor = (Vec<(f32, f32, f32)>, u16, bool);
+
+/// The stairs among `polys`: the ramps joined where they share a corner, each run that rises a
+/// metre or more.
+fn stairs_of(polys: &[Floor]) -> Vec<Stair> {
+    fn root(group: &mut [usize], mut i: usize) -> usize {
+        while group[i] != i {
+            group[i] = group[group[i]];
+            i = group[i];
+        }
+        i
+    }
+    let ramps: Vec<&Vec<(f32, f32, f32)>> = polys.iter().filter(|p| p.2).map(|p| &p.0).collect();
+    let near = |a: &(f32, f32, f32), b: &(f32, f32, f32)| {
+        (a.0 - b.0).abs() < 0.05 && (a.1 - b.1).abs() < 0.05 && (a.2 - b.2).abs() < 0.05
+    };
+    let mut group: Vec<usize> = (0..ramps.len()).collect();
+    for i in 0..ramps.len() {
+        for j in i + 1..ramps.len() {
+            if ramps[i].iter().any(|a| ramps[j].iter().any(|b| near(a, b))) {
+                let (a, b) = (root(&mut group, i), root(&mut group, j));
+                group[a] = b;
+            }
+        }
+    }
+    let mut runs: BTreeMap<usize, Vec<usize>> = BTreeMap::new();
+    for i in 0..ramps.len() {
+        let r = root(&mut group, i);
+        runs.entry(r).or_default().push(i);
+    }
+    runs.values()
+        .filter_map(|run| {
+            let pts: Vec<&(f32, f32, f32)> = run.iter().flat_map(|i| ramps[*i].iter()).collect();
+            let low = pts.iter().map(|p| p.2).fold(f32::MAX, f32::min);
+            let high = pts.iter().map(|p| p.2).fold(f32::MIN, f32::max);
+            // Each ramp's middle and height: the lowest is the foot, the highest the top.
+            let pieces: Vec<((f32, f32), f32)> = run
+                .iter()
+                .map(|i| {
+                    let r = ramps[*i];
+                    #[allow(clippy::cast_precision_loss)] // LINT-OK: a few corners.
+                    let n = r.len().max(1) as f32;
+                    r.iter().fold(((0.0, 0.0), 0.0), |((x, y), z), p| {
+                        ((x + p.0 / n, y + p.1 / n), z + p.2 / n)
+                    })
+                })
+                .collect();
+            let end = |high: bool| {
+                pieces
+                    .iter()
+                    .max_by(|a, b| {
+                        if high {
+                            a.1.total_cmp(&b.1)
+                        } else {
+                            b.1.total_cmp(&a.1)
+                        }
+                    })
+                    .map_or((0.0, 0.0), |p| p.0)
+            };
+            let (foot, top) = (end(false), end(true));
+            (high - low >= 1.0).then_some(Stair {
+                foot,
+                top,
+                low,
+                high,
+            })
+        })
+        .collect()
+}
 
 /// The floors of the dungeon cell `start` (its low 16 bits) is in, of landblock `block`: every
 /// cell its doorways reach inside the landblock. `None` where the landblock has no cells.
@@ -244,6 +406,7 @@ pub fn read_floors(store: &RetailDatStore, block: u16, start: u16) -> Option<Flo
         .iter()
         .map(|(c, z)| (*c, levels.iter().rposition(|l| z + 0.01 >= *l).unwrap_or(0)))
         .collect();
+    let stairs = stairs_of(&polys);
     let mut bounds = (f32::MAX, f32::MAX, f32::MIN, f32::MIN);
     let mut tris = Vec::new();
     for (pts, cell, ramp) in polys {
@@ -275,6 +438,7 @@ pub fn read_floors(store: &RetailDatStore, block: u16, start: u16) -> Option<Flo
         tris,
         bounds,
         cell_level,
+        stairs,
     })
 }
 
@@ -409,8 +573,9 @@ pub struct DungeonMap {
     kept_for: Option<String>,
     unsaved: bool,
     saved_at: f64,
-    /// Whether the player was in a dungeon last frame.
+    /// Whether the player was in a dungeon last frame, and in which landblock.
     was_in: bool,
+    was_block: Option<u16>,
     /// The Map window shows the dungeon, rather than the world.
     pub showing: bool,
     /// The level chosen with Up and Down; `None` follows the player.
@@ -419,8 +584,8 @@ pub struct DungeonMap {
     pub all_lit: bool,
     pub creatures: bool,
     pub doors: bool,
-    /// The pictures drawn, and how, newest last: the Map's and the radar's.
-    drawn: Vec<(String, Look, usize)>,
+    /// The pictures drawn, of which landblock and how, newest last: the Map's and the radar's.
+    drawn: Vec<(String, u16, Look, usize)>,
     serial: u64,
     /// How many times the fit the view is, and where its middle is in landblock metres while
     /// the player has dragged it; `None` follows the player.
@@ -448,6 +613,7 @@ impl DungeonMap {
                 self.save();
             }
             self.was_in = false;
+            self.was_block = None;
             self.showing = false;
             return;
         };
@@ -468,7 +634,14 @@ impl DungeonMap {
             self.creatures = true;
             self.doors = true;
         }
+        // A portal from one dungeon to another: the level and view chosen were the last one's.
+        if self.was_block != Some(block) {
+            self.level = None;
+            self.centre = None;
+            self.drag = None;
+        }
         self.was_in = true;
+        self.was_block = Some(block);
         if self.walked.entry(block).or_default().insert(room) {
             self.unsaved = true;
         }
@@ -513,12 +686,14 @@ impl DungeonMap {
     #[must_use]
     pub fn level_shown(&self, cell: Option<u32>, z: f32) -> usize {
         let Some(f) = &self.floors else { return 0 };
-        self.level.unwrap_or_else(|| {
-            f.level_of(
-                cell.map_or(0, |c| u16::try_from(c & 0xFFFF).unwrap_or(0)),
-                z,
-            )
-        })
+        self.level
+            .map(|l| l.min(f.levels.len().saturating_sub(1)))
+            .unwrap_or_else(|| {
+                f.level_of(
+                    cell.map_or(0, |c| u16::try_from(c & 0xFFFF).unwrap_or(0)),
+                    z,
+                )
+            })
     }
 
     /// The level the player stands on, in `cell` at height `z`, whatever level the map shows.
@@ -540,8 +715,12 @@ impl DungeonMap {
     ) -> Option<crate::art::Sprite> {
         let floors = Arc::clone(self.floors.as_ref()?);
         let walked = self.walked.get(&floors.block).cloned().unwrap_or_default();
-        let wanted = (look, walked.len());
-        let at = match self.drawn.iter().position(|(_, l, n)| (*l, *n) == wanted) {
+        let wanted = (floors.block, look, walked.len());
+        let at = match self
+            .drawn
+            .iter()
+            .position(|(_, b, l, n)| (*b, *l, *n) == wanted)
+        {
             Some(at) => at,
             None => {
                 if self.drawn.len() >= 2 {
@@ -552,7 +731,7 @@ impl DungeonMap {
                 let key = format!("dungeon.picture.{}", self.serial);
                 let image = picture(&floors, look, &walked);
                 art.cached(&key, || Some(image));
-                self.drawn.push((key, look, walked.len()));
+                self.drawn.push((key, floors.block, look, walked.len()));
                 self.drawn.len() - 1
             }
         };
@@ -674,6 +853,7 @@ mod tests {
             tris,
             bounds: (0.0, 0.0, 10.0, 10.0),
             cell_level: HashMap::from([(0x100, 0), (0x101, 1)]),
+            stairs: Vec::new(),
         };
         assert_eq!(floors.level_of(0x101, 6.0), 1);
         assert_eq!(floors.level_of(0x999, 7.0), 1);
@@ -691,5 +871,181 @@ mod tests {
         // A room not walked is dark, walked it is lit; outside the room nothing is drawn.
         assert!(lit.bgra[middle] > dark.bgra[middle]);
         assert_eq!(lit.bgra[3], 0);
+    }
+
+    /// Three square rooms stacked 6 m apart, and a fourth room on the bottom level beside them
+    /// with nothing over it.
+    fn stacked() -> Floors {
+        let square = |(x0, x1): (f32, f32), cell: u16, level: u8| {
+            [
+                [(x0, 0.0), (x1, 0.0), (x1, 10.0)],
+                [(x0, 0.0), (x1, 10.0), (x0, 10.0)],
+            ]
+            .map(|pts| Tri {
+                pts,
+                cell,
+                level,
+                ramp: false,
+            })
+        };
+        let tris = [
+            square((0.0, 10.0), 0x100, 0),
+            square((0.0, 10.0), 0x101, 1),
+            square((0.0, 10.0), 0x102, 2),
+            square((10.0, 20.0), 0x103, 0),
+        ]
+        .concat();
+        Floors {
+            block: 1,
+            levels: vec![0.0, 6.0, 12.0],
+            tris,
+            bounds: (0.0, 0.0, 20.0, 10.0),
+            cell_level: HashMap::from([(0x100, 0), (0x101, 1), (0x102, 2), (0x103, 0)]),
+            stairs: Vec::new(),
+        }
+    }
+
+    #[test]
+    fn a_marker_ahead_of_a_player_facing_east_stands_east_on_the_floor_there() {
+        let near =
+            |a: (f32, f32), b: (f32, f32)| (a.0 - b.0).abs() < 1e-4 && (a.1 - b.1).abs() < 1e-4;
+        assert!(near(spot_of((5.0, 5.0), 0.0, 2.0, 10.0), (7.0, 15.0)));
+        assert!(near(spot_of((5.0, 5.0), 90.0, 0.0, 10.0), (15.0, 5.0)));
+        assert!(near(spot_of((5.0, 5.0), 90.0, 3.0, 0.0), (5.0, 2.0)));
+        // Only the bottom level has floor to the east, so a marker there up high is on it.
+        let floors = stacked();
+        let spot = spot_of((5.0, 5.0), 90.0, 0.0, 10.0);
+        assert_eq!(floors.level_at(spot, 9.0), 0);
+    }
+
+    #[test]
+    fn another_dungeon_s_picture_is_drawn_anew_and_its_level_is_not_carried_over() {
+        let art = crate::art::Art::new(Arc::new(crate::pieces::Pieces::built_in()));
+        let look = Look {
+            level: 0,
+            all_levels: false,
+            all_lit: false,
+        };
+        let mut map = DungeonMap {
+            floors: Some(Arc::new(stacked())),
+            ..DungeonMap::default()
+        };
+        map.walked.insert(1, BTreeSet::from([0x100]));
+        map.picture_sprite(&art, look);
+        let mut other = stacked();
+        other.block = 2;
+        map.floors = Some(Arc::new(other));
+        map.walked.insert(2, BTreeSet::from([0x100]));
+        map.picture_sprite(&art, look);
+        assert_eq!(map.pictures(), 2);
+
+        // A level chosen past the last of a smaller dungeon is shown as its top.
+        let mut one = stacked();
+        one.levels.truncate(1);
+        map.floors = Some(Arc::new(one));
+        map.level = Some(2);
+        assert_eq!(map.level_shown(None, 0.0), 0);
+
+        // A portal straight from one dungeon to another follows the player again.
+        let mut state = crate::ui::game::GameState {
+            in_world: true,
+            in_dungeon: true,
+            cell: Some(1 << 16 | 0x0100),
+            ..Default::default()
+        };
+        map.follow(&state, &art, None, "", 0.0);
+        map.level = Some(2);
+        map.centre = Some((1.0, 1.0));
+        map.follow(&state, &art, None, "", 0.0);
+        assert_eq!(map.level, Some(2));
+        state.cell = Some(2 << 16 | 0x0100);
+        map.follow(&state, &art, None, "", 0.0);
+        assert_eq!((map.level, map.centre), (None, None));
+    }
+
+    #[test]
+    fn a_marker_s_level_is_the_floor_it_stands_on_above_below_or_on_the_player_s() {
+        let floors = stacked();
+        let player = floors.level_of(0x101, 6.0);
+        assert_eq!(player, 1);
+        let off = |at: (f32, f32), z: f32| {
+            isize::try_from(floors.level_at(at, z)).unwrap() - isize::try_from(player).unwrap()
+        };
+        // On the player's level, standing or a little under its floor.
+        assert_eq!(off((5.0, 5.0), 6.0), 0);
+        assert_eq!(off((5.0, 5.0), 5.5), 0);
+        // Above and below, by the same bands as the rooms.
+        assert_eq!(off((5.0, 5.0), 12.2), 1);
+        assert_eq!(off((5.0, 5.0), 0.3), -1);
+        // Up high where only the bottom level has floor is still the bottom level.
+        assert_eq!(off((15.0, 5.0), 9.0), -1);
+        // Off every floor it falls back to the heights alone.
+        assert_eq!(off((50.0, 50.0), 12.0), 1);
+    }
+
+    #[test]
+    fn a_flight_of_ramps_is_one_stair_up_from_its_foot_and_down_from_its_top() {
+        // Two ramps meeting halfway, rising from 0 m to 6 m, and a short slope on the floor.
+        let ramp = |x0: f32, z0: f32, z1: f32| -> Floor {
+            (
+                vec![
+                    (x0, 0.0, z0),
+                    (x0 + 5.0, 0.0, z1),
+                    (x0 + 5.0, 3.0, z1),
+                    (x0, 3.0, z0),
+                ],
+                0x104,
+                true,
+            )
+        };
+        let polys = vec![
+            ramp(0.0, 0.0, 3.0),
+            ramp(5.0, 3.0, 6.0),
+            ramp(30.0, 0.0, 0.5),
+            (
+                vec![(0.0, 0.0, 0.0), (1.0, 0.0, 0.0), (1.0, 1.0, 0.0)],
+                0x100,
+                false,
+            ),
+        ];
+        let stairs = stairs_of(&polys);
+        assert_eq!(stairs.len(), 1, "{stairs:?}");
+        assert_eq!((stairs[0].low, stairs[0].high), (0.0, 6.0));
+        // Stepped onto at the lower ramp's middle and the upper ramp's.
+        assert_eq!((stairs[0].foot, stairs[0].top), ((2.5, 1.5), (7.5, 1.5)));
+        let mut floors = stacked();
+        floors.stairs = stairs;
+        let way = |level| {
+            floors
+                .stairs_from(level)
+                .iter()
+                .map(|s| s.1)
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(way(0), [true]);
+        assert_eq!(way(1), [false]);
+        assert!(way(2).is_empty());
+    }
+
+    #[test]
+    fn markers_on_other_levels_are_dimmed_and_farther_ones_shown_only_with_all_levels() {
+        assert_eq!(marker_opacity(0, false, false), Some(1.0));
+        assert_eq!(marker_opacity(1, false, false), Some(0.55));
+        assert_eq!(marker_opacity(-1, false, false), Some(0.55));
+        assert_eq!(marker_opacity(2, false, false), None);
+        assert_eq!(marker_opacity(-3, true, false), Some(0.3));
+        // The selection stays whole however far it is.
+        assert_eq!(marker_opacity(-1, false, true), Some(1.0));
+        assert_eq!(marker_opacity(4, false, true), Some(1.0));
+    }
+
+    #[test]
+    fn the_tooltip_names_a_marker_s_level_in_words() {
+        assert_eq!(level_phrase(0), None);
+        assert_eq!(level_phrase(1).as_deref(), Some("One level up"));
+        assert_eq!(level_phrase(-1).as_deref(), Some("One level down"));
+        assert_eq!(level_phrase(2).as_deref(), Some("Two levels up"));
+        assert_eq!(level_phrase(-3).as_deref(), Some("Three levels down"));
+        assert_eq!(level_phrase(12).as_deref(), Some("12 levels up"));
     }
 }

@@ -27,6 +27,7 @@ use super::Windows;
 use crate::art::{AcArt as _, Art, Family, Image, Sprite};
 use crate::draw::{Rect, WHITE};
 use crate::ui::game::GameState;
+use crate::ui::hud::glyphs;
 use crate::ui::kit::{self, Ctx};
 use crate::ui::paint::{Align, Painter, TextStyle};
 use crate::ui::Outcome;
@@ -1264,8 +1265,11 @@ impl Windows {
         if let Some((mx, my)) = self.dungeon.drag {
             if ctx.input.down[0] {
                 let (nx, ny) = ctx.input.mouse;
-                self.dungeon.centre =
-                    Some((centre.0 - (nx - mx) / scale, centre.1 + (ny - my) / scale));
+                // A click that doesn't move leaves the view following the player.
+                if (nx, ny) != (mx, my) {
+                    self.dungeon.centre =
+                        Some((centre.0 - (nx - mx) / scale, centre.1 + (ny - my) / scale));
+                }
                 self.dungeon.drag = Some((nx, ny));
             } else {
                 self.dungeon.drag = None;
@@ -1292,11 +1296,27 @@ impl Windows {
             ),
             WHITE,
         );
-        // What the game has sent of the dungeon: creatures, doors and portals.
+        // The stairs from the level shown, each with an arrow up or down, named under the pointer.
+        for (stair, up) in floors.stairs_from(level) {
+            let at = on(if up { stair.foot } else { stair.top });
+            aw::stair_sign(p, at, k, up);
+            let (mx, my) = ctx.input.mouse;
+            if ctx.over(&area) && (mx - at.0).powi(2) + (my - at.1).powi(2) <= (9.0 * k).powi(2) {
+                let name = if up { "Stairs up" } else { "Stairs down" };
+                self.tip = Some((name.to_owned(), Vec::new()));
+            }
+        }
+        // What the game has sent of the dungeon: creatures, doors and portals. Those on other
+        // levels are dimmed with a sign of which way, the selection whole; nearer levels draw
+        // over farther ones, and the one under the pointer is named.
         let label = TextStyle::new(Family::Body, 12.0, 0xFFE8_D0FF).edge(0xFF00_0000);
+        let selected = state.target.as_ref().map(|t| t.id);
+        let shown_at = isize::try_from(level).unwrap_or(0);
+        let mut marks = Vec::new();
         for t in &state.targets {
             let bits = state.blip_bits.get(&t.id).copied().unwrap_or(0);
             let mark = aw::mark_of(t.kind, bits, false);
+            let chosen = selected == Some(t.id);
             let shown = match mark {
                 aw::Mark::Monster => self.dungeon.creatures,
                 aw::Mark::Portal | aw::Mark::Door => self.dungeon.doors,
@@ -1305,14 +1325,48 @@ impl Windows {
                 }
                 _ => false,
             };
-            if !shown {
+            if !shown && !chosen {
                 continue;
             }
-            let at = on((x + t.dx, y + t.dy));
+            let spot = crate::ui::dungeon::spot_of((x, y), state.heading, t.dx, t.dy);
+            let dz = state.heights.get(&t.id).copied().unwrap_or(0.0);
+            let off = isize::try_from(floors.level_at(spot, z + dz)).unwrap_or(0) - shown_at;
+            let Some(a) = crate::ui::dungeon::marker_opacity(off, self.dungeon.all_levels, chosen)
+            else {
+                continue;
+            };
+            marks.push((t, mark, spot, off, a, chosen));
+        }
+        marks.sort_by_key(|m| std::cmp::Reverse(m.3.unsigned_abs()));
+        let mut hovered: Option<(f32, &str, isize)> = None;
+        for (t, mark, spot, off, a, chosen) in marks {
+            let at = on(spot);
+            let from = p.list.mark();
             aw::draw_mark(p, mark, at, k, aw::mark_colour(mark, 0));
+            if chosen {
+                aw::ring(p, at, 7.5 * k, 1.4 * k, 0xFFFF_E050, false);
+            }
             if mark == aw::Mark::Portal {
                 p.text(&label, at.0 + 9.0 * k, at.1 - 9.0 * k, &t.name);
             }
+            if off != 0 {
+                aw::level_sign(p, at, k, (off > 0, off.unsigned_abs() > 1));
+            }
+            aw::fade_from(p, from, a);
+            let (mx, my) = ctx.input.mouse;
+            let dist = (mx - at.0).powi(2) + (my - at.1).powi(2);
+            if ctx.over(&area)
+                && dist <= (10.0 * k).powi(2)
+                && hovered.is_none_or(|(d, ..)| dist < d)
+            {
+                hovered = Some((dist, &t.name, off));
+            }
+        }
+        if let Some((_, name, off)) = hovered {
+            let lines = crate::ui::dungeon::level_phrase(off)
+                .map(|l| vec![format!("{l}.")])
+                .unwrap_or_default();
+            self.tip = Some((name.to_owned(), lines));
         }
         if let Some(arrow) = p.piece("minimap.arrow") {
             let ah = 22.0 * k;
@@ -1329,23 +1383,23 @@ impl Windows {
         // Under the picture: the levels, and what shows.
         let row = area.bottom() + 10.0 * k;
         let n = floors.levels.len();
-        if kit::button(
-            p,
-            ctx,
+        let (up, down) = (
             Rect::new(area.x, row, 64.0 * k, 26.0 * k),
-            "Up",
-            level + 1 < n,
-        ) {
+            Rect::new(area.x + 70.0 * k, row, 64.0 * k, 26.0 * k),
+        );
+        let (can_up, can_down) = (level + 1 < n, level > 0);
+        if kit::button(p, ctx, up, "", can_up) {
             self.dungeon.level = Some((level + 1).min(n.saturating_sub(1)));
         }
-        if kit::button(
-            p,
-            ctx,
-            Rect::new(area.x + 70.0 * k, row, 64.0 * k, 26.0 * k),
-            "Down",
-            level > 0,
-        ) {
+        kit::glyph_label(p, ctx, up, glyphs::UP_ARROW, "", can_up, false);
+        if kit::button(p, ctx, down, "", can_down) {
             self.dungeon.level = Some(level.saturating_sub(1));
+        }
+        kit::glyph_label(p, ctx, down, glyphs::DOWN_ARROW, "", can_down, false);
+        for (r, tip) in [(up, "Up one level"), (down, "Down one level")] {
+            if ctx.input.hover(&r) {
+                self.tip = Some((tip.to_owned(), Vec::new()));
+            }
         }
         p.text(
             &text,
@@ -1353,10 +1407,13 @@ impl Windows {
             row + 4.0 * k,
             &format!("Level {} of {n}", n - level),
         );
+        let small = TextStyle::new(Family::Body, 12.0, ctx.colours.text()).edge(ctx.colours.edge());
+        const ALL: &str = "Show All Levels";
+        let all_w = p.measure(&small, ALL) + 28.0 * k;
         if kit::button_lit(
             p,
             ctx,
-            Rect::new(area.right() - 214.0 * k, row, 96.0 * k, 26.0 * k),
+            Rect::new(area.right() - all_w - 88.0 * k, row, 80.0 * k, 26.0 * k),
             "Here",
             true,
             self.dungeon.level.is_none() && self.dungeon.centre.is_none(),
@@ -1365,23 +1422,18 @@ impl Windows {
             self.dungeon.centre = None;
             self.dungeon.zoom = 1.0;
         }
-        if kit::button_lit(
-            p,
-            ctx,
-            Rect::new(area.right() - 110.0 * k, row, 110.0 * k, 26.0 * k),
-            "All Levels",
-            true,
-            self.dungeon.all_levels,
-        ) {
-            self.dungeon.all_levels = !self.dungeon.all_levels;
+        let r = Rect::new(area.right() - all_w, row + 2.0 * k, all_w, 22.0 * k);
+        if let Some(now) = kit::check_row(p, ctx, r, self.dungeon.all_levels, &small, ALL) {
+            self.dungeon.all_levels = now;
         }
-        let small = TextStyle::new(Family::Body, 12.0, ctx.colours.text()).edge(ctx.colours.edge());
         let mut left = area.x;
         let second = row + 34.0 * k;
+        // Ticked shows which rooms you have walked; unticked lights every room.
+        let mut explored = !self.dungeon.all_lit;
         for (caption, on) in [
             ("Creatures", &mut self.dungeon.creatures),
             ("Doors and Portals", &mut self.dungeon.doors),
-            ("Rooms Not Seen", &mut self.dungeon.all_lit),
+            ("Explored Status", &mut explored),
         ] {
             let r = Rect::new(
                 left,
@@ -1394,6 +1446,7 @@ impl Windows {
             }
             left = r.right() + 16.0 * k;
         }
+        self.dungeon.all_lit = !explored;
     }
 
     /// In explore mode a click on the picture that does not pan moves the camera there, onto the

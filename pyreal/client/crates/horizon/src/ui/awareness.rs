@@ -501,6 +501,63 @@ pub fn draw_mark(p: &mut Painter<'_>, mark: Mark, at: (f32, f32), k: f32, colour
     }
 }
 
+/// A see-through arrowhead on the marker at `at`, drawn with it so it fades with it: pointing up
+/// for a marker on a level above and down for one below, two stacked for two or more levels away.
+pub fn level_sign(p: &mut Painter<'_>, at: (f32, f32), k: f32, (up, two): (bool, bool)) {
+    let (half, tall) = if two {
+        (2.6 * k, 2.4 * k)
+    } else {
+        (3.0 * k, 3.2 * k)
+    };
+    let head = |p: &mut Painter<'_>, top: f32| {
+        let mut dy = 0.0;
+        while dy < tall {
+            let t = (dy + 0.5) / tall;
+            let w = half * if up { t } else { 1.0 - t };
+            p.fill(Rect::new(at.0 - w, top + dy, 2.0 * w, 1.0), 0xBFFF_F6E4);
+            dy += 1.0;
+        }
+    };
+    if two {
+        let step = 1.7 * k;
+        let top = at.1 - (tall + step) / 2.0;
+        head(p, top);
+        head(p, top + step);
+    } else {
+        head(p, at.1 - tall / 2.0);
+    }
+}
+
+/// An arrowhead on stairs at `at`, outlined to stand out on any floor: up for stairs that climb
+/// from the level shown, down for stairs that lead below it.
+pub fn stair_sign(p: &mut Painter<'_>, at: (f32, f32), k: f32, up: bool) {
+    let (half, tall) = (4.5 * k, 5.0 * k);
+    for (grow, colour) in [(1.2 * k, 0xB000_0000), (0.0, 0xE6FF_F6E4)] {
+        let (h, w) = (tall + 2.0 * grow, half + 1.4 * grow);
+        let top = at.1 - h / 2.0;
+        let mut dy = 0.0;
+        while dy < h {
+            let t = (dy + 0.5) / h;
+            let half_w = w * if up { t } else { 1.0 - t };
+            p.fill(
+                Rect::new(at.0 - half_w, top + dy, 2.0 * half_w, 1.0),
+                colour,
+            );
+            dy += 1.0;
+        }
+    }
+}
+
+/// Multiply the opacity of everything drawn since `from` (the list's mark) by `a`.
+pub fn fade_from(p: &mut Painter<'_>, from: usize, a: f32) {
+    if a >= 1.0 {
+        return;
+    }
+    for q in p.list.quads.get_mut(from..).unwrap_or_default() {
+        q.colour = crate::draw::with_alpha(q.colour, a);
+    }
+}
+
 /// The rings at `metres` on a radar centred on `centre` whose `radius` pixels reach `range`
 /// metres, each named at its lower right; those past the rim are left out.
 pub fn draw_rings(
