@@ -2,7 +2,7 @@
 # by `cargo xtask base-pack build` into <target>/base-pack/base-pack.dat, which must
 # hash to `sha256`. `cargo xtask base-pack update [<rev>]` moves the pin.
 repository = "../dereth-enhanced-environment"
-commit = "247c436e4da5cf0ffb7b48eacce817bafbba4c36"
-version = "0.5.5.0"
-sha256 = "a3988ee7e44761ea0c530a0988669433dc7b1aa6b0a9d4e913da6750609b7daa"
-bytes = 404815872
+commit = "3fc6ae885f6bded6d2138947af7284e6ea4c4e76"
+version = "0.5.6.0"
+sha256 = "eb4a4f86b01810413f6f0fb52638df67caa075875ff103f0fcedfff79407aa2f"
+bytes = 417990656

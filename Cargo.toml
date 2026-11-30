@@ -72,7 +72,7 @@ exclude = ["third_party/wgpu-hal"]
 
 [workspace.package]
 # Pyreal's release version, which every crate carries (RELEASING.md).
-version = "0.4.0"
+version = "0.4.1"
 edition = "2021"
 rust-version = "1.98"
 license = "MIT"
@@ -143,6 +143,8 @@ gilrs = { version = "0.11", default-features = false }
 flate2 = { version = "1", default-features = false, features = ["zlib-rs"] }
 glam = "0.30"
 png = "0.17"
+# DEFLATE for the data records a server sends compressed (`pyreal-dat`): pure Rust.
+miniz_oxide = "0.8"
 pollster = "0.4"
 raw-window-handle = "0.6"
 serde_json = "1"

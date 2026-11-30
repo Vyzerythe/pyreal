@@ -7,6 +7,93 @@ and the versions follow [Semantic Versioning](https://semver.org/). While the ve
 
 ## [Unreleased]
 
+## [0.4.1] - 2026-11-29
+
+### Added
+
+- K'naths are cut gems. Each keeps its own colour or picture and its size, drawn as clear crystal that bends what lies behind it, with facets that flash and sparkle as it moves. The glowing light some K'naths carry inside, the K'nath Mother's among them, shines through the gem.
+- Gelatin and the Gumdrops are soft jelly in their own colours. They wobble and settle as they move, turn, leap and land, and the Gumdrops are frosted with glinting sugar.
+- L'il Pat of Butter is a soft pat of butter. It wobbles as it moves, as the jelly creatures do.
+- The Gummy Ursuin is a red gummy of clear, glossy gel, and moves as it always has.
+- Slow Down in the Background on the Graphics page draws about two frames a second while another window is active, to save power and keep your computer cooler. The game, chat and sound keep going, and full speed returns as soon as you click back. It is off until you tick it.
+- An art pack can give an object several looks, and each object keeps the same one. In the Enhanced Environment pack, the treasure pile that wisps, elementals and other creatures leave instead of a corpse has six looks: a heap of coins and gems with a crown, coins run out of a tipped goblet, a casket tipped over, two leather purses, a burlap sack or a dropped rucksack, each spilling coins. A creature's pile is drawn about twice the size it was. A pack model can name the least scale an object is drawn at.
+- The lasers that crystals fire along the ground in the K'nath lands, and across rooms in the Warded Dungeon Passage, are beams of light. Each shoots out from its crystal with a white-hot core in a cyan glow, fades as it always did, and lights the ground and the crystals beside it.
+- The holiday decorations in houses are remade in the Enhanced Environment pack. The Little Pine Tree is a full fir hung evenly with glass balls, a gold tinsel garland and a gold star, and its bulbs glow red, green, blue, gold and magenta and light the room in their colours. The Pile of Presents has glossy striped paper, satin ribbons and bows. The wreaths are round with red flowers, the Holiday Lights are mirrored glass balls that light the room, and the small and large pines are the forest's own pines.
+- From the day after Thanksgiving to December 30, by your computer's clock, the great snowy spruce beside the Giant Snowman is dressed as a giant holiday tree, with glass balls, tinsel and coloured bulbs that light its branches at night. An art pack can stand a model in for one placed object on chosen days this way.
+- An art pack's models can glow in their own colours, and its lights can have a colour of their own. One object can have several coloured lights.
+- An art pack can give a snowy model a look for land without snow. The pines at the Woodsman's stall by Holtburg and in Glenden Wood are green, and Frost Haven's keep their snow.
+- The Graveyard has a purple-black sky that swirls slowly overhead, low violet clouds, a dark mist in the hollows and muted colour, in place of the original's spinning domes. Its candles burn with purple flames and cast a purple light. The gloom lies over the gravestones, the Blight Rat pit and the ground round them, and comes in gradually as you walk in. An art pack can give any stretch of land a look of its own this way.
+- An item's details, on hover and in the Examine window, say which slot it goes in, such as Left or Right Finger, Shield or Chest, Abdomen and Upper Arms. A requirement your character does not meet is shown in red, and an item your character cannot equip opens with "This item cannot be equipped." in red. An item your character can wear but whose magic will not work for you opens with "This item cannot be activated." in red.
+- Distant Landmarks on the Graphics page draws towers, mesas, giant trees and other large objects beyond the nearby land, out to the terrain draw distance, so they stand on the horizon as you travel. All Buildings also draws the houses and shops of distant towns. Trees placed beside them are drawn as the far trees are. It is set to Landmarks until you change it.
+- An art pack can make a picture glow in its own colour by day and night, for lamp glass and fire. It can also light window glass from within with warm lamplight from dusk to dawn, so houses look lived in at night and plain by day.
+- An art pack can say which ground a model's surface is. A model's pond or stream named as water is drawn as water, with small waves, its bed seen through it, deeper water greener and foam along its edge. Wading stirs it into rings and froth round your legs, and a stream's ripples run downstream.
+- Where a model's surfaces the pack names as different grounds meet, such as grass, mud and a stream bed, their borders blend along a soft, wandering edge.
+- Grass and the ground cover grow on a model's surfaces the pack names as grassland or other land grounds as they do on the land, and keep clear of the buildings standing there.
+- @minreport prints a short report line with only where you stand, where the camera is, the draw distance and the size of the window and the 3D view, and copies it to the clipboard. It reads anywhere a full @report line does.
+- Right-click something in the world, or the name bar of what you have selected, to see what you can do with it. A pack on the ground offers Open and Pick Up, a chest or corpse offers Open, a thing on the ground offers Pick Up, and anything else offers Use. Each also offers Examine. A right-click on a creature, a person or another player still examines them. F uses what you have selected, so it opens a pack on the ground, and Shift+F picks it up. The Key Bindings page calls Shift+F Pick Up Selected. A right-click menu opens beside the pointer, in the world and on an item in a window.
+- The Alchemy Forge's brew swirls and boils, and its colour turns slowly through the rainbow, once every 30 seconds. Its smoke, flame and light change colour with it. The Salvaging Forge glows only at its coals and in its firebox.
+- A world's server can send an art pack of its own, and Pyreal draws it over the Enhanced Environment pack while you play in that world. It can change the look of the world's land, buildings, water and lights, but never its creatures. Pyreal keeps the pack until the server changes it and draws nothing of it in other worlds. A pack that is larger than 512 MB, or not the one the server named, is left out.
+
+### Fixed
+
+- A waterfall that pours off a high ledge into the sea or a lake far below is drawn all the way down, with foam and mist where it lands.
+- Waterfalls poured by objects make the sound of falling water, as the land's waterfalls do.
+- The game no longer stalls for a moment when many people come into view at once, such as on stepping through a door into a busy dungeon hub. Those nearest you appear first and the rest follow over the next few frames.
+- Each puff of the grey mist in caves and dungeons fades in gently, so the mist no longer pulses as new puffs appear.
+- The grey mist that drifts in caves and dungeons is a faint veil again, as it was in the original, with the torches and walls showing through it. In dark places it used to glow bright white, as if a light shone behind it.
+- The small wisps of steam that rise from pools in caves are drawn as soft steam, lit by the room around them.
+- A chest or corpse that holds packs lists them down the left of the Loot window, under the chest's own picture. Click a pack to see what it holds, and click the chest to go back to its own slots. You can drag things into and out of a pack in the chest, drag a pack out of the chest, and drop one of your packs in. A chest with room for packs, such as a house's storage chest, shows its empty pack slots there even when it holds none. Loot All takes the chest's loose items first and then its packs, with what is in them.
+- At a vendor that takes coins, tokens or another item in place of pyreals, the Shop window's prices, the shopping list and "You have" on the Buy tab count in that item, by its name, and follow the coins you carry as they change. They used to read as pyreals, so 10 coins showed as 10p beside your pyreals. The Sell tab stays in pyreals, as the vendor pays in pyreals.
+- A ring, bracelet, necklace, trinket or sigil dragged onto its slot in the Character window goes on there, and a ring or bracelet goes on the side you dropped it on. A weapon or ammunition dragged onto its slot is wielded. They used to be refused with "You can't put that item there", which is still said when an item is dropped on a slot it does not go in.
+- The spells you cast on creatures, shown on their health bars, are forgotten when you leave the world, so your next character's bars start clear.
+- A click on the Map's Dungeon tab leaves the view following you. Only a drag holds it still.
+- After a portal from one dungeon straight into another, the Map's Dungeon tab shows the new dungeon and its levels.
+- The crafting forges, smelting and cooking vats, Doriathazaar's Horde and the trees, rubble and fallen rocks that the server places are drawn as the art pack's models, each facing the way the original does. The original game counts these as creatures, and creatures kept their original models. Creatures take their models, bodies and materials from the built-in pack alone, never from an art pack added over it.
+- Filter Items rules on a number, such as an armor level, or on an item's details judge every assessed item in your packs. They used to read the assessment of the item under the pointer alone, so other items were dimmed or let through wrongly and Assess kept asking the game about them.
+- On a world that keeps every chat tab in the main window, putting the tabs in order leaves each tab in its own window for the worlds that allow chat windows.
+- Importing chat rules you exported adds each rule once. A rule that looks in a group of chat types, such as Magic or Tells, came back as a rule for each chat type in it, so importing your own file again added copies.
+- A chat rule made with Hide Them or Move Them To from a line of two paragraphs, or from a long line full of numbers and punctuation, works the same after you restart. It used to be cut short when read back and could catch other lines.
+- Loot Sorting never tries to put a side pack into another pack. A Keep or name rule that picked a side pack in the main pack left Sort Now lit for good.
+- Resting the pointer on a Loot Sorting rule with no pack chosen outlines nothing. It used to outline every item in the main pack that no rule picks.
+- A Loot Sorting name rule you have not named yet is kept when you log out and back in.
+- Typing in the name box of a Loot Sorting rule past the thirtieth no longer types into the Rename box as well.
+- An item's assessment stays current when you wield it or take it off. It used to be marked as out of date and was not kept for your next log-in.
+- Loot All leaves an item behind as one you can carry only one of only when the server says so. An item the server refused for another reason, such as your load, was taken for one when you carried another like it, and later runs left it on that corpse.
+- The Experience Tracker starts a new session each time you come into the world. Logging back in as the same character carried the last session on, with the time away counted in its rates.
+- The Experience Tracker no longer reads 24h for a time just under a day, or 1000K for a number just under a million.
+- The dust round a portal fades in and out with the portal. It used to show at full strength as the portal faded in, and vanish all at once as it faded out.
+- After a long walk, the waterfalls near you stay where they belong while the land ahead loads. For a few seconds they could vanish, or be drawn and heard far from their pools.
+- Report a Bug no longer closes the game when the report holds a letter such as é, an emoji or other text beyond plain English letters, in what you type, in the game's log or in a folder name.
+- Report a Bug hides your network address and your user name in more of the places they appear in the game's log.
+- On the Map's Dungeon tab, creatures, doors and portals stay where they stand as you turn. They used to swing round you with your heading, and could be marked a level up or down while on your own level. The radar's marks for other levels had the same fault.
+- The waves of ring spells such as Tectonic Rifts and Cassius' Ring of Fire fade out as they end. Their rings, glows and light used to vanish at once. The pieces of Bed of Blades, Spike Strafe, Hammering Crawler and other spells whose pieces have no impact of their own fade where they land instead of vanishing, and their last sparks burn out. Fade Objects In and Out on the Graphics page turns this off.
+- A flat slab no longer covers the grass by the Mhoire Armory in the Graveyard. The armory's hall runs under the hillside and its ceiling rises just above the grass, and Pyreal cut the ground away over it though nothing there shows the hall. The ground over a room is now cut only while you can see into the room.
+- With the original look, the Graveyard's swirling black sky reaches down to the hills as it does in the original game, instead of fading into the distance fog. Anything as large as the sky is now drawn without fog.
+- The green braziers in dungeons burn with tall green flames again. Pyreal drew their flames as a glowing green ball, the look meant for an acid elemental's cloud.
+- The Graveyard's swirling black sky no longer vanishes when you look up. The sky is a set of huge domes that each rise from a point on the ground, and Pyreal left out any dome whose foot was out of view.
+- Opening a hook in a house shows a small window with its one slot, as the original game does, instead of a chest's four rows of empty slots. Any chest, corpse or storage chest shows as many empty slots as it can hold, up to four rows. The name of what is open is centred over its slots.
+- A click on a plugin's button just under a list goes to the button. It used to pick a row of the list that was scrolled out of sight.
+- After you change worlds, a plugin's journeys use only the portals the new world's server publishes. They used to keep the last world's portals too.
+- After you log in or change worlds, the first buildings and trees drawn no longer keep a snowy look on bare ground.
+
+### Changed
+
+- The base art pack is Enhanced Environment 0.5.6. It brings the remade treasure pile, haystacks, sleeping mats and bedrolls, the dwarven crafting forges, the K'naths as cut gems, Gelatin, the Gumdrops and L'il Pat of Butter as soft jelly, the Graveyard's purple-black ambience, the holiday decorations and giant holiday tree, lighter trees, boulders and cacti, and the cave reed clump painted anew.
+- Choosing your own art packs is turned off for now. The Data Files panel no longer lists art packs or offers Add Pack, and Settings no longer has Selected Art Pack. The world is drawn with the built-in Enhanced Environment pack and what each world sends. Your list of packs stays on disk for later.
+- The Journal's Timers views, the Notebook's tags and the Titles tab's sorts are the game's usual buttons, the chosen one lit.
+- Ring spells, such as Cassius' Ring of Fire, Halo of Frost, Tectonic Rifts and the creatures' rings, are drawn as one round ring that spins hard as it grows outward. Each used to be eight separate pieces with corners. Their embers, sparks, arcs and glints ride round the ring and are flung off as it spins. Searing Disc II, Heavy Acid Ring and the Withering spells, which send acid strikes rather than a ring, now draw the same spinning acid ring in place of a cloud of green puffs.
+- The selected item glows in Sense's amber, breathing slowly, in the packs, on the character's slots, in a corpse or chest, in the vendor's lists, on the shortcut bar and on the ammunition slot. Each item of a group picked with Ctrl or Shift glows a little less. The glow lies under the stack count, the Keep and Junk marks and the uses bar.
+- What you drag shows faintly under the pointer, so you can see where it will go. Dragging an item of a group shows two more of the group behind it and how many items you are moving.
+- In the rain all open ground looks wet around the puddles. Stone, roads and cobbles darken most and take a soft sheen of the sky. At night they mirror the light of nearby torches and lamps. While the rain falls, drops ring the wet stone and its reflections shimmer, and water runs down roofs and walls in thin runnels. Roofs shine half as much as the ground at most, and the sheen fades out in the distance, so far hills just look darker. Grass, dirt and sand darken a little. The ground soaks over about a minute, is wetter in a storm, and dries over a few minutes after the rain stops. Ground under roofs and inside buildings and dungeons stays dry, and snow, ice and water are unchanged. This comes with Weather Effects.
+- The Journal's Monsters tab is now the Spawns tab. Its Creatures and Items lists and each page's Information and Loot Drops sit on tabs drawn like the rest of the game's tabs, and the pages' tabs show an information mark and a treasure chest with their names as tooltips. The sort buttons are the game's usual buttons, the chosen one lit. Forget This Creature takes a creature off the list.
+- On the Map's Dungeon tab, the check box that lit every room is now Explored Status, which is ticked to show the rooms you have walked and unticked to light every room, All Levels is a check box called Show All Levels, and the buttons that step between levels are an up arrow and a down arrow, each with a tip that says what it does. Your settings are unchanged.
+- On the Map's Dungeon tab, creatures, people, doors and portals on the levels above and below are dimmed, with a small see-through arrow on each pointing up or down. Those two or more levels away show only with Show All Levels ticked, fainter still and with two arrows. Your selection is ringed in gold and stays bright on any level, with its arrow. Hover over a marker to see its name and level, such as One level up or Two levels down. The radar does the same when Mini Map draws the dungeon's floor under it. Stairs on the Dungeon tab have an arrow showing whether they lead up or down from the level shown.
+- On Settings > Chat > Rules, the Up and Down buttons that reorder rules are an up arrow and a down arrow, each with a tip that says what it does. Each rule says how many lines in your chat history match it, and the Try line says which rule matches the line and what it does with it.
+- The Spellbook's level check boxes sit under the search box and read All, I, II and so on to VIII, spaced evenly. All is ticked while every level is, and clicking it ticks every level or clears them all.
+- Each heritage after Aluvian, Gharu'ndim and Sho is one of a world's systems in the launcher, such as Viamontian heritage or Lugian heritage. Character creation offers only the heritages a world's systems allow.
+- Landscape Smoothing rounds the bends in the ground and keeps straight slopes and cliff faces straight, with no ledges or steps. Small spikes in the land are rounded over more gently. The ground stays within half a metre of the original land at Low, a metre and a quarter at Medium and two and a half metres at High.
+- A world that sends its own data files patches them faster.
+
 ## [0.4.0] - 2026-11-27
 
 ### Added
@@ -639,7 +726,8 @@ work.
 - Far terrain pipelines are made once, and the ray scene gathers nearby statics once a frame.
 - Startup makes its pipelines side by side on several threads, warms up the ray-tracing builders in the background, and keeps a Vulkan pipeline cache in the settings folder, so a first launch on Windows reaches the world about twice as fast and later launches sooner still. The front door says when shaders are being prepared.
 
-[Unreleased]: https://github.com/jacobjohnston/pyreal/compare/v0.4.0...HEAD
+[Unreleased]: https://github.com/jacobjohnston/pyreal/compare/v0.4.1...HEAD
+[0.4.1]: https://github.com/jacobjohnston/pyreal/releases/tag/v0.4.1
 [0.4.0]: https://github.com/jacobjohnston/pyreal/releases/tag/v0.4.0
 [0.3.0]: https://github.com/jacobjohnston/pyreal/releases/tag/v0.3.0
 [0.2.1]: https://github.com/jacobjohnston/pyreal/releases/tag/v0.2.1
