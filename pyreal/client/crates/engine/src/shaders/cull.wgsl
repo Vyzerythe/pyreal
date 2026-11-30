@@ -25,7 +25,8 @@ struct MeshInfo {
     // The coarser mesh drawn from `lod_switch` metres on (none, or nothing drawn).
     lod_next: u32,
     lod_switch: f32,
-    // x: its triangles' mean edge, model units (0: not known).
+    // x: its triangles' mean edge, model units (0: not known); yzw: its own centre, from which
+    // its distance is measured (`sphere` holds its whole degrade chain).
     edge: vec4<f32>,
 }
 
@@ -250,7 +251,9 @@ fn cull(@builtin(global_invocation_id) id: vec3<u32>) {
     // to a picture or to nothing at once. A cascade's casters take a coarser level than the
     // eye's, but never vanish where the eye still sees them.
     var level = mesh;
-    let dm = distance(center, params.eye.xyz);
+    let own = vec4<f32>(mesh.edge.yzw, 1.0);
+    let near = vec3<f32>(dot(inst.m0, own), dot(inst.m1, own), dot(inst.m2, own));
+    let dm = distance(near, params.eye.xyz);
     let d = dm / max(sz, 1e-3) * params.lod_scale;
     var ds = d;
     if (shadow) {

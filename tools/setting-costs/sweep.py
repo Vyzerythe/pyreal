@@ -86,6 +86,7 @@ BASE = {
     "Fidelity.GrassHeight": 170,        # Very Tall
     "Fidelity.DepthMapping": 3,         # High
     "Fidelity.WaterDetail": 2,          # High
+    "Fidelity.DistantLandmarks": 2,     # All Buildings (Off 0, Landmarks 1)
     "Fidelity.LandscapeSmoothing": 3,   # High (Off 0, Medium 1, Low 2, High 3)
     "Fidelity.NoWind": 0,
     "Fidelity.NoSilkCobwebs": 0,
@@ -118,6 +119,7 @@ LIVE = [
     ("Grass Height", "Fidelity.GrassHeight", [("Medium", 100), ("Short", 65)]),
     ("Depth Mapping", "Fidelity.DepthMapping", [("Medium", 2), ("Low", 1), ("Off", 0)]),
     ("Water Detail", "Fidelity.WaterDetail", [("Medium", 1), ("Low", 0)]),
+    ("Distant Landmarks", "Fidelity.DistantLandmarks", [("Landmarks", 1), ("Off", 0)]),
     ("Landscape Smoothing", "Fidelity.LandscapeSmoothing",
      [("Medium", 1), ("Low", 2), ("Off", 0)]),
     ("Foliage Wind", "Fidelity.NoWind", [("Off", 1)]),

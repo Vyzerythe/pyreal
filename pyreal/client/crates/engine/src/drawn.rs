@@ -1,7 +1,7 @@
 //! Landscape Smoothing: retail's surface plus the visual offset of
-//! [`pyreal_terrain::land::drawn`] (retail's facets rounded, within a metre of them, rock bands on
-//! steep ground, kept at retail's height at buildings, statics and water and partly on roads), at
-//! a strength of Low, Medium or High. Physics, picking and the server stay on retail's triangles.
+//! [`pyreal_terrain::land::drawn`] (retail's facets rounded, within a cap of them and planes left
+//! planes, kept at retail's height at buildings, statics and water and partly on roads), at a
+//! strength of Low, Medium or High. Physics, picking and the server stay on retail's triangles.
 //!
 //! The planners work out each block's offset ([`block_field`]); the ground is meshed [`SUB`]
 //! quads a cell and drawn at it ([`crate::terrain::build_block`]), the scenery is placed moved by
@@ -29,6 +29,9 @@ pub const STEP: f32 = 24.0 / SUB as f32;
 pub const BLOCK_SIDE: usize = 8 * SUB + 1;
 /// The height above a model's base its footprint is taken from: what meets the ground.
 const FOOT: f32 = 2.5;
+/// The widest a static's footprint is, metres either way, for it to stand on the drawn ground
+/// ([`small_static`]) rather than keep the ground under it at retail's height.
+pub const SMALL_STATIC: f32 = 3.0;
 
 /// The 3 by 3 records round a block as the offset's landscape, heights through `table`.
 #[derive(Debug)]
@@ -86,6 +89,13 @@ pub fn footprint(store: &RetailDatStore, id: DataId) -> Option<[f32; 4]> {
     boxed
 }
 
+/// Whether footprint `fp` is a small static's: a crystal, a rock, a sign, drawn standing on the
+/// drawn ground ([`scenery_lift`]) rather than pinning it.
+#[must_use]
+pub fn small_static(fp: [f32; 4]) -> bool {
+    fp[2] - fp[0] <= SMALL_STATIC && fp[3] - fp[1] <= SMALL_STATIC
+}
+
 /// Footprint `fp` of an object at `frame` in block `block`, with `margin` round it, as global
 /// ground kept at retail's height.
 fn pin_of(fp: [f32; 4], frame: &Frame, block: (i32, i32), margin: f32) -> Pin {
@@ -103,8 +113,8 @@ fn pin_of(fp: [f32; 4], frame: &Frame, block: (i32, i32), margin: f32) -> Pin {
     }
 }
 
-/// The pins of the buildings and statics of `infos` (block `block` and its neighbours) that reach
-/// it within a fade, each model's footprint looked up in `memo`.
+/// The pins of the buildings and the statics larger than [`SMALL_STATIC`] of `infos` (block `block`
+/// and its neighbours) that reach it within a fade, each model's footprint looked up in `memo`.
 pub fn pins(
     store: &RetailDatStore,
     block: (i32, i32),
@@ -126,16 +136,19 @@ pub fn pins(
         let objects = info
             .buildings
             .iter()
-            .map(|o| (o.id, &o.frame, knobs.get(Knob::PinBuildingMargin)))
+            .map(|o| (o.id, &o.frame, knobs.get(Knob::PinBuildingMargin), false))
             .chain(
                 info.objects
                     .iter()
-                    .map(|o| (o.id, &o.frame, knobs.get(Knob::PinStaticMargin))),
+                    .map(|o| (o.id, &o.frame, knobs.get(Knob::PinStaticMargin), true)),
             );
-        for (id, frame, margin) in objects {
+        for (id, frame, margin, is_static) in objects {
             let Some(fp) = *memo.entry(id.0).or_insert_with(|| footprint(store, id)) else {
                 continue;
             };
+            if is_static && small_static(fp) {
+                continue;
+            }
             let pin = pin_of(fp, frame, *b, margin);
             let r = pin.reach();
             if pin.x + r >= lo.x && pin.x - r <= hi.x && pin.y + r >= lo.y && pin.y - r <= hi.y {

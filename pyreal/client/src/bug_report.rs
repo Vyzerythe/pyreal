@@ -579,6 +579,7 @@ const SETTINGS: &[&str] = &[
     "Fidelity.GrassHeight",
     "Fidelity.WaterDetail",
     "Fidelity.LandscapeSmoothing",
+    "Fidelity.DistantLandmarks",
     "Fidelity.DynamicResolution",
     "Fidelity.RenderScale",
     "Fidelity.NoHighResTextures",

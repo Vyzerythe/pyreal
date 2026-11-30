@@ -123,7 +123,7 @@ fn a_body_stands_on_the_offset_averaged_over_its_stance() {
 }
 
 #[test]
-fn walkable_ground_never_leaves_retail_by_more_than_its_cap() {
+fn the_ground_never_leaves_retail_by_more_than_the_rounding_cap() {
     let src = rolling();
     for cap in [0.3, 1.0, 2.0] {
         let f = block_field(
@@ -131,11 +131,14 @@ fn walkable_ground_never_leaves_retail_by_more_than_its_cap() {
             (10, 7),
             &[],
             &knobs(|k| {
-                k.set(Knob::WalkCap, cap);
                 k.set(Knob::RoundCap, cap);
             }),
         );
-        let most = f.offset.iter().fold(0.0f32, |m, v| m.max(v.abs()));
+        // At the drawn ground's vertices, two meters apart.
+        let most = (0..SIDE)
+            .step_by(2)
+            .flat_map(|j| (0..SIDE).step_by(2).map(move |i| j * SIDE + i))
+            .fold(0.0f32, |m, k| m.max(f.offset[k].abs()));
         assert!(most <= cap + 1e-4, "cap {cap}: {most}");
         assert!(
             most > cap * 0.3,
@@ -251,71 +254,99 @@ fn two_blocks_side_by_side_draw_their_shared_edge_alike() {
     }
 }
 
-#[test]
-fn rock_bands_leave_the_brink_at_retails_surface_and_keep_within_their_cap() {
-    let src = mesa();
-    // The mesa stands about global vertex (84, 84): block (10, 10), whose south-west vertex is
-    // (80, 80).
-    let k = knobs(|k| {
-        k.set(Knob::WalkLowpass, 0.0);
-    });
-    let f = block_field(&src, (10, 10), &[], &k);
-    let cap = k.get(Knob::CliffCap).max(k.get(Knob::CliffCapTall));
-    let mut on_faces = 0usize;
-    let mut largest = 0.0f32;
-    for j in 0..SIDE {
-        for i in 0..SIDE {
+/// Flat land at 40 m west of the vertex line x = 84, and east of it a straight face rising 40 m a
+/// cell (59 degrees, unwalkable) for eight cells.
+fn cliff() -> Hills<impl Fn(i32, i32) -> (f32, u16)> {
+    Hills(|gx, _| {
+        // LINT-OK: vertex coordinates, exact in f32.
+        #[allow(clippy::cast_precision_loss)]
+        let rise = (gx - 84).clamp(0, 8) as f32 * 40.0;
+        (40.0 + rise, 13 << 2)
+    })
+}
+
+/// The drawn heights along the middle row of block (10, 7), two meters apart, at a smoothing level.
+fn drawn_row(src: &dyn GroundSource, level: u8) -> Vec<f32> {
+    let k = Knobs::smoothing(level).expect("a level");
+    let f = block_field(src, (10, 7), &[], &k);
+    let j = 96;
+    (0..SIDE)
+        .step_by(2)
+        .map(|i| {
             // LINT-OK: sample indices.
             #[allow(clippy::cast_precision_loss)]
-            let (x, y) = (10.0 * 192.0 + i as f32, 10.0 * 192.0 + j as f32);
-            let p = Point::at(&src, x, y);
-            let v = f.offset[j * SIDE + i];
-            assert!(v.abs() <= cap + 1e-3, "{i} {j}: {v}");
-            if !p.walkable {
-                on_faces += 1;
-                largest = largest.max(v.abs());
-            }
-        }
-    }
-    assert!(on_faces > 1000, "the mesa has faces: {on_faces}");
-    assert!(largest > 1.0, "the faces are banded: {largest}");
-    // The band's room is nought within the edge of walkable ground: just past the top's east rim
-    // (block-local x = 144) the offset is no more than the walkable rounding's.
-    let rim = f.at(144.5, 96.0).0;
-    assert!(rim.abs() <= k.get(Knob::WalkCap) + 1e-3, "{rim}");
-    // Without the bands, unwalkable ground is rounded and capped as walkable ground is.
-    let plain = block_field(
-        &src,
-        (10, 10),
-        &[],
-        &knobs(|k| {
-            k.set(Knob::Cliffs, 0.0);
-            k.set(Knob::WalkLowpass, 0.0);
-        }),
-    );
-    let most = plain.offset.iter().fold(0.0f32, |m, v| m.max(v.abs()));
-    assert!(most <= k.get(Knob::WalkCap) + 1e-4, "{most}");
+            let (x, y) = (10.0 * 192.0 + i as f32, 7.0 * 192.0 + j as f32);
+            retail_height(src, x, y) + f.offset[j * SIDE + i]
+        })
+        .collect()
 }
 
 #[test]
-fn a_band_cuts_flat_treads_and_steep_risers_centered_on_retails_surface() {
-    // Along a slope, the drawn height (retail plus the offset) holds level over a tread and
-    // climbs a whole band over the riser.
-    let band = 8.0;
-    let drawn = |h: f32| h + band_offset(h, band, 0.25, 0.0);
-    let tread: Vec<f32> = (0..=10).map(|k| drawn(16.0 + 0.5 * k as f32)).collect();
-    assert!(
-        tread.windows(2).all(|w| (w[1] - w[0]).abs() < 1e-4),
-        "{tread:?}"
-    );
-    assert!((drawn(24.0 - 1e-3) - drawn(16.0)) > 7.9);
-    let worst = (0..800).fold(0.0f32, |m, k| {
-        // LINT-OK: a few hundred steps.
+fn a_straight_cliff_face_stays_a_plane_at_every_level() {
+    // A plane steeper than bodies stand on, tilted both ways: no offset at all.
+    let plane = Hills(|gx, gy| {
+        // LINT-OK: vertex coordinates, exact in f32.
         #[allow(clippy::cast_precision_loss)]
-        let h = k as f32 * 0.1;
-        m.max(band_offset(h, band, 0.25, 0.0).abs())
+        let h = 36.0 * gx as f32 - 10.0 * gy as f32;
+        (h, 13 << 2)
     });
-    assert!((worst - band * 0.75 * 0.5).abs() < 0.05, "{worst}");
+    for level in 1..=3 {
+        let f = block_field(&plane, (10, 7), &[], &Knobs::smoothing(level).unwrap());
+        let most = f.offset.iter().fold(0.0f32, |m, v| m.max(v.abs()));
+        assert!(most < 2e-3, "level {level}: {most}");
+    }
+    // The face beside a crease: past the rounding's reach it is retail's plane, its slope even
+    // from one two-meter step to the next (no ledge, no tread).
+    let src = cliff();
+    for level in 1..=3 {
+        let row = drawn_row(&src, level);
+        for i in 64..row.len() - 1 {
+            let (a, b) = (row[i] - row[i - 1], row[i + 1] - row[i]);
+            assert!((a - b).abs() < 0.02, "level {level}, {i}: {a} {b}");
+        }
+    }
+    // The mesa's faces, a cell from its top and its foot: retail's own.
+    let f = block_field(&mesa(), (10, 10), &[], &Knobs::default());
+    // LINT-OK: the face's middle, global vertex x = 88 (r = 4), block-local 192 - 24.
+    let mid = f.at(168.0, 96.0).0;
+    assert!(mid.abs() < 0.05, "{mid}");
+}
+
+#[test]
+fn a_bend_is_rounded_smoothly_within_the_cap_and_rounder_at_each_level() {
+    let src = cliff();
+    let retail_turn = 40.0 / 24.0;
+    let mut sharpest = Vec::new();
+    for level in 1..=3 {
+        let k = Knobs::smoothing(level).unwrap();
+        let row = drawn_row(&src, level);
+        let slopes: Vec<f32> = row.windows(2).map(|w| (w[1] - w[0]) / 2.0).collect();
+        // Climbing into the cliff the slope only steepens, to within two centimeters a meter: no
+        // ledge, no dip.
+        for (i, w) in slopes.windows(2).enumerate() {
+            assert!(w[1] >= w[0] - 0.02, "level {level}, {i}: {} {}", w[0], w[1]);
+        }
+        // The crease's turn spread over several steps.
+        let turn = slopes.windows(2).fold(0.0f32, |m, w| m.max(w[1] - w[0]));
+        assert!(turn < 0.8 * retail_turn, "level {level}: {turn}");
+        sharpest.push(turn);
+        // Within the cap of retail's surface, and retail's far from the crease.
+        for (i, h) in row.iter().enumerate() {
+            // LINT-OK: sample indices.
+            #[allow(clippy::cast_precision_loss)]
+            let x = 10.0 * 192.0 + 2.0 * i as f32;
+            let off = h - retail_height(&src, x, 7.0 * 192.0 + 96.0);
+            assert!(
+                off.abs() <= k.get(Knob::RoundCap) + 1e-3,
+                "level {level}, {i}: {off}"
+            );
+        }
+        assert!((row[10] - 40.0).abs() < 1e-3, "level {level}: {}", row[10]);
+    }
+    assert!(
+        sharpest[0] > sharpest[1] * 1.3 && sharpest[1] > sharpest[2] * 1.3,
+        "{sharpest:?}"
+    );
 }
 
 #[test]

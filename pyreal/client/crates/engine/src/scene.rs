@@ -343,6 +343,19 @@ pub struct GroundDraw {
     pub instance: u32,
 }
 
+/// The least sphere round spheres `(a, ra)` and `(b, rb)`.
+fn enclose(a: Vec3, ra: f32, b: Vec3, rb: f32) -> (Vec3, f32) {
+    let d = a.distance(b);
+    if d + rb <= ra {
+        return (a, ra);
+    }
+    if d + ra <= rb {
+        return (b, rb);
+    }
+    let r = (d + ra + rb) * 0.5;
+    (a + (b - a) * ((r - ra) / d.max(1e-6)), r)
+}
+
 /// Whether a sphere lies wholly off the part of the screen `r` covers (the cull pass's test).
 fn outside_rect(r: &crate::cells::Rect, view_proj: &glam::Mat4, center: Vec3, radius: f32) -> bool {
     if *r == crate::cells::FULL {
@@ -804,6 +817,24 @@ impl Scene {
         }
     }
 
+    /// The sphere round `mesh` and every coarser mesh it degrades to (model space), by which an
+    /// instance of it is culled: a near level far smaller than its far one (an empty stand-in
+    /// for a model drawn otherwise near) never hides the far one with it.
+    #[must_use]
+    pub fn chain_sphere(&self, mesh: MeshId) -> (Vec3, f32) {
+        let Some(first) = self.meshes.get(mesh.0 as usize) else {
+            return (Vec3::ZERO, 0.0);
+        };
+        let (mut center, mut radius) = (first.center, first.radius);
+        for m in self.lod_chain(mesh).into_iter().skip(1) {
+            let Some(m) = self.meshes.get(m.0 as usize) else {
+                continue;
+            };
+            (center, radius) = enclose(center, radius, m.center, m.radius);
+        }
+        (center, radius)
+    }
+
     /// `mesh` and the coarser meshes it degrades to, in order.
     #[must_use]
     pub fn lod_chain(&self, mesh: MeshId) -> Vec<MeshId> {
@@ -1249,15 +1280,16 @@ impl Scene {
         lod_scale: f32,
     ) -> Option<(f32, MeshId)> {
         let inst = self.instance(i)?;
-        let base = self.meshes.get(inst.mesh.0 as usize)?;
+        let own = self.meshes.get(inst.mesh.0 as usize)?.center;
         let m = inst.transform.matrix3;
         let scale = m
             .x_axis
             .length()
             .max(m.y_axis.length())
             .max(m.z_axis.length());
-        let center = inst.transform.transform_point3(base.center);
-        let radius = base.radius * scale;
+        let (base_center, base_radius) = self.chain_sphere(inst.mesh);
+        let center = inst.transform.transform_point3(base_center);
+        let radius = base_radius * scale;
         if planes
             .iter()
             .any(|p| p.truncate().dot(center) + p.w < -radius)
@@ -1271,7 +1303,8 @@ impl Scene {
         if crate::cells::is_empty(&rect) || outside_rect(&rect, view_proj, center, radius) {
             return None;
         }
-        let d = center.distance(eye);
+        // Its distance from its own centre, as the cull pass measures it.
+        let d = inst.transform.transform_point3(own).distance(eye);
         let mut mesh = inst.mesh;
         let measured = d / m.z_axis.length().max(1e-3) * lod_scale;
         for _ in 0..LOD_STEPS {
@@ -1489,7 +1522,9 @@ impl Scene {
         for (m, mesh) in self.meshes.iter().enumerate() {
             let first = u32::try_from(list.len()).unwrap_or(0);
             list.extend_from_slice(&by_mesh[m]);
-            for v in [mesh.center.x, mesh.center.y, mesh.center.z, mesh.radius] {
+            #[allow(clippy::cast_possible_truncation)] // a mesh's slot
+            let (center, radius) = self.chain_sphere(MeshId(m as u32));
+            for v in [center.x, center.y, center.z, radius] {
                 mesh_bytes.extend_from_slice(&v.to_le_bytes());
             }
             // The bucket count, with the billboard mode in its top byte.
@@ -1497,7 +1532,8 @@ impl Scene {
             for v in [first, count, mesh.lod_next, mesh.lod_switch.to_bits()] {
                 mesh_bytes.extend_from_slice(&v.to_le_bytes());
             }
-            for v in [mesh.edge, 0.0, 0.0, 0.0] {
+            // Its own centre beside the edge: its distance is measured from there.
+            for v in [mesh.edge, mesh.center.x, mesh.center.y, mesh.center.z] {
                 mesh_bytes.extend_from_slice(&v.to_le_bytes());
             }
         }
@@ -1619,5 +1655,31 @@ impl Scene {
             (self.cuts.name, self.cuts.bytes()),
             ("draw arguments", self.sizes.buckets * ARGS_SIZE),
         ]
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The sphere round two holds both, and is the larger where one already holds the other: a
+    /// dot far under a fall's curtain is held with it.
+    #[test]
+    fn a_chains_sphere_holds_every_level() {
+        let curtain = (Vec3::new(0.0, 0.0, -130.0), 130.0);
+        let dot = (Vec3::new(0.0, 0.0, -400.0), 0.02);
+        let (c, r) = enclose(dot.0, dot.1, curtain.0, curtain.1);
+        for (p, pr) in [dot, curtain] {
+            assert!(c.distance(p) + pr <= r + 1e-3, "{c} {r}");
+        }
+        assert!((r - 200.01).abs() < 1e-3, "{r}");
+        assert_eq!(
+            enclose(curtain.0, curtain.1, Vec3::new(0.0, 0.0, -100.0), 1.0),
+            curtain
+        );
+        assert_eq!(
+            enclose(Vec3::new(0.0, 0.0, -100.0), 1.0, curtain.0, curtain.1),
+            curtain
+        );
     }
 }

@@ -122,6 +122,9 @@ const SHELF_LIFT: f32 = 0.2;
 /// within this many metres back from it, starting this far under the pool's surface.
 const HEAD_MOST: f32 = 25.0;
 const HEAD_SINK: f32 = 0.15;
+/// Land or water more than this many metres under a lip is not its pool's bank: the lip stands
+/// on an object high over it.
+const HEAD_DROP: f32 = 6.0;
 /// Water less than this many metres under a lip is the pool it leaves, not one it falls into;
 /// nor is water more than `LYING` metres over its ground whose level changes more than
 /// `STILL_RISE` metres across `STILL_STEP` either side.
@@ -398,6 +401,9 @@ fn head(lip: &Lip, ground: Ground) -> Vec<(Vec3, f32)> {
         let Some((g, water)) = ground(at) else {
             return Vec::new();
         };
+        if water.unwrap_or(g).max(g) < lip.at.z - HEAD_DROP {
+            return Vec::new();
+        }
         if let Some(w) = water {
             break at.extend(w.max(g) - HEAD_SINK);
         }
@@ -872,22 +878,28 @@ const HEAR_FAR: f32 = 400.0;
 const HEAR_SIZE: f32 = 1800.0;
 const HEAR_NEAR: f32 = 70.0;
 
-/// How the falls over `brinks` are heard from `eye`, whose right hand lies toward `right`: each
-/// by its size and how far its water (from its lip down its drop) is, their loudness added as
-/// sound adds.
+/// How the falls over `brinks`, and those of retail's emitters (`loud`), are heard from `eye`,
+/// whose right hand lies toward `right`: each by its size and how far its water (from its lip
+/// down its drop) is, their loudness added as sound adds.
 #[must_use]
-pub fn heard(brinks: &[crate::land::Brink], eye: Vec3, right: Vec2) -> Heard {
+pub fn heard(brinks: &[crate::land::Brink], loud: &[Loud], eye: Vec3, right: Vec2) -> Heard {
     let (mut power, mut side, mut near) = (0.0f32, 0.0f32, 0.0f32);
-    for b in brinks {
-        let Some((to, d)) = b
-            .line
+    let falls = brinks
+        .iter()
+        .map(|b| (&b.line[..], b.level, b.drop, b.length()))
+        .chain(loud.iter().map(|l| {
+            let length = l.line.windows(2).map(|p| p[0].distance(p[1])).sum();
+            (&l.line[..], l.level, l.drop, length)
+        }));
+    for (line, level, drop, length) in falls {
+        let Some((to, d)) = line
             .windows(2)
             .map(|l| {
                 let along = l[1] - l[0];
                 let t = ((eye.truncate() - l[0]).dot(along) / along.length_squared().max(1e-6))
                     .clamp(0.0, 1.0);
                 let to = l[0] + along * t - eye.truncate();
-                let up = eye.z - eye.z.clamp(b.level - b.drop, b.level);
+                let up = eye.z - eye.z.clamp(level - drop, level);
                 (to, (to.length_squared() + up * up).sqrt())
             })
             .min_by(|a, b| a.1.total_cmp(&b.1))
@@ -897,7 +909,7 @@ pub fn heard(brinks: &[crate::land::Brink], eye: Vec3, right: Vec2) -> Heard {
         if d >= HEAR_FAR {
             continue;
         }
-        let size = (b.length() * b.drop / HEAR_SIZE).clamp(0.02, 1.0);
+        let size = (length * drop / HEAR_SIZE).clamp(0.02, 1.0);
         let fade = 1.0 - ((d - HEAR_FAR * 0.6) / (HEAR_FAR * 0.4)).clamp(0.0, 1.0);
         let loud = size.sqrt() * HEAR_HALF / (HEAR_HALF + d) * fade;
         power += loud * loud;
@@ -1427,6 +1439,30 @@ impl Placed<'_> {
 pub struct Framed {
     pub bytes: Vec<u8>,
     pub distances: Vec<f32>,
+    /// The falls made of retail's emitters, which no brink of the land stands for ([`heard`]).
+    pub loud: Vec<Loud>,
+}
+
+/// A fall heard that no brink of the land stands for: its lips along its edge, their height and
+/// how far its water drops, metres.
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct Loud {
+    pub line: Vec<Vec2>,
+    pub level: f32,
+    pub drop: f32,
+}
+
+impl Loud {
+    /// A stretch's, from its lips and where their water lands.
+    fn of(run: &[Lip], rows: &[Vec<(Vec3, f32, f32)>]) -> Self {
+        let level = run.iter().map(|l| l.at.z).fold(f32::MIN, f32::max);
+        let foot = rows.iter().map(|r| r[ROWS].0.z).fold(f32::MAX, f32::min);
+        Self {
+            line: run.iter().map(|l| l.at.truncate()).collect(),
+            level,
+            drop: (level - foot).max(0.0),
+        }
+    }
 }
 
 /// The waterfalls' pieces seen from `eye` inside `planes` (their cells' rectangles not empty, as
@@ -1474,6 +1510,12 @@ pub fn frame_falls(
     let mut bank_pieces = Vec::new();
     let mut landed: Vec<Vec3> = Vec::new();
     let mut stretches = stretches_of(runs, paths, ground, painted);
+    // An emitter's lip looks back for its pool; a brink's stands on it.
+    let loud = stretches
+        .iter()
+        .filter(|s| s.0[0].head > 0.0)
+        .map(|s| Loud::of(&s.0, &s.2))
+        .collect();
     stretches.extend(models.iter().flat_map(|m| m.stretches(eye)));
     lay(
         stretches,
@@ -1522,7 +1564,10 @@ pub fn frame_falls(
         }
     }
     mist.extend(bank_pieces);
-    far_to_near(foam, sheets, mist, room)
+    Framed {
+        loud,
+        ..far_to_near(foam, sheets, mist, room)
+    }
 }
 
 /// A frame's pieces by kind, with where its water landed.
@@ -1876,6 +1921,7 @@ fn far_to_near(
     Framed {
         distances: all.iter().map(|(d, _)| *d).collect(),
         bytes: all.into_iter().flat_map(|(_, p)| p).collect(),
+        loud: Vec::new(),
     }
 }
 
@@ -2275,5 +2321,53 @@ mod tests {
         assert!(to_lip.iter().all(|p| p.0.z >= 30.0 - 0.2));
         let far = |_: Vec2| Some((30.2, None));
         assert!(head(&lip, &far).is_empty());
+    }
+
+    /// A lip on an object high over the sea takes the sea under it for no pool of its own: its
+    /// water leaves at the lip and falls all the way down to the sea.
+    #[test]
+    fn water_from_a_lip_high_over_the_sea_falls_to_the_sea() {
+        let lip = Lip {
+            at: Vec3::new(0.0, 0.0, 254.0),
+            dir: Vec2::Y,
+            speed: 8.5,
+            rise: 0.25,
+            pull: 30.0,
+            life: 6.0,
+            half: 6.5,
+            cell: 0,
+            water: (0, 0),
+            head: HEAD_MOST,
+            lift: SLIDE_LIFT,
+            look: 0,
+            then: Vec2::Y,
+        };
+        let sea = |_: Vec2| Some((-20.0, Some(0.0)));
+        assert!(head(&lip, &sea).is_empty());
+        let (points, end, _, _) = path(&lip, &sea, &|_| false);
+        assert_eq!(end, Landing::Water);
+        assert!(points[0].0.distance(lip.at) < 1e-4, "{:?}", points[0]);
+        let last = points[points.len() - 1];
+        assert!(last.0.z.abs() < 1e-3 && last.1 > 4.0, "{last:?}");
+    }
+
+    /// A fall of retail's emitters is heard as a brink's is: from its lips and its foot, louder
+    /// near, and not at all far off.
+    #[test]
+    fn a_fall_of_emitters_is_heard() {
+        let loud = [Loud {
+            line: vec![Vec2::new(-5.0, 0.0), Vec2::new(5.0, 0.0)],
+            level: 250.0,
+            drop: 250.0,
+        }];
+        let at = |p: Vec3| heard(&[], &loud, p, Vec2::X);
+        let foot = at(Vec3::new(0.0, -30.0, 2.0));
+        let lip = at(Vec3::new(0.0, -30.0, 250.0));
+        let off = at(Vec3::new(0.0, -200.0, 2.0));
+        assert!(foot.level > 0.3 && foot.near > 0.0, "{foot:?}");
+        assert!((lip.level - foot.level).abs() < 1e-4, "{lip:?}");
+        assert!(off.level > 0.0 && off.level < foot.level, "{off:?}");
+        assert_eq!(at(Vec3::new(0.0, -500.0, 2.0)).level, 0.0);
+        assert_eq!(heard(&[], &[], Vec3::ZERO, Vec2::X), Heard::default());
     }
 }

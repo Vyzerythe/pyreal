@@ -2,6 +2,7 @@
 //! test also $PYREAL_TEST_PRETOD_DAT_DIR). A missing input fails.
 
 mod beacons;
+mod beams;
 mod bodies;
 mod drawn;
 mod falls;
@@ -9,10 +10,12 @@ mod far;
 mod fountains;
 mod gates;
 mod lamps;
+mod landmarks;
 mod later_models;
 mod later_rooms;
 mod particles;
 mod variants;
+mod wet;
 
 use glam::Vec3;
 use pyreal_assets::{CellLandblock, Decode, GfxObj, Region, Surface};

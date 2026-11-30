@@ -292,6 +292,22 @@ impl LandField {
         }
     }
 
+    /// The field moved `by` in render space, with everything it keeps there.
+    pub fn translate(&mut self, by: Vec2) {
+        self.origin += by;
+        for f in &mut self.footprints {
+            f.at += by;
+        }
+        for c in &mut self.clearings {
+            *c += by.extend(0.0).extend(0.0);
+        }
+        for b in &mut self.brinks {
+            for p in &mut b.line {
+                *p += by;
+            }
+        }
+    }
+
     /// The drawn ground's vertices across and along.
     #[must_use]
     pub fn drawn_side(&self) -> (usize, usize) {

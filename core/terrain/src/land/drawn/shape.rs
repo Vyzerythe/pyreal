@@ -1,6 +1,6 @@
 //! The land's shape the drawn ground takes: retail's facets ([`Facets`]) rounded over a width
-//! that narrows where a crease is sharp ([`Rounded`]), so every crease is rounded and none is
-//! drawn far from retail's surface.
+//! that narrows where a crease is sharp ([`Rounded`]), so every crease is rounded, a plane stays a
+//! plane, and the ground stays within a cap of retail's surface.
 
 use super::{GroundSource, Knob, Knobs, WORLD_VERTICES};
 use crate::consts::CELL_SIZE;
@@ -9,6 +9,9 @@ use pyreal_primitives::num::{floor_to_i32, math};
 
 /// Meters between the rounded surface's samples.
 pub const ROUND_STEP: f32 = 2.0;
+
+/// The shares of the width the facets are rounded at, narrowest first.
+const SHARES: [f32; 3] = [0.25, 0.5, 1.0];
 
 /// How many widths a rounding kernel reaches each way.
 const KERNEL_REACH: f32 = 2.5;
@@ -99,11 +102,12 @@ impl Facets {
     }
 }
 
-/// Retail's [`Facets`] rounded, [`ROUND_STEP`] meters a sample over a rectangle: each
-/// sample the facets averaged over a round [`Knob::RoundWidth`] wide, or narrower where that would
-/// take the ground further than [`Knob::RoundCap`] off them (a sharp ridge, a valley's floor, a
-/// cliff's edge), so every crease is rounded and none drawn far off. The width changes slowly from
-/// place to place, so the rounding adds no bump of its own.
+/// Retail's [`Facets`] rounded, [`ROUND_STEP`] meters a sample over a rectangle: the facets
+/// averaged over Gaussians a quarter, a half and all of [`Knob::RoundWidth`] wide, and each sample
+/// the widest mix of them that keeps within [`Knob::RoundCap`] of the facets (narrower at a sharp
+/// ridge, a valley's floor, a cliff's edge). Each Gaussian keeps a plane a plane, so a mix of them
+/// adds no crease where retail has none, and the ground never leaves the facets by more than the
+/// cap.
 #[derive(Debug, Clone)]
 pub struct Rounded {
     /// The rectangle's south-west corner, global meters.
@@ -136,22 +140,15 @@ fn kernel(width: f32) -> Vec<f32> {
         .collect()
 }
 
-/// `values` (`w` by `h`, row by row) along rows (`east`) or columns, each sample through the
-/// kernel `pick` gives it; held at the edges.
-fn pass(
-    values: &[f32],
-    (w, h): (usize, usize),
-    east: bool,
-    pick: &dyn Fn(usize) -> usize,
-    kernels: &[Vec<f32>],
-) -> Vec<f32> {
+/// `values` (`w` by `h`, row by row) along rows (`east`) or columns through the kernel `taps`, the
+/// middle first; held at the edges.
+fn pass(values: &[f32], (w, h): (usize, usize), east: bool, taps: &[f32]) -> Vec<f32> {
     let mut out = vec![0.0; values.len()];
     let (len, lines) = if east { (w, h) } else { (h, w) };
     let index = |line: usize, k: usize| if east { line * w + k } else { k * w + line };
     for line in 0..lines {
         for k in 0..len {
             let at = index(line, k);
-            let taps = &kernels[pick(at)];
             let (mut sum, mut total) = (values[at] * taps[0], taps[0]);
             for (d, t) in taps.iter().enumerate().skip(1) {
                 let a = values[index(line, k.saturating_sub(d))];
@@ -165,25 +162,80 @@ fn pass(
     out
 }
 
-/// `values` (`w` by `h`) each the greatest within `r` samples, a square round it.
-fn greatest(values: &[f32], (w, h): (usize, usize), r: usize) -> Vec<f32> {
-    let mut rows = vec![0.0f32; values.len()];
-    for j in 0..h {
-        for i in 0..w {
-            let (a, b) = (i.saturating_sub(r), (i + r).min(w - 1));
-            rows[j * w + i] = values[j * w + a..=j * w + b]
-                .iter()
-                .fold(0.0, |m, v| m.max(*v));
-        }
-    }
+/// Each line of `values` (`w` by `h`) along rows (`east`) or columns put through `each`, which
+/// reads a line and writes its result.
+fn lines(
+    values: &[f32],
+    (w, h): (usize, usize),
+    east: bool,
+    each: &mut dyn FnMut(&[f32], &mut [f32]),
+) -> Vec<f32> {
+    let (len, count) = if east { (w, h) } else { (h, w) };
     let mut out = vec![0.0f32; values.len()];
-    for j in 0..h {
-        for i in 0..w {
-            let (a, b) = (j.saturating_sub(r), (j + r).min(h - 1));
-            out[j * w + i] = (a..=b).fold(0.0, |m, jj| m.max(rows[jj * w + i]));
+    let (mut line, mut done) = (vec![0.0f32; len], vec![0.0f32; len]);
+    for l in 0..count {
+        let index = |k: usize| if east { l * w + k } else { k * w + l };
+        for (k, v) in line.iter_mut().enumerate() {
+            *v = values[index(k)];
+        }
+        each(&line, &mut done);
+        for (k, v) in done.iter().enumerate() {
+            out[index(k)] = *v;
         }
     }
     out
+}
+
+/// `values` (`w` by `h`) each the greatest within `r` samples, a square round it.
+fn greatest(values: &[f32], side: (usize, usize), r: usize) -> Vec<f32> {
+    // The greatest of a sliding window, its candidates' indices kept falling.
+    let mut most = |line: &[f32], out: &mut [f32]| {
+        let mut held: std::collections::VecDeque<usize> = std::collections::VecDeque::new();
+        let n = line.len();
+        let mut next = 0;
+        for (k, o) in out.iter_mut().enumerate() {
+            while next < n && next <= k + r {
+                while held.back().is_some_and(|b| line[*b] <= line[next]) {
+                    held.pop_back();
+                }
+                held.push_back(next);
+                next += 1;
+            }
+            while held.front().is_some_and(|f| *f + r < k) {
+                held.pop_front();
+            }
+            *o = held.front().map_or(0.0, |f| line[*f]);
+        }
+    };
+    let rows = lines(values, side, true, &mut most);
+    lines(&rows, side, false, &mut most)
+}
+
+/// `values` (`w` by `h`) each the least within `r` samples, a square round it.
+fn least(values: &[f32], side: (usize, usize), r: usize) -> Vec<f32> {
+    let flipped: Vec<f32> = values.iter().map(|v| -v).collect();
+    greatest(&flipped, side, r).iter().map(|v| -v).collect()
+}
+
+/// `values` (`w` by `h`) each the mean within `r` samples along rows (`east`) or columns, held at
+/// the edges.
+fn spread(values: &[f32], side: (usize, usize), east: bool, r: usize) -> Vec<f32> {
+    let mut mean = |line: &[f32], out: &mut [f32]| {
+        let n = line.len();
+        let at = |k: isize| line[usize::try_from(k).unwrap_or(0).min(n - 1)];
+        // LINT-OK: line indices, a few hundred.
+        #[allow(clippy::cast_possible_wrap)]
+        let (r, count) = (r as isize, (2 * r + 1) as f32);
+        let mut sum: f32 = (-r..=r).map(at).sum();
+        for (k, o) in out.iter_mut().enumerate() {
+            *o = sum / count;
+            // LINT-OK: a line index, a few hundred.
+            #[allow(clippy::cast_possible_wrap)]
+            let k = k as isize;
+            sum += at(k + r + 1) - at(k - r);
+        }
+    };
+    lines(values, side, east, &mut mean)
 }
 
 impl Rounded {
@@ -208,46 +260,56 @@ impl Rounded {
                 heights: facets,
             };
         }
-        // How far rounding at the full width takes each place, the most round it, evened out.
-        let full = [kernel(width)];
-        let once = pass(&facets, side, true, &|_| 0, &full);
-        let wide = pass(&once, side, false, &|_| 0, &full);
-        let off: Vec<f32> = wide
+        // The facets rounded at a quarter, a half and the whole width, narrowest first: each keeps
+        // a plane a plane.
+        let rounded: Vec<Vec<f32>> = SHARES
             .iter()
-            .zip(&facets)
-            .map(|(a, b)| (a - b).abs())
-            .collect();
-        // LINT-OK: a few samples.
-        #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
-        let r = (width / ROUND_STEP).ceil() as usize;
-        let most = greatest(&off, side, r);
-        let box_ = [vec![1.0; r + 1]];
-        let most = pass(
-            &pass(&most, side, true, &|_| 0, &box_),
-            side,
-            false,
-            &|_| 0,
-            &box_,
-        );
-        // Each place's width, in quarter meters: narrower where the full width goes too far.
-        let cap = knobs.get(Knob::RoundCap).max(0.0);
-        // LINT-OK: a width in quarter meters, a few dozen.
-        #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
-        let level: Vec<usize> = most
-            .iter()
-            .map(|m| {
-                let wanted = if *m > 1e-4 { width * cap / m } else { width };
-                (wanted.clamp(NARROWEST, width) * 4.0).round() as usize
+            .map(|share| {
+                let taps = kernel(width * share);
+                let once = pass(&facets, side, true, &taps);
+                pass(&once, side, false, &taps)
             })
             .collect();
-        // LINT-OK: quarter meters up to the widest.
-        #[allow(clippy::cast_precision_loss)]
-        let kernels: Vec<Vec<f32>> = (0..=level.iter().copied().max().unwrap_or(0))
-            .map(|q| kernel(q as f32 * 0.25))
+        // How wide each place may be rounded: how far along the facets and the three it may go,
+        // 0 to 3, before the mix leaves the facets by more than the cap (the mix leaves them by no
+        // more than its shares of theirs, which only grow).
+        let cap = knobs.get(Knob::RoundCap).max(0.0);
+        let along: Vec<f32> = (0..facets.len())
+            .map(|k| {
+                let (mut at, mut reach) = (0.0f32, 0.0f32);
+                for s in &rounded {
+                    let far = (s[k] - facets[k]).abs().max(reach);
+                    if far > cap {
+                        return at + (cap - reach) / (far - reach);
+                    }
+                    (at, reach) = (at + 1.0, far);
+                }
+                at
+            })
             .collect();
-        let pick = |k: usize| level[k];
-        let once = pass(&facets, side, true, &pick, &kernels);
-        let heights = pass(&once, side, false, &pick, &kernels);
+        // The least round each place, spread softly: never wider than a place allows, and changing
+        // slowly enough to add no crease of its own.
+        // LINT-OK: a few samples.
+        #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+        let r = (2.0 * width / ROUND_STEP).ceil() as usize;
+        let mut along = least(&along, side, r);
+        for east in [true, false, true, false] {
+            along = spread(&along, side, east, r / 2);
+        }
+        let heights = along
+            .iter()
+            .enumerate()
+            .map(|(k, t)| {
+                let level = |i: usize| if i == 0 { facets[k] } else { rounded[i - 1][k] };
+                // LINT-OK: 0 to 3.
+                #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+                let i = (t.floor() as usize).min(SHARES.len() - 1);
+                // LINT-OK: 0 to 3.
+                #[allow(clippy::cast_precision_loss)]
+                let share = (t - i as f32).clamp(0.0, 1.0);
+                level(i) + (level(i + 1) - level(i)) * share
+            })
+            .collect();
         Self {
             origin,
             side,

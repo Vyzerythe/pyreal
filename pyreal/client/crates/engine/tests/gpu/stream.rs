@@ -13,7 +13,7 @@ use pyreal_engine::{Camera, Engine, SkyLight};
 
 const START: (i32, i32) = (0xA9, 0xB4);
 
-fn setup() -> (
+pub(super) fn setup() -> (
     Arc<pyreal_dat::RetailDatStore>,
     Arc<pyreal_engine::world::Region>,
 ) {
@@ -23,7 +23,7 @@ fn setup() -> (
 }
 
 /// Updates until the square wanted is placed (the planners answer on their own threads).
-fn settle(
+pub(super) fn settle(
     stream: &mut Stream,
     engine: &mut Engine,
     loader: &mut AssetLoader,
@@ -615,7 +615,6 @@ fn rays_forget_the_ground_a_walk_frees() {
 #[test]
 fn translate_moves_the_flames_with_their_lamps() {
     let mut engine = super::engine();
-    let mut loader = AssetLoader::default();
     let at = Vec3::new(10.0, 20.0, 1.0);
     engine.flames.placed.push(pyreal_engine::flames::Flame {
         base: at,
@@ -645,6 +644,7 @@ fn translate_moves_the_flames_with_their_lamps() {
         flash: false,
         held: false,
         seed: 0,
+        line: Vec3::ZERO,
     });
     let seed = |l: &pyreal_engine::lamps::Lamp| {
         if l.seed == 0 {
@@ -655,7 +655,7 @@ fn translate_moves_the_flames_with_their_lamps() {
     };
     let before = seed(&engine.lamps[0]);
     let delta = Vec3::new(192.0, -384.0, 0.0);
-    engine.translate(&mut loader, delta);
+    engine.translate(delta);
     assert_eq!(engine.flames.placed[0].base, at + delta);
     assert_eq!(
         seed(&engine.lamps[0]),

@@ -19,13 +19,11 @@ pub enum Knob {
     Detail,
     /// The share of the rounding kept on walkable ground.
     Round,
-    /// The most the walkable ground leaves retail's surface.
-    WalkCap,
     /// The width the walkable offset is smoothed over.
     WalkLowpass,
     /// The widest a crease is rounded over.
     RoundWidth,
-    /// How far the rounding takes the ground off the facets before it narrows.
+    /// The most the rounding takes the ground off the facets.
     RoundCap,
     /// The fine relief's height.
     Micro,
@@ -45,26 +43,6 @@ pub enum Knob {
     PinWater,
     /// How much water a point holds to be pinned.
     PinWaterLevel,
-    /// Rock bands on unwalkable ground.
-    Cliffs,
-    /// The most a rock band leaves retail's surface.
-    CliffCap,
-    /// The same on tall faces.
-    CliffCapTall,
-    /// The relief a face has to be tall.
-    CliffTallRelief,
-    /// The width of unwalkable ground kept at retail's surface beside walkable ground.
-    CliffEdge,
-    /// How fast the rock bands' room grows beyond that edge.
-    CliffGrowth,
-    /// A band's height, as a multiple of the cap.
-    CliffBand,
-    /// The share of a band that is its riser.
-    CliffRiser,
-    /// How much the bands' edges are broken.
-    CliffNoise,
-    /// The size of that breaking.
-    CliffNoiseScale,
     /// Bodies, items and the camera drawn on the drawn ground.
     BodyShift,
     /// The height over retail's ground the shift starts to fade at.
@@ -301,17 +279,16 @@ const fn switch(
 }
 
 /// How many knobs there are.
-pub const KNOB_COUNT: usize = 110;
+pub const KNOB_COUNT: usize = 99;
 
 /// Every knob, in [`Knob`]'s order.
 pub const KNOBS: [KnobSpec; KNOB_COUNT] = [
     switch(Knob::Ground, "ground", true, "ground", "the drawn ground at all: off draws retail's landscape as recorded"),
     num(Knob::Detail, "detail", 1.0, (0.25, 4.0), "", "ground", "how densely the drawn ground is meshed: twice as many triangles a side at 2"),
     num(Knob::Round, "round", 1.0, (0.0, 2.0), "", "walkable", "the share of the smooth surface kept on the ground: 0 is retail's flat facets"),
-    num(Knob::WalkCap, "walk_cap", 1.0, (0.0, 4.0), "m", "walkable", "the most walkable ground is drawn off retail's surface, reached softly"),
     num(Knob::WalkLowpass, "walk_lowpass", 2.0, (0.0, 8.0), "m", "walkable", "the width of drawn ground a body's height is averaged over, its stance and a little more: 0 stands it on the ground under its middle"),
-    num(Knob::RoundWidth, "round_width", 8.0, (0.0, 12.0), "m", "walkable", "the widest a crease between facets is rounded over: the Gaussian round each point the ground is averaged over; 0 leaves the facets"),
-    num(Knob::RoundCap, "round_cap", 0.6, (0.0, 4.0), "m", "walkable", "how far the rounding takes the ground off the facets before it rounds a sharper crease over less"),
+    num(Knob::RoundWidth, "round_width", 9.0, (0.0, 12.0), "m", "walkable", "the widest a crease between facets is rounded over: the Gaussian round each point the ground is averaged over; 0 leaves the facets"),
+    num(Knob::RoundCap, "round_cap", 1.25, (0.0, 4.0), "m", "walkable", "the most the rounding takes the ground off retail's facets: a sharper crease is rounded over less"),
     num(Knob::Micro, "micro", 0.05, (0.0, 0.3), "m", "walkable", "the height of the fine relief bodies ignore"),
     num(Knob::MicroScale, "micro_scale", 0.7, (0.1, 4.0), "m", "walkable", "the size of the fine relief's bumps"),
     num(Knob::PinFade, "pin_fade", 12.0, (0.0, 24.0), "m", "pins", "how far the offset takes to rise from zero at a building, a static object, a road or water"),
@@ -321,16 +298,6 @@ pub const KNOBS: [KnobSpec; KNOB_COUNT] = [
     num(Knob::PinRoadKeep, "pin_road_keep", 0.4, (0.0, 1.0), "", "pins", "the share of the offset a road keeps: 0 draws it at retail's height, 1 as the land round it"),
     switch(Knob::PinWater, "pin_water", true, "pins", "water and the shore kept at retail's height"),
     num(Knob::PinWaterLevel, "pin_water_level", 0.25, (0.0, 1.0), "", "pins", "how much water a point holds before it is kept at retail's height: lower pins more of the shore"),
-    switch(Knob::Cliffs, "cliffs", true, "cliffs", "rock bands on unwalkable ground"),
-    num(Knob::CliffCap, "cliff_cap", 4.0, (0.0, 16.0), "m", "cliffs", "the most a rock band leaves retail's surface"),
-    num(Knob::CliffCapTall, "cliff_cap_tall", 8.0, (0.0, 24.0), "m", "cliffs", "the same on faces taller than cliff_tall_relief"),
-    num(Knob::CliffTallRelief, "cliff_tall_relief", 80.0, (0.0, 600.0), "m", "cliffs", "how tall a face is before it takes cliff_cap_tall"),
-    num(Knob::CliffEdge, "cliff_edge", 1.5, (0.0, 8.0), "m", "cliffs", "the unwalkable ground kept at retail's surface next to walkable ground, where bodies stand at the brink"),
-    num(Knob::CliffGrowth, "cliff_growth", 0.5, (0.05, 4.0), "m/m", "cliffs", "how fast the bands' room grows past that edge, meters a meter"),
-    num(Knob::CliffBand, "cliff_band", 2.0, (0.5, 6.0), "x cap", "cliffs", "a band's height, as a multiple of its cap"),
-    num(Knob::CliffRiser, "cliff_riser", 0.5, (0.05, 0.95), "", "cliffs", "the share of a band that is its riser: lower is sheerer"),
-    num(Knob::CliffNoise, "cliff_noise", 0.15, (0.0, 1.0), "", "cliffs", "how much the bands' edges wander, as a share of a band"),
-    num(Knob::CliffNoiseScale, "cliff_noise_scale", 6.0, (1.0, 48.0), "m", "cliffs", "how far apart the bands' edges wander"),
     switch(Knob::BodyShift, "body_shift", true, "bodies", "bodies, items, scenery and the camera drawn on the drawn ground; off leaves them at retail's heights"),
     num(Knob::ShiftFade, "shift_fade", 3.0, (0.0, 20.0), "m", "bodies", "the height over retail's ground a thing's shift starts to fade at"),
     num(Knob::ShiftGone, "shift_gone", 6.0, (0.0, 40.0), "m", "bodies", "the height the shift is gone at"),
@@ -455,14 +422,14 @@ impl Knobs {
             0 => return None,
             1 => &[
                 (Knob::RoundWidth, 6.0),
-                (Knob::RoundCap, 0.4),
+                (Knob::RoundCap, 0.5),
                 (Knob::PinFade, 10.0),
                 (Knob::PinRoadKeep, 0.25),
             ],
             2 => &[],
             _ => &[
-                (Knob::RoundWidth, 10.0),
-                (Knob::RoundCap, 0.85),
+                (Knob::RoundWidth, 12.0),
+                (Knob::RoundCap, 2.5),
                 (Knob::PinFade, 16.0),
                 (Knob::PinRoadKeep, 0.5),
             ],
@@ -634,10 +601,10 @@ mod tests {
             (Knobs::default(), Vec::new())
         );
         let mut k = Knobs::default();
-        k.set(Knob::WalkCap, 0.3);
-        k.set(Knob::Cliffs, 0.0);
+        k.set(Knob::RoundCap, 0.3);
+        k.set(Knob::PinRoads, 0.0);
         k.set(Knob::Terraces, 1.0);
-        k.set(Knob::CliffNoiseScale, 11.25);
+        k.set(Knob::MicroScale, 11.25 / 4.0);
         k.set(Knob::Horizon, 22_000.0);
         let (back, notes) = Knobs::parse(&k.to_text());
         assert_eq!(back, k);
@@ -647,12 +614,12 @@ mod tests {
 
     #[test]
     fn a_line_the_knobs_cannot_take_is_noted_and_the_rest_are_taken() {
-        let text = "[walkable]\nwalk_cap = 0.5 # half a meter\nno_such_knob = 3\nmicro = lots\ncliff_cap = 99\nterraces = on\n";
+        let text = "[walkable]\nround_cap = 0.5 # half a meter\nno_such_knob = 3\nmicro = lots\nround_width = 99\nterraces = on\n";
         let (k, notes) = Knobs::parse(text);
-        assert!((k.get(Knob::WalkCap) - 0.5).abs() < 1e-6);
+        assert!((k.get(Knob::RoundCap) - 0.5).abs() < 1e-6);
         assert!(k.on(Knob::Terraces));
         assert!(
-            (k.get(Knob::CliffCap) - 16.0).abs() < 1e-6,
+            (k.get(Knob::RoundWidth) - 12.0).abs() < 1e-6,
             "brought into its range"
         );
         assert!((k.get(Knob::Micro) - Knob::Micro.spec().default).abs() < 1e-6);

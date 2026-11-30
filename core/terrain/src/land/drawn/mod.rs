@@ -4,14 +4,10 @@
 //! moved with it.
 //!
 //! **The offset** is worked out a block at a time, a sample a meter, from retail's own records:
-//! - **The land's shape**: retail's facets averaged over a Gaussian round each point, as wide as
-//!   [`Knob::RoundWidth`] on broad ground and narrower where a crease is sharp (a ridge, a valley's
-//!   floor, a cliff's edge) so that the ground stays within [`Knob::RoundCap`] of them
-//!   ([`Rounded`]): every crease rounded, and no bump the facets do not make. Its distance from
-//!   retail's facets is reached softly up to a cap besides.
-//! - **Unwalkable ground** (steeper than bodies stand on) adds rock bands: retail's own surface
-//!   cut into treads and risers, nought within an edge of walkable ground (where a body stands at
-//!   the brink) and with room growing past it up to a cap, a larger one on tall faces.
+//! - **The land's shape**: retail's facets averaged over Gaussians up to [`Knob::RoundWidth`]
+//!   wide, narrower where a crease is sharp (a ridge, a valley's floor, a cliff's edge) so that the
+//!   ground stays within [`Knob::RoundCap`] of them ([`Rounded`]): every crease rounded, every
+//!   plane left a plane, and no bump the facets do not make.
 //! - **Pins**: buildings, static objects and water keep retail's height, the offset rising from
 //!   them softly over a fade; roads keep a share of it.
 //! - **Bodies** stand on the offset averaged over their stance (the low-pass, [`body_offset`]); the
@@ -146,28 +142,6 @@ fn smoothstep(lo: f32, hi: f32, x: f32) -> f32 {
     t * t * (3.0 - 2.0 * t)
 }
 
-/// `x` reached softly up to `cap` either way: nearly itself while small, never past the cap.
-#[must_use]
-pub fn soft_cap(x: f32, cap: f32) -> f32 {
-    if cap <= 0.0 {
-        return 0.0;
-    }
-    let e = math::expf(-2.0 * (x / cap).abs());
-    cap * (1.0 - e) / (1.0 + e) * x.signum()
-}
-
-/// `x` itself up to `KNEE` of `cap` either way, and past it reached softly up to the cap: the
-/// shape untouched until it nears the cap.
-#[must_use]
-pub fn knee_cap(x: f32, cap: f32) -> f32 {
-    const KNEE: f32 = 0.7;
-    let knee = KNEE * cap;
-    if x.abs() <= knee {
-        return x;
-    }
-    (knee + soft_cap(x.abs() - knee, cap - knee)) * x.signum()
-}
-
 /// The vertices round a point, read once: the 6 by 6 about the cell it lies in.
 struct Stencil {
     h: [[f32; 6]; 6],
@@ -217,8 +191,6 @@ pub struct Point {
     pub road: bool,
     /// How much water the point holds, 0..1, from its cell's corners.
     pub water: f32,
-    /// The height range of the 6 by 6 vertices about the cell: how tall the face it is on is.
-    pub relief: f32,
 }
 
 /// Uniform cubic B-spline weights at `t`: none negative, so the surface makes no bump its
@@ -293,13 +265,6 @@ impl Point {
         let wet = |i: usize, j: usize| if is_water(corner(i, j)) { 1.0 } else { 0.0 };
         let water = (wet(2, 2) * (1.0 - fx) + wet(3, 2) * fx) * (1.0 - fy)
             + (wet(2, 3) * (1.0 - fx) + wet(3, 3) * fx) * fy;
-        let (mut lo, mut hi) = (f32::MAX, f32::MIN);
-        for row in &s.h {
-            for h in row {
-                lo = lo.min(*h);
-                hi = hi.max(*h);
-            }
-        }
         Self {
             retail,
             smooth,
@@ -307,7 +272,6 @@ impl Point {
             walkable,
             road,
             water,
-            relief: hi - lo,
         }
     }
 
@@ -500,47 +464,9 @@ pub fn body_offset(at: impl Fn(f32, f32) -> f32, x: f32, y: f32, knobs: &Knobs) 
     sum / weight
 }
 
-/// A rock band's offset at a point of retail height `h`: the surface cut into treads of height
-/// `band`, each rising over `riser` of the band at its end, centered on retail's surface;
-/// `wander` meters added to the height first so the bands' edges wander.
-#[must_use]
-pub fn band_offset(h: f32, band: f32, riser: f32, wander: f32) -> f32 {
-    if band <= 0.0 {
-        return 0.0;
-    }
-    let q = (h + wander) / band;
-    // LINT-OK: a band count of a height, far inside f32's exact range.
-    #[allow(clippy::cast_precision_loss)]
-    let f = q - floor_to_i32(q) as f32;
-    let r = riser.clamp(0.01, 0.99);
-    (smoothstep(1.0 - r, 1.0, f) - f + (1.0 - r) * 0.5) * band
-}
-
-/// The offset of the near ground at a point before the pins: the rounding, and on unwalkable ground
-/// `to_walkable` meters from walkable ground the rock bands over it.
-fn near_raw(p: &Point, x: f32, y: f32, to_walkable: f32, knobs: &Knobs) -> f32 {
-    let walk_cap = knobs.get(Knob::WalkCap);
-    let round = knee_cap(knobs.get(Knob::Round) * (p.smooth - p.retail), walk_cap);
-    if p.walkable || !knobs.on(Knob::Cliffs) {
-        return round;
-    }
-    let edge = knobs.get(Knob::CliffEdge);
-    let tall = smoothstep(
-        knobs.get(Knob::CliffTallRelief) * 0.8,
-        knobs.get(Knob::CliffTallRelief) * 1.2,
-        p.relief,
-    );
-    let (small, big) = (knobs.get(Knob::CliffCap), knobs.get(Knob::CliffCapTall));
-    let cap = small + (big - small) * tall;
-    let room = (knobs.get(Knob::CliffGrowth) * (to_walkable - edge)).clamp(0.0, cap);
-    let band = knobs.get(Knob::CliffBand);
-    let riser = knobs.get(Knob::CliffRiser);
-    let wander = (value_noise(x, y, knobs.get(Knob::CliffNoiseScale)) - 0.5)
-        * 2.0
-        * knobs.get(Knob::CliffNoise);
-    let bands = |c: f32| band_offset(p.retail, band * c, riser, wander * band * c);
-    let banded = bands(small) + (bands(big) - bands(small)) * tall;
-    round + soft_cap(banded, room)
+/// The offset of the near ground at a point before the pins: the rounding.
+fn near_raw(p: &Point, knobs: &Knobs) -> f32 {
+    knobs.get(Knob::Round) * (p.smooth - p.retail)
 }
 
 /// The near offset of one block, a sample a meter: [`SIDE`] by [`SIDE`], row by row from the
@@ -650,16 +576,12 @@ fn distance_squared(set: &[bool], n: usize) -> Vec<f32> {
     grid.into_iter().map(|d| d as f32).collect()
 }
 
-/// The samples beyond a block's edge its field is worked out over, so that what lies just past
-/// the edge (a pin, walkable ground, the low-pass) counts as it does for the next block.
+/// The samples beyond a block's edge its field is worked out over, so that a pin just past the
+/// edge counts as it does for the next block.
 fn margin(knobs: &Knobs) -> usize {
-    let pins = knobs.get(Knob::PinFade);
-    let cliffs = knobs.get(Knob::CliffEdge)
-        + knobs.get(Knob::CliffCapTall).max(knobs.get(Knob::CliffCap))
-            / knobs.get(Knob::CliffGrowth).max(0.05);
     // LINT-OK: a few dozen meters, bounded below.
     #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
-    let m = (pins.max(cliffs.min(96.0)) / SAMPLE).ceil() as usize + 2;
+    let m = (knobs.get(Knob::PinFade) / SAMPLE).ceil() as usize + 2;
     m.min(100)
 }
 
@@ -759,20 +681,7 @@ pub fn block_field(
     let to_pin = distance_squared(&pinned, n);
     let to_road = distance_squared(&roads, n);
     let keep = knobs.get(Knob::PinRoadKeep);
-    let walkable: Vec<bool> = points.iter().map(|p| p.walkable).collect();
-    let to_walkable = distance_squared(&walkable, n);
     let fade = knobs.get(Knob::PinFade);
-    let mut raw = Vec::with_capacity(n * n);
-    for (k, p) in points.iter().enumerate() {
-        let (i, j) = (k % n, k / n);
-        raw.push(near_raw(
-            p,
-            ox + pos(i),
-            oy + pos(j),
-            to_walkable[k].sqrt() * SAMPLE,
-            knobs,
-        ));
-    }
     let mut offset = Vec::with_capacity(SIDE * SIDE);
     let mut weight = Vec::with_capacity(SIDE * SIDE);
     for j in m..m + SIDE {
@@ -784,7 +693,7 @@ pub fn block_field(
                 smootherstep(0.0, fade, to_pin[k].sqrt() * SAMPLE)
                     * (keep + (1.0 - keep) * smootherstep(0.0, fade, to_road[k].sqrt() * SAMPLE))
             };
-            offset.push(raw[k] * w);
+            offset.push(near_raw(&points[k], knobs) * w);
             weight.push(w);
         }
     }

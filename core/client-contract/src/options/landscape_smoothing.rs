@@ -13,8 +13,8 @@ use crate::view::PrefValue;
 pub const CAPTION: &str = "Landscape Smoothing";
 
 /// What the menu does, for the row's tooltip.
-pub const NOTE: &str = "Rounds off the landscape's hard edges and flat facets. Movement still \
-                        follows the original land.";
+pub const NOTE: &str = "Rounds the bends in the landscape and keeps its slopes straight. Movement \
+                        still follows the original land.";
 
 /// Retail's exact triangles.
 pub const OFF: i32 = 0;
