@@ -251,7 +251,37 @@ fn vs_main(v: VsIn, @builtin(instance_index) entry: u32) -> VsOut {
     }
     out.local = v.position;
     out.shade = select(f32(v.extra2 & 255u) / 255.0, 0.0, posed);
+    // A ground's copy over its neighbour's border (`ground_blend`) carries its share there in
+    // `shade` instead: 2 over it, 4 over where its noise runs the other way.
+    if (!posed && (v.extra2 & BLEND_COPY) != 0u) {
+        let flip = (v.extra2 & BLEND_FLIP) != 0u;
+        out.shade = select(2.0, 4.0, flip) + f32((v.extra2 >> 8u) & 255u) / 255.0;
+    }
     return out;
+}
+
+// `ground_blend`'s copy and the way its noise runs, in a vertex's second word.
+const BLEND_COPY: u32 = 65536u;
+const BLEND_FLIP: u32 = 131072u;
+// How far the noise moves a ground's border from where the shares meet, a share of the way.
+const BLEND_RAGGED: f32 = 0.45;
+
+// Whether a ground's copy over its neighbour's border is kept at `world` (its `shade` as
+// `vs_main` gives it): where its share and a ragged noise outweigh the ground under it, so the
+// border wanders as the land's does. Anything else is kept.
+fn blend_kept(shade: f32, world: vec2<f32>) -> bool {
+    if (shade < 2.0) {
+        return true;
+    }
+    let flip = shade >= 4.0;
+    let share = shade - select(2.0, 4.0, flip);
+    let n = land_noise(world, 0.9) * 0.65 + land_noise(world + vec2<f32>(7.3, 2.9), 0.3) * 0.35 - 0.5;
+    return share + BLEND_RAGGED * select(n, -n, flip) > 0.5;
+}
+
+// A vertex's baked shade inside what it wears; none on a ground's copy.
+fn inside_shade(shade: f32) -> f32 {
+    return select(shade, 0.0, shade >= 2.0);
 }
 
 // The ground's depth prepass: the same vertices, no outputs, the rooms cut out.
@@ -504,7 +534,7 @@ fn relief(m: Material, in: VsOut, n: vec3<f32>, wdx: vec3<f32>, wdy: vec3<f32>, 
 fn fs_object(in: VsOut, @builtin(front_facing) front: bool) -> GOut {
     var g = object_surface(in, front, in.extra);
     // The skin a hood keeps, shaded by the hood round it (`shade_inside`).
-    g.albedo = vec4<f32>(g.albedo.rgb * (1.0 - INSIDE_SHADE * in.shade), g.albedo.a);
+    g.albedo = vec4<f32>(g.albedo.rgb * (1.0 - INSIDE_SHADE * inside_shade(in.shade)), g.albedo.a);
     return g;
 }
 
@@ -515,7 +545,8 @@ override HAS_PROJECTED: bool = true;
 
 // `hold`: the axes the polygon's picture is held to its edge along (`HOLD_U`, `HOLD_V`).
 fn object_surface(in: VsOut, front: bool, hold: u32) -> GOut {
-    if (screened(in.clip.xy, in.fade) || dissolved(in.local, in.cell >> 24u, in.clip.xy)) {
+    if (screened(in.clip.xy, in.fade) || dissolved(in.local, in.cell >> 24u, in.clip.xy)
+        || !blend_kept(in.shade, in.world.xy)) {
         discard;
     }
     let dx = dpdx(in.uv);
@@ -539,7 +570,11 @@ fn object_surface(in: VsOut, front: bool, hold: u32) -> GOut {
     }
     // Every picture is read where the view meets the height (the surface's own place without one).
     let at = relief(m, in, n, wdx, wdy, dx, dy, hold);
-    let uv = at.uv;
+    let brew = (m.views & VIEWS_BREW) != 0u && (m.flags & M_IMPOSTOR) == 0u;
+    var uv = at.uv;
+    if (brew) {
+        uv = brew_flow(uv, m.emissive.z);
+    }
     var c = m.base_color;
     // An untextured surface's pack material, laid along the world's axes at the object's scale.
     let projected = HAS_PROJECTED && (m.flags & M_PROJECTED) != 0u;
@@ -629,7 +664,17 @@ fn object_surface(in: VsOut, front: bool, hold: u32) -> GOut {
     if ((in.fade >> 31u) != 0u) {
         bits |= G_MOVES;
     }
-    var emissive = m.emissive.x;
+    let windowed = night_lit(c.rgb, m.emissive.x, m.flags);
+    c = vec4<f32>(windowed.rgb, c.a);
+    var emissive = windowed.w;
+    if (brew) {
+        let b = brew_bubbles(uv, m.emissive.w);
+        c = vec4<f32>(c.rgb * (1.0 + BREW_BUBBLE_BRIGHT * b.x), c.a);
+        n = normalize(n + vec3<f32>(b.yz, 0.0));
+        if (m.emissive.y > 0.0) {
+            c = vec4<f32>(hue_turn(c.rgb, 2.0 * PI * frame.shore.z / m.emissive.y), c.a);
+        }
+    }
     if (heat.x > 0.0) {
         let glow = molten_glow(heat, in.world.xy);
         c = vec4<f32>(mix(c.rgb, glow.rgb, heat.x), c.a);
@@ -647,6 +692,68 @@ fn object_surface(in: VsOut, front: bool, hold: u32) -> GOut {
     g.albedo.a = at.lit;
     g.object = in.object;
     return g;
+}
+
+// How much brighter a brew's bubble skin is than the liquid round it.
+const BREW_BUBBLE_BRIGHT: f32 = 1.6;
+
+// A brew's picture stirred `swirl` hard on the clock (frame.shore.z, seconds in a ten-minute wrap,
+// which every period here divides and whose drift is whole repeats of the picture).
+fn brew_flow(uv: vec2<f32>, swirl: f32) -> vec2<f32> {
+    let t = frame.shore.z;
+    let w = vec2<f32>(
+        sin(2.0 * PI * (uv.y * 1.5 + t / 12.0)),
+        cos(2.0 * PI * (uv.x * 1.5 + t / 15.0)),
+    );
+    return uv + swirl * (0.04 * w + vec2<f32>(t / 60.0, -t / 75.0));
+}
+
+fn brew_hash(p: vec2<f32>) -> vec2<f32> {
+    let q = vec2<f32>(dot(p, vec2<f32>(127.1, 311.7)), dot(p, vec2<f32>(269.5, 183.3)));
+    return fract(sin(q) * 43758.5453);
+}
+
+// A brew boiling `boil` hard: each cell of a grid over the picture holds a bubble that swells
+// and bursts on a life of its own. Its skin's brightness at `uv` and how it tilts the surface.
+fn brew_bubbles(uv: vec2<f32>, boil: f32) -> vec3<f32> {
+    if (boil <= 0.0) {
+        return vec3<f32>(0.0);
+    }
+    let p = uv * 4.0;
+    let cell = floor(p);
+    var out = vec3<f32>(0.0);
+    for (var j = -1; j <= 1; j++) {
+        for (var i = -1; i <= 1; i++) {
+            let k = cell + vec2<f32>(f32(i), f32(j));
+            let h = brew_hash(k);
+            // A share of the cells boil at once, more the harder it boils.
+            if (h.y > boil * 0.8 + 0.1) {
+                continue;
+            }
+            let life = fract(frame.shore.z / 1.2 + h.x);
+            let centre = k + 0.25 + 0.5 * brew_hash(k + 17.0);
+            let r = 0.08 + 0.32 * life * (0.6 + 0.4 * h.y);
+            let d = p - centre;
+            let dist = length(d);
+            let skin = exp(-pow((dist - r) / 0.04, 2.0)) * smoothstep(1.0, 0.9, life);
+            let dome = select(0.0, 1.0 - dist / r, dist < r) * (1.0 - life);
+            out.x += skin * 0.8 + dome * 0.5;
+            out = vec3<f32>(out.x, out.yz + d / max(dist, 1e-3) * (skin * 0.25 + dome * 0.4));
+        }
+    }
+    return out;
+}
+
+// `c` turned `a` radians round the hues, its brightness kept (a turn in YIQ).
+fn hue_turn(c: vec3<f32>, a: f32) -> vec3<f32> {
+    let y = dot(c, vec3<f32>(0.299, 0.587, 0.114));
+    let i = dot(c, vec3<f32>(0.596, -0.274, -0.322));
+    let q = dot(c, vec3<f32>(0.211, -0.523, 0.312));
+    let cs = cos(a);
+    let sn = sin(a);
+    let i2 = i * cs - q * sn;
+    let q2 = i * sn + q * cs;
+    return max(vec3<f32>(y + 0.956 * i2 + 0.621 * q2, y - 0.272 * i2 - 0.647 * q2, y - 1.106 * i2 + 1.703 * q2), vec3<f32>(0.0));
 }
 
 // Polished metal's sheen at normal `n` seen along `v`: the bright band where its mirror meets the

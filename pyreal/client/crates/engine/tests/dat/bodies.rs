@@ -69,3 +69,36 @@ fn an_animated_part_is_placed_where_the_clients_animation_places_it() {
         .count();
     assert!(moved > 3, "only {moved} parts moved");
 }
+
+/// The Cooking Forge's motion table turns its one part half round, so the pack's whole model of
+/// it follows the part, as retail's part is drawn; the Fletching Forge's table leaves its part,
+/// and its model, at the object's frame.
+#[test]
+fn a_one_part_objects_whole_model_follows_its_turned_part() {
+    use pyreal_engine::body::{resting_part, whole_with_part};
+    let store = Arc::new(pyreal_dat::testing::open_store_or_fail());
+    let assets: Arc<dyn AnimAssets> = Arc::new(DatAnimAssets::new(Arc::clone(&store)));
+    let frame = Frame::new(Vec3::new(10.0, 20.0, 5.0), Quat::IDENTITY);
+    let facing = |setup: u32, table: u32| {
+        let mut body = Body::new(Arc::clone(&assets), DataId(setup), None, frame).expect("a forge");
+        assert!(body.driver.set_motion_table(DataId(table)));
+        body.pose();
+        let rest = resting_part(&store, DataId(setup)).expect("one part");
+        let at = whole_with_part(&body.driver, rest, 1.0).expect("one part");
+        assert!(
+            (glam::Vec3::from(at.translation) - glam::Vec3::new(10.0, 20.0, 5.0)).length() < 1e-3,
+            "{setup:#X} stays where it stands"
+        );
+        at.transform_vector3(glam::Vec3::Y)
+    };
+    let cooking = facing(0x0200_124B, 0x0900_00CB);
+    assert!(
+        (cooking - glam::Vec3::NEG_Y).length() < 1e-3,
+        "the cooking forge turns half round: {cooking}"
+    );
+    let fletching = facing(0x0200_1249, 0x0900_017D);
+    assert!(
+        (fletching - glam::Vec3::Y).length() < 1e-3,
+        "the fletching forge keeps its heading: {fletching}"
+    );
+}

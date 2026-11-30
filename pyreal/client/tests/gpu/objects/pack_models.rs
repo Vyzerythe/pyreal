@@ -16,6 +16,8 @@ use crate::common::gpu_lock;
 /// The academy door's setup, which the pack draws as a triangle.
 const DOOR: u32 = 0x0200_05DA;
 const THING: ObjectId = ObjectId(0x7000_0042);
+/// The item type's creature bit.
+const CREATURE: u32 = 0x10;
 
 /// A pack in a scratch folder: one model, a triangle, for `DOOR`.
 fn pack() -> std::path::PathBuf {
@@ -63,6 +65,40 @@ fn pack() -> std::path::PathBuf {
 
 #[test]
 fn an_object_the_server_makes_is_drawn_as_the_packs_model_of_its_setup() {
+    assert_eq!(
+        packed_after_create(0, false),
+        Some(1),
+        "the door is drawn as the pack's triangle"
+    );
+}
+
+#[test]
+fn a_creature_the_pack_has_a_model_for_is_drawn_as_that_model() {
+    // Retail's crafting forges and some trees are creatures.
+    assert_eq!(
+        packed_after_create(CREATURE, false),
+        Some(1),
+        "a creature is drawn as the pack's triangle"
+    );
+}
+
+#[test]
+fn only_the_built_in_pack_gives_a_creature_its_model() {
+    assert_eq!(
+        packed_after_create(0, true),
+        Some(1),
+        "another pack's model is drawn for a thing"
+    );
+    assert_eq!(
+        packed_after_create(CREATURE, true),
+        Some(0),
+        "a creature keeps its parts under another pack"
+    );
+}
+
+/// How many server objects are drawn as pack models once the server makes the door's setup as
+/// an object of item type `obj_type`, the pack the built-in one or, when `added`, another.
+fn packed_after_create(obj_type: u32, added: bool) -> Option<usize> {
     let _gpu = gpu_lock();
     let dir = pack();
     let mut app = App::new(Config {
@@ -72,7 +108,8 @@ fn an_object_the_server_makes_is_drawn_as_the_packs_model_of_its_setup() {
         sound: false,
         ui: false,
         dat_dir: pyreal_dat::testing::dat_dir(),
-        base_pack: Some(dir.clone()),
+        base_pack: (!added).then(|| dir.clone()),
+        art_pack: added.then(|| dir.clone()),
         ..Default::default()
     })
     .expect("a headless App over the retail dats");
@@ -109,6 +146,7 @@ fn an_object_the_server_makes_is_drawn_as_the_packs_model_of_its_setup() {
         },
     });
     p.physicsdesc.timestamps.instance = 1;
+    p.wdesc.obj_type = obj_type;
     app.probe_mut().objects_mut().apply_event(
         &SessionEvent::WorldObject {
             opcode: ItemCreateObject::OPCODE,
@@ -121,5 +159,5 @@ fn an_object_the_server_makes_is_drawn_as_the_packs_model_of_its_setup() {
     }
     let packed = app.renderer().bridge.as_ref().map(|b| b.counts.packed);
     let _ = std::fs::remove_dir_all(&dir);
-    assert_eq!(packed, Some(1), "the door is drawn as the pack's triangle");
+    packed
 }
